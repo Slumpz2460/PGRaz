@@ -252,6 +252,7 @@ public final class Pad {
             public boolean isHudStatsEnabled(){return hudStatsOverlay.statsEnabled();}
             public void onToggleAllOverlays(){setOverlaysHidden(!overlaysHidden);}
             public boolean areOverlaysHidden(){return overlaysHidden;}
+            public void onSettingsPage(int page){Pad.this.openSettingsPage(page);}
             public void refresh(){Pad.this.refresh();}
         });
         launcher.setOnClickListener(v->{if(quickMenu!=null)quickMenu.toggle();refreshJoystickVisibility();});draggable(launcher,launcher,true);
@@ -664,6 +665,13 @@ public final class Pad {
         stick.release(true);
         settings.show(); settings.applyInsets(parent.getRootWindowInsets());
         Control.event("settings-open", "Full-screen panel; runtime unaffected");
+        refresh();
+    }
+    private void openSettingsPage(int page) {
+        if(quickMenu!=null)quickMenu.hide();
+        stick.release(true);
+        settings.showPage(page); settings.applyInsets(parent.getRootWindowInsets());
+        Control.event("settings-open", "Quick-menu category "+page);
         refresh();
     }
     /** Shared quick teleport for the Favorites and Teleport modals; validates readiness. */

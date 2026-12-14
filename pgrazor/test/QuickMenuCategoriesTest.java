@@ -22,6 +22,11 @@ public final class QuickMenuCategoriesTest {
             "account and display entries retain order with Settings last");
         require(QuickMenuCategories.categoryFor(19) == QuickMenuCategories.ACCOUNT_DISPLAY,
             "Settings belongs to account and display");
+        require(QuickMenuCategories.settingsPageFor(QuickMenuCategories.EXPLORE) == 0
+                && QuickMenuCategories.settingsPageFor(QuickMenuCategories.MOVEMENT) == 0
+                && QuickMenuCategories.settingsPageFor(QuickMenuCategories.AUTOMATION) == 6
+                && QuickMenuCategories.settingsPageFor(QuickMenuCategories.ACCOUNT_DISPLAY) == 8,
+            "each tab opens its related settings page");
         System.out.println("PASS quick-menu category grouping and saved order");
     }
 }

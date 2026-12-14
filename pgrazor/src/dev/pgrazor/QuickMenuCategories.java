@@ -25,6 +25,15 @@ final class QuickMenuCategories {
         }
     }
 
+    static int settingsPageFor(int category) {
+        switch (category) {
+            case EXPLORE: case MOVEMENT: return 0;
+            case AUTOMATION: return 6;
+            case ACCOUNT_DISPLAY: return 8;
+            default: throw new IllegalArgumentException("Unknown quick-menu category: " + category);
+        }
+    }
+
     static List<List<Integer>> grouped(int[] order, int settingsId) {
         List<List<Integer>> groups = new ArrayList<>();
         for (int i = 0; i < COUNT; i++) groups.add(new ArrayList<>());

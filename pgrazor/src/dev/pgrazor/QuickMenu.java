@@ -7,6 +7,8 @@ import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Compact vertical icon+text quick menu toggled by the R launcher (PGSharp-style).
@@ -31,6 +33,7 @@ public final class QuickMenu {
         boolean isHudStatsEnabled();
         void onToggleAllOverlays();
         boolean areOverlaysHidden();
+        void onSettingsPage(int page);
         void refresh();
     }
 
@@ -56,6 +59,7 @@ public final class QuickMenu {
     private final List<TextView> categoryLabels = new ArrayList<>();
     private final List<TextView> categoryCounts = new ArrayList<>();
     private final List<TextView> categoryArrows = new ArrayList<>();
+    private final List<TextView> categoryEditors = new ArrayList<>();
     private final List<List<Integer>> categoryItems = new ArrayList<>();
     private final List<TextView> hudOptionLabels = new ArrayList<>();
     private final List<TextView> hudOptionHeadings = new ArrayList<>();
@@ -285,6 +289,14 @@ public final class QuickMenu {
         TextView arrow = SettingsUi.text(activity, "⌄", (int) SettingsUi.TYPE_BODY, SettingsUi.accent());
         arrow.setGravity(Gravity.CENTER);
         row.addView(arrow, new LinearLayout.LayoutParams(dp(26), dp(32)));
+        TextView edit = SettingsUi.text(activity, "⋯", (int) SettingsUi.TYPE_BODY, SettingsUi.accent());
+        edit.setGravity(Gravity.CENTER);
+        edit.setContentDescription("Customize " + QuickMenuCategories.LABELS[category] + " tab");
+        edit.setBackground(SettingsUi.roundPressable(activity, 8));
+        edit.setClickable(true);
+        edit.setFocusable(true);
+        edit.setOnClickListener(v -> manageCategory(category));
+        row.addView(edit, new LinearLayout.LayoutParams(dp(32), dp(32)));
         row.setOnClickListener(v -> {
             expandedCategory = expandedCategory == category ? -1 : category;
             Control.setQuickMenuExpandedCategory(expandedCategory);
@@ -296,7 +308,108 @@ public final class QuickMenu {
         categoryLabels.add(label);
         categoryCounts.add(count);
         categoryArrows.add(arrow);
+        categoryEditors.add(edit);
         return row;
+    }
+
+    private void manageCategory(int category) {
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(8), dp(16), dp(8));
+        TextView rowsHeading = SettingsUi.text(activity, "SHOW IN THIS TAB", (int) SettingsUi.TYPE_MICRO, SettingsUi.accent());
+        rowsHeading.setTypeface(SettingsUi.medium());
+        content.addView(rowsHeading);
+        for (int id : categoryItems.get(category)) {
+            if (id < 0 || id >= CUSTOMIZABLE.length) continue;
+            CheckBox visible = new CheckBox(activity);
+            visible.setText(CUSTOMIZABLE[id]);
+            visible.setChecked(Control.quickMenuVisible(1 << id));
+            content.addView(visible);
+            visible.setOnCheckedChangeListener((button, checked) -> {
+                Control.setQuickMenuVisible(1 << id, checked);
+                updateVisibility();
+                if (isShowing()) card.post(this::position);
+            });
+        }
+
+        TextView switchesHeading = SettingsUi.text(activity, "QUICK SWITCHES", (int) SettingsUi.TYPE_MICRO, SettingsUi.accent());
+        switchesHeading.setTypeface(SettingsUi.medium());
+        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
+        headingParams.topMargin = dp(12);
+        content.addView(switchesHeading, headingParams);
+        addCategorySwitches(content, category);
+
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(false);
+        scroll.addView(content);
+        AlertDialog dialog = new AlertDialog.Builder(SettingsUi.dialogContext(activity))
+            .setTitle(QuickMenuCategories.LABELS[category])
+            .setView(scroll)
+            .setPositiveButton("Done", null)
+            .setNeutralButton("Open settings", null)
+            .create();
+        dialog.setOnShowListener(d -> {
+            MapTheme.style(content);
+            MapTheme.styleButtons(dialog);
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                dialog.dismiss();
+                listener.onSettingsPage(QuickMenuCategories.settingsPageFor(category));
+            });
+        });
+        DialogLifecycle.bind(activity, dialog, null);
+        dialog.show();
+    }
+
+    private void addCategorySwitches(LinearLayout content, int category) {
+        switch (category) {
+            case QuickMenuCategories.EXPLORE:
+                addQuickSwitch(content, "Encounter badge", Control::encounterOverlay, Control::setEncounterOverlay);
+                addQuickSwitch(content, "Cooldown timer", Control::cooldownOverlay, Control::setCooldownOverlay);
+                addQuickSwitch(content, "Local time", Control::localTimeOverlay, Control::setLocalTimeOverlay);
+                break;
+            case QuickMenuCategories.MOVEMENT:
+                addQuickSwitch(content, "Idle walking", Control::idleWalking, Control::setIdleWalking);
+                addQuickSwitch(content, "Auto throw on map", Control::autoThrowOnMap, Control::setAutoThrowOnMap);
+                break;
+            case QuickMenuCategories.AUTOMATION:
+                addQuickSwitch(content, "Auto throw", Control::autoThrow, Control::setAutoThrow);
+                addQuickSwitch(content, "Catch only shinies", SmartCatchSettings::shinyOnly, SmartCatchSettings::setShinyOnly);
+                addQuickSwitch(content, "Transfer catches", Control::autoTransferEnabled, Control::setAutoTransferEnabled);
+                addGiftSwitch(content, "Auto open gifts", 1);
+                addGiftSwitch(content, "Auto send gifts", 2);
+                break;
+            case QuickMenuCategories.ACCOUNT_DISPLAY:
+                addQuickSwitch(content, "Show PGRazor overlays", () -> !listener.areOverlaysHidden(),
+                    enabled -> { if (enabled == listener.areOverlaysHidden()) listener.onToggleAllOverlays(); });
+                addQuickSwitch(content, "Joystick", Control::joystickVisible, Control::setJoystickVisible);
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown quick-menu category: " + category);
+        }
+    }
+
+    private void addGiftSwitch(LinearLayout content, String label, int bit) {
+        addQuickSwitch(content, label, () -> (Control.giftOptions() & bit) != 0, enabled -> {
+            int options = Control.giftOptions();
+            Control.setGiftOptions(enabled ? options | bit : options & ~bit);
+        });
+    }
+
+    private void addQuickSwitch(LinearLayout content, String label, BooleanSupplier value, Consumer<Boolean> change) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(44));
+        TextView title = SettingsUi.text(activity, label, (int) SettingsUi.TYPE_BODY, SettingsUi.ink());
+        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        Switch toggle = new Switch(activity);
+        toggle.setChecked(value.getAsBoolean());
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            if (checked != value.getAsBoolean()) change.accept(checked);
+            updateControls();
+            listener.refresh();
+        });
+        row.addView(toggle);
+        content.addView(row);
     }
 
     private View row(int kind, String label, boolean enabled, Runnable action, int visibilityBit) {
@@ -441,7 +554,7 @@ public final class QuickMenu {
             int visible=0;
             for(int id:categoryItems.get(category))if(rows.get(id).getVisibility()!=View.GONE)visible++;
             LinearLayout header=categoryHeaders.get(category);
-            header.setVisibility(visible==0?View.GONE:View.VISIBLE);
+            header.setVisibility(View.VISIBLE);
             categoryCounts.get(category).setText(String.valueOf(visible));
             boolean expanded=category==expandedCategory;
             categoryArrows.get(category).setText(expanded?"⌃":"⌄");
@@ -454,6 +567,8 @@ public final class QuickMenu {
             categoryCounts.get(category).setBackground(SettingsUi.rounded(activity,
                 expanded?SettingsUi.accentSoft():SettingsUi.surface(),8));
             categoryArrows.get(category).setTextColor(expanded?SettingsUi.accent():SettingsUi.muted());
+            categoryEditors.get(category).setTextColor(SettingsUi.accent());
+            categoryEditors.get(category).setBackground(SettingsUi.roundPressable(activity, 8));
         }
     }
 
