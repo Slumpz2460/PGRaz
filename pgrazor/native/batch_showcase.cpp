@@ -113,16 +113,27 @@ int enum_value(void *o){require(o&&fn<bool(*)(void*)>(boot.meta.class_is_enum)(k
 
 // --- RVA-verified game methods ------------------------------------------------------------------
 struct Bound {void *m=nullptr;bool is_static=false;std::string name;};
+void *find_method_at(void *k,const char *name,uintptr_t address){
+ auto next=fn<void*(*)(void*,void**)>(exp("class_get_methods"));void *it=nullptr;
+ while(void *m=next(k,&it)){
+  const char *candidate=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
+  if(!candidate||std::strcmp(candidate,name)!=0)continue;
+  uintptr_t actual=0;memcpy(&actual,m,sizeof(actual));
+  if(actual==address)return m;
+ }
+ return nullptr;
+}
 Bound bind(void *k,const char *name,uint64_t rva){
  const std::string label=class_name(k)+"."+name;
- void *m=find_method(k,name,-1);
- if(!m)throw Failure{"Showcase method not found: "+label};
  const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
- if(!base||rva>UINTPTR_MAX-base)throw Failure{"Showcase module address overflow: "+label};
+ if(!base||!rva||rva>=boot.module_size||rva>UINTPTR_MAX-base)
+  throw Failure{"Showcase module address invalid: "+label};
  const uintptr_t expected=base+uintptr_t(rva);
- uintptr_t actual=0;memcpy(&actual,m,sizeof(actual));
- if(rva==0||rva>=boot.module_size||actual!=expected)
+ void *m=find_method_at(k,name,expected);
+ if(!m){
+  if(!find_method(k,name,-1))throw Failure{"Showcase method not found: "+label};
   throw Failure{"Showcase method RVA mismatch: "+label};
+ }
  uint32_t implementation_flags=0;
  const uint32_t flags=fn<uint32_t(*)(void*,uint32_t*)>(boot.meta.method_get_flags)(m,&implementation_flags);
  return {m,(flags&0x10u)!=0,label};
@@ -133,7 +144,7 @@ struct Game {
 Game game;
 std::set<uint64_t> restricted;
 
-struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr;std::string text;double latitude=0,longitude=0;bool has_coordinates=false;};
+struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr,*fort=nullptr;std::string text;double latitude=0,longitude=0;bool has_coordinates=false;};
 // Reflection's printable generic names vary between IL2CPP builds. Bind arguments using
 // the resolved parameter classes and values already owned by this executor.
 struct NullableDouble {uint8_t has_value=0;uint8_t padding[7]{};double value=0;};
@@ -178,7 +189,7 @@ void *find_collection_member(void *owner,void *expected,const std::string &eleme
 void build_args(const Bound &bound,const ArgCtx &c,ArgPack &pack){
  void *m=bound.m;
  const unsigned n=fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m);
- if(n>12)throw Failure{"Showcase signature: "+bound.name+" reports unsupported parameter count "+std::to_string(n)};
+ if(n>32)throw Failure{"Showcase signature: "+bound.name+" reports unsupported parameter count "+std::to_string(n)};
  pack.doubles.assign(n,0.0);pack.slots.assign(n,nullptr);
  pack.nullable_doubles.assign(n,NullableDouble{});
  unsigned coordinate_index=0;
@@ -213,9 +224,12 @@ void build_args(const Bound &bound,const ArgCtx &c,ArgPack &pack){
    if(c.pokemon&&t=="Holoholo.Rpc.PokemonProto"&&accepts(c.pokemon))v=c.pokemon;
    else if(c.contest&&accepts(c.contest))v=c.contest;
    else if(c.stop&&accepts(c.stop))v=c.stop;
+   else if(c.fort&&accepts(c.fort))v=c.fort;
    else if(t=="System.String"&&!c.text.empty())v=fn<void*(*)(const char*)>(boot.runtime.string_new)(c.text.c_str());
    if(!v&&expected&&(t.find("IList")!=std::string::npos||t.find("IEnumerable")!=std::string::npos)){
     void *from_contest=find_collection_member(c.contest,expected,"ContestFocusProto");
+    if(!from_contest)from_contest=find_collection_member(c.stop,expected,"ContestFocusProto");
+    if(!from_contest)from_contest=find_collection_member(c.fort,expected,"ContestFocusProto");
     if(from_contest)v=from_contest;
    }
   }
@@ -308,7 +322,7 @@ void emit(const char *kind,const std::string &json){
 }
 
 // --- Session ------------------------------------------------------------------------------------
-struct Stop {std::string fort_id,contest_id;double lat=0,lon=0;Root fort;};
+struct Stop {std::string fort_id,contest_id;double lat=0,lon=0;Root map_stop,fort;};
 struct Session {
  uint64_t token=0,started=0,next=0,since=0,seen_hop=0,hop_at=0,hop_wait=0,travel_deadline=0,travel_seq=0;
  std::string phase,message,account,sending_contest;
@@ -365,17 +379,20 @@ void scan(const Permission &p){
  Root found(call_bound(p.cfg.scope==0?game.nearest:game.all,game.service.get(),scan_args));
  std::vector<Root> raw;collect(found.get(),raw);
  for(auto &r:raw){
-  void *fort=r.get();if(!fort)continue;
-  if(void *data=find_method(klass(fort),"get_FortData",0)?invoke(find_method(klass(fort),"get_FortData",0),fort):nullptr)fort=data;
-  Stop s;s.lat=member_double(fort,"Latitude");s.lon=member_double(fort,"Longitude");s.fort_id=member_string(fort,"FortId");
-  s.contest_id=member_string(fort,"ContestId");
+  if(!r)continue;
+  Root map_stop(r.get()),fort;
+  void *getter=find_method(klass(map_stop.get()),"get_FortData",0);
+  if(getter)fort=Root(invoke(getter,map_stop.get()));
+  if(!fort)fort=Root(map_stop.get());
+  Stop s;s.lat=member_double(fort.get(),"Latitude");s.lon=member_double(fort.get(),"Longitude");
+  s.fort_id=member_string(fort.get(),"FortId");s.contest_id=member_string(fort.get(),"ContestId");
   if(!s.contest_id.empty()){
    ArgCtx context;context.text=s.contest_id;
    Root resolved(call_bound(game.fort_id,nullptr,context));
    if(resolved)s.fort_id=string(resolved.get());
   }
   if(s.fort_id.empty()||!in_scope(p.cfg,ses.anchor_lat,ses.anchor_lon,s.lat,s.lon))continue;
-  s.fort=Root(fort);ses.stops.push_back(std::move(s));
+  s.map_stop=std::move(map_stop);s.fort=std::move(fort);ses.stops.push_back(std::move(s));
  }
  std::sort(ses.stops.begin(),ses.stops.end(),[&](const Stop &a,const Stop &b){return distance(p,a)<distance(p,b);});
  ses.scanned=true;
@@ -510,7 +527,7 @@ void run_step(const Permission &p){
  ses.travelling=false;
  open_game();
  if(boxed<bool>(call_bound(game.limit,game.service.get(),ArgCtx()),"System.Boolean")){finish("done","Player entry limit reached");return;}
- ArgCtx ctx;ctx.stop=s.fort.get();ctx.text=s.contest_id.empty()?s.fort_id:s.contest_id;
+ ArgCtx ctx;ctx.stop=s.map_stop.get();ctx.fort=s.fort.get();ctx.text=s.contest_id.empty()?s.fort_id:s.contest_id;
  Root contest(call_bound(game.active,nullptr,ctx));
  if(!contest){++ses.skipped;next_stop();publish("running","Stop has no active showcase; skipped");return;}
  ctx.contest=contest.get();
