@@ -14,6 +14,8 @@
 #include <time.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <set>
@@ -144,12 +146,36 @@ struct Game {
 Game game;
 std::set<uint64_t> restricted;
 
-struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr,*fort=nullptr;std::string text;double latitude=0,longitude=0;bool has_coordinates=false;};
+struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr,*fort=nullptr;std::string text;double latitude=0,longitude=0;int32_t amount=0;bool has_coordinates=false;};
 // Reflection's printable generic names vary between IL2CPP builds. Bind arguments using
 // the resolved parameter classes and values already owned by this executor.
 struct NullableDouble {uint8_t has_value=0;uint8_t padding[7]{};double value=0;};
 static_assert(sizeof(NullableDouble)==16,"Nullable<double> IL2CPP ABI");
-struct ArgPack {std::vector<void*> slots;std::vector<double> doubles;std::vector<NullableDouble> nullable_doubles;};
+struct ArgPack {
+ std::vector<void*> slots;
+ std::vector<uint8_t> booleans,bytes;
+ std::vector<int8_t> signed_bytes;
+ std::vector<uint16_t> chars,unsigned_shorts;
+ std::vector<int16_t> signed_shorts;
+ std::vector<int32_t> signed_ints;
+ std::vector<uint32_t> unsigned_ints;
+ std::vector<int64_t> signed_longs;
+ std::vector<uint64_t> unsigned_longs,enum_values;
+ std::vector<float> singles;
+ std::vector<double> doubles;
+ std::vector<NullableDouble> nullable_doubles;
+ std::vector<std::vector<std::max_align_t>> value_storage;
+ std::vector<Root> references;
+ std::vector<unsigned> reference_slots;
+};
+std::string short_type(std::string name){
+ if(!name.empty()&&name.back()=='&')name.pop_back();
+ if(name.compare(0,7,"System.")==0)name.erase(0,7);
+ return name;
+}
+bool is_type(const std::string &name,const char *managed,const char *native,const char *alias=nullptr){
+ return name==managed||(native&&name==native)||(alias&&name==alias);
+}
 bool is_nullable_double(const std::string &name){
  return name.find("Nullable")!=std::string::npos&&
         (name.find("Double")!=std::string::npos||name.find("double")!=std::string::npos);
@@ -190,30 +216,75 @@ void build_args(const Bound &bound,const ArgCtx &c,ArgPack &pack){
  void *m=bound.m;
  const unsigned n=fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m);
  if(n>32)throw Failure{"Showcase signature: "+bound.name+" reports unsupported parameter count "+std::to_string(n)};
- pack.doubles.assign(n,0.0);pack.slots.assign(n,nullptr);
+ pack.slots.assign(n,nullptr);
+ pack.booleans.assign(n,0);pack.bytes.assign(n,0);pack.signed_bytes.assign(n,0);
+ pack.chars.assign(n,0);pack.unsigned_shorts.assign(n,0);pack.signed_shorts.assign(n,0);
+ pack.signed_ints.assign(n,0);pack.unsigned_ints.assign(n,0);
+ pack.signed_longs.assign(n,0);pack.unsigned_longs.assign(n,0);pack.enum_values.assign(n,0);
+ pack.singles.assign(n,0.0f);pack.doubles.assign(n,0.0);
  pack.nullable_doubles.assign(n,NullableDouble{});
+ pack.value_storage.resize(n);
  unsigned coordinate_index=0;
  for(unsigned i=0;i<n;i++){
   void *param=fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(m,i);
   if(!param)throw Failure{"Showcase signature: "+bound.name+" parameter "+std::to_string(i)+" has no reflected type"};
   const std::string t=typename_of(param);
+  const std::string primitive=short_type(t);
   void *v=nullptr;
   if(is_nullable_double(t)){
    void *value_class=fn<void*(*)(void*)>(boot.meta.class_from_type)(param);int alignment=0;
    const int size=value_class?fn<int(*)(void*,int*)>(boot.meta.class_value_size)(value_class,&alignment):0;
-   if(size!=int(sizeof(NullableDouble)))
-    throw Failure{"Showcase signature: "+bound.name+" parameter "+std::to_string(i)+" has unexpected "+t+" size "+std::to_string(size)};
+   if(size!=int(sizeof(NullableDouble))||alignment!=int(alignof(NullableDouble)))
+    throw Failure{"Showcase argument ABI mismatch: "+bound.name+" parameter "+std::to_string(i)+" "+t+
+                  " size="+std::to_string(size)+" alignment="+std::to_string(alignment)};
    NullableDouble &value=pack.nullable_doubles[i];
    if(c.has_coordinates&&coordinate_index<2){
     value.value=coordinate_index==0?c.latitude:c.longitude;value.has_value=1;
    }
    ++coordinate_index;pack.slots[i]=&value;
-  }else if(t=="System.Double"){
+  }else if(is_type(primitive,"Double","double")){
    if(c.has_coordinates&&coordinate_index<2)pack.doubles[i]=coordinate_index==0?c.latitude:c.longitude;
    ++coordinate_index;pack.slots[i]=&pack.doubles[i];
-  }
-  else {
+  }else if(is_type(primitive,"Single","float")){
+   if(c.has_coordinates&&coordinate_index<2)pack.singles[i]=static_cast<float>(coordinate_index==0?c.latitude:c.longitude);
+   ++coordinate_index;pack.slots[i]=&pack.singles[i];
+  }else if(is_type(primitive,"Boolean","bool")){
+   pack.slots[i]=&pack.booleans[i];
+  }else if(is_type(primitive,"Byte","uint8_t")){
+   pack.slots[i]=&pack.bytes[i];
+  }else if(is_type(primitive,"SByte","int8_t")){
+   pack.slots[i]=&pack.signed_bytes[i];
+  }else if(is_type(primitive,"Char","char16_t")){
+   pack.slots[i]=&pack.chars[i];
+  }else if(is_type(primitive,"Int16","int16_t","short")){
+   pack.slots[i]=&pack.signed_shorts[i];
+  }else if(is_type(primitive,"UInt16","uint16_t","ushort")){
+   pack.slots[i]=&pack.unsigned_shorts[i];
+  }else if(is_type(primitive,"Int32","int32_t","int")){
+   const bool nearest_amount=i==0&&bound.name.find("GetNearestPokestopsWithContests")!=std::string::npos;
+   pack.signed_ints[i]=nearest_amount?c.amount:0;
+   pack.slots[i]=&pack.signed_ints[i];
+  }else if(is_type(primitive,"UInt32","uint32_t","uint")){
+   const bool nearest_amount=i==0&&bound.name.find("GetNearestPokestopsWithContests")!=std::string::npos;
+   pack.unsigned_ints[i]=nearest_amount&&c.amount>0?static_cast<uint32_t>(c.amount):0;
+   pack.slots[i]=&pack.unsigned_ints[i];
+  }else if(is_type(primitive,"Int64","int64_t","long")){
+   pack.slots[i]=&pack.signed_longs[i];
+  }else if(is_type(primitive,"UInt64","uint64_t","ulong")){
+   pack.slots[i]=&pack.unsigned_longs[i];
+  }else {
    void *expected=fn<void*(*)(void*)>(boot.meta.class_from_type)(param);
+   const bool is_enum=expected&&fn<bool(*)(void*)>(boot.meta.class_is_enum)(expected);
+   if(is_enum){
+    int alignment=0;const int size=fn<int(*)(void*,int*)>(boot.meta.class_value_size)(expected,&alignment);
+    if(size<=0||size>int(sizeof(uint64_t))||alignment<=0||alignment>int(alignof(uint64_t)))
+     throw Failure{"Showcase enum ABI unsupported: "+bound.name+" parameter "+std::to_string(i)+" "+t};
+    pack.slots[i]=&pack.enum_values[i];
+   }
+   if(!pack.slots[i]&&is_type(primitive,"String","string")){
+    Root text(fn<void*(*)(const char*)>(boot.runtime.string_new)(c.text.c_str()));
+    if(text){v=text.get();pack.references.push_back(std::move(text));pack.reference_slots.push_back(i);}
+   }
    auto accepts=[&](void *candidate){
     if(!candidate||!expected)return false;
     void *actual=klass(candidate);
@@ -221,22 +292,30 @@ void build_args(const Bound &bound,const ArgCtx &c,ArgPack &pack){
     if(t=="System.Object")return false;
     return fn<bool(*)(void*,void*)>(boot.meta.class_is_assignable_from)(expected,actual);
    };
-   if(c.pokemon&&t=="Holoholo.Rpc.PokemonProto"&&accepts(c.pokemon))v=c.pokemon;
-   else if(c.contest&&accepts(c.contest))v=c.contest;
-   else if(c.stop&&accepts(c.stop))v=c.stop;
-   else if(c.fort&&accepts(c.fort))v=c.fort;
-   else if(t=="System.String"&&!c.text.empty())v=fn<void*(*)(const char*)>(boot.runtime.string_new)(c.text.c_str());
-   if(!v&&expected&&(t.find("IList")!=std::string::npos||t.find("IEnumerable")!=std::string::npos)){
+   if(!pack.slots[i]&&c.pokemon&&t=="Holoholo.Rpc.PokemonProto"&&accepts(c.pokemon))v=c.pokemon;
+   else if(!pack.slots[i]&&c.contest&&accepts(c.contest))v=c.contest;
+   else if(!pack.slots[i]&&c.stop&&accepts(c.stop))v=c.stop;
+   else if(!pack.slots[i]&&c.fort&&accepts(c.fort))v=c.fort;
+   if(!pack.slots[i]&&!v&&expected&&(t.find("IList")!=std::string::npos||t.find("IEnumerable")!=std::string::npos)){
     void *from_contest=find_collection_member(c.contest,expected,"ContestFocusProto");
     if(!from_contest)from_contest=find_collection_member(c.stop,expected,"ContestFocusProto");
     if(!from_contest)from_contest=find_collection_member(c.fort,expected,"ContestFocusProto");
     if(from_contest)v=from_contest;
    }
+   if(!pack.slots[i]&&!v&&expected&&fn<bool(*)(void*)>(boot.meta.class_is_valuetype)(expected)){
+    int alignment=0;const int size=fn<int(*)(void*,int*)>(boot.meta.class_value_size)(expected,&alignment);
+    if(size<=0||size>256||alignment<=0||alignment>int(alignof(std::max_align_t)))
+     throw Failure{"Showcase value argument ABI unsupported: "+bound.name+" parameter "+std::to_string(i)+" "+t};
+    const size_t words=(size+sizeof(std::max_align_t)-1)/sizeof(std::max_align_t);
+    pack.value_storage[i].assign(words,std::max_align_t{});
+    v=pack.value_storage[i].data();
+   }
+   if(!pack.slots[i])pack.slots[i]=v;
   }
-  if(!pack.slots[i])pack.slots[i]=v;
   if(!pack.slots[i])
-   throw Failure{"Showcase signature: "+bound.name+" parameter "+std::to_string(i)+" has unsupported type "+t};
+   throw Failure{"Showcase argument unavailable: "+bound.name+" parameter "+std::to_string(i)+" type "+t};
  }
+ for(size_t i=0;i<pack.references.size();i++)pack.slots[pack.reference_slots[i]]=pack.references[i].get();
 }
 void *call_bound(const Bound &b,void *self,const ArgCtx &c){
  ArgPack pack;build_args(b,c,pack);
@@ -375,7 +454,8 @@ void scan(const Permission &p){
  open_game();
  ses.stops.clear();ses.index=0;
  if(!ses.anchored){ses.anchored=true;ses.anchor_lat=p.lat;ses.anchor_lon=p.lon;}
- ArgCtx scan_args;scan_args.latitude=p.lat;scan_args.longitude=p.lon;scan_args.has_coordinates=true;
+ ArgCtx scan_args;scan_args.latitude=p.lat;scan_args.longitude=p.lon;
+ scan_args.amount=static_cast<int32_t>(kMaxStops);scan_args.has_coordinates=true;
  Root found(call_bound(p.cfg.scope==0?game.nearest:game.all,game.service.get(),scan_args));
  std::vector<Root> raw;collect(found.get(),raw);
  for(auto &r:raw){

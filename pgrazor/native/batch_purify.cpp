@@ -161,14 +161,44 @@ void *shadow_field_of(void *pokemon_class){
  }
  return nullptr;
 }
-void *shadow_getter_of(void *pokemon_class,uintptr_t address){
- auto next=fn<void*(*)(void*,void**)>(exp("class_get_methods"));void *it=nullptr;
- while(void *m=next(pokemon_class,&it)){
-  const char *name=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
-  if(!name||std::strcmp(name,"get_Shadow")!=0)continue;
-  uintptr_t actual=0;memcpy(&actual,m,sizeof(actual));if(actual==address)return m;
+void *pokemon_proto_class(){
+ auto image_name=reinterpret_cast<const char*(*)(const void*)>(dlsym(boot.handle,"il2cpp_image_get_name"));
+ if(image_name&&boot.meta.domain_get&&boot.meta.domain_get_assemblies&&boot.meta.assembly_get_image&&boot.meta.class_from_name){
+  void *domain=fn<void*(*)()>(boot.meta.domain_get)();size_t count=0;
+  auto assemblies=static_cast<void**>(fn<void*(*)(void*,size_t*)>(boot.meta.domain_get_assemblies)(domain,&count));
+  if(assemblies&&count<=256){
+   for(size_t i=0;i<count;i++){
+    void *image=fn<void*(*)(void*)>(boot.meta.assembly_get_image)(assemblies[i]);
+    const char *name=image?image_name(image):nullptr;if(!name)continue;
+    std::string lower(name);std::transform(lower.begin(),lower.end(),lower.begin(),
+        [](unsigned char c){return static_cast<char>(std::tolower(c));});
+    if(lower.find("holo-protos")==std::string::npos)continue;
+    void *k=fn<void*(*)(void*,const char*,const char*)>(boot.meta.class_from_name)(
+        image,"Holoholo.Rpc","PokemonProto");
+    if(k)return k;
+   }
+  }
  }
- return nullptr;
+ return cls("Holoholo.Rpc","PokemonProto");
+}
+void *shadow_getter_of(void *pokemon_class,uintptr_t preferred_address){
+ auto next=fn<void*(*)(void*,void**)>(exp("class_get_methods"));
+ auto get_parent=reinterpret_cast<void*(*)(void*)>(dlsym(boot.handle,"il2cpp_class_get_parent"));
+ void *k=pokemon_class,*fallback=nullptr;
+ for(unsigned depth=0;k&&depth<16;depth++){
+  void *it=nullptr;
+  while(void *m=next(k,&it)){
+   const char *name=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
+   if(!name||std::strcmp(name,"get_Shadow")!=0||
+      fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m)!=0)continue;
+   uintptr_t actual=0;memcpy(&actual,m,sizeof(actual));
+   if(preferred_address&&actual==preferred_address)return m;
+   if(!fallback)fallback=m;
+  }
+  if(!get_parent)break;
+  k=get_parent(k);
+ }
+ return fallback;
 }
 void open_env(){
  if(env.open&&env.bag&&env.player)return;
@@ -183,18 +213,12 @@ void open_env(){
  env.purify=find_method(klass(env.bag.get()),"PurifyPokemon",1);
  require(env.purify,"Purify unavailable: IPokemonBag.PurifyPokemon(PokemonProto) not found");
  require(typename_of(fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(env.purify,0))=="Holoholo.Rpc.PokemonProto","Purify unavailable: PurifyPokemon parameter is not PokemonProto");
- void *pk=cls("Holoholo.Rpc","PokemonProto");
+ void *pk=pokemon_proto_class();
  const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
  const uintptr_t rva=static_cast<uintptr_t>(PGR_GAME_BATCH_PURIFY_CPP_POKEMON_GET_SHADOW_RVA);
- if(base&&rva<boot.module_size&&base<=UINTPTR_MAX-rva){
-  const uintptr_t expected=base+rva;
-  env.shadow_getter=find_method(pk,"get_Shadow",0);
-  if(env.shadow_getter){
-  uintptr_t actual=0;memcpy(&actual,env.shadow_getter,sizeof(actual));
-   if(actual!=expected)env.shadow_getter=nullptr;
-  }
-  if(!env.shadow_getter)env.shadow_getter=shadow_getter_of(pk,expected);
- }
+ uintptr_t preferred=base&&rva<boot.module_size&&base<=UINTPTR_MAX-rva?base+rva:0;
+ env.shadow_getter=shadow_getter_of(pk,preferred);
+ if(!env.shadow_getter)env.shadow_getter=find_method(pk,"get_Shadow",0);
  env.shadow_field=shadow_field_of(pk);
  require(env.shadow_getter||env.shadow_field,"Purify unavailable: PokemonProto ShadowAttributesProto access is unavailable");
  cls("Holoholo.Rpc","ShadowAttributesProto");
