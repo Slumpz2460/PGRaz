@@ -161,6 +161,15 @@ void *shadow_field_of(void *pokemon_class){
  }
  return nullptr;
 }
+void *shadow_getter_of(void *pokemon_class,uintptr_t address){
+ auto next=fn<void*(*)(void*,void**)>(exp("class_get_methods"));void *it=nullptr;
+ while(void *m=next(pokemon_class,&it)){
+  const char *name=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
+  if(!name||std::strcmp(name,"get_Shadow")!=0)continue;
+  uintptr_t actual=0;memcpy(&actual,m,sizeof(actual));if(actual==address)return m;
+ }
+ return nullptr;
+}
 void open_env(){
  if(env.open&&env.bag&&env.player)return;
  env=Env{};
@@ -175,17 +184,19 @@ void open_env(){
  require(env.purify,"Purify unavailable: IPokemonBag.PurifyPokemon(PokemonProto) not found");
  require(typename_of(fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(env.purify,0))=="Holoholo.Rpc.PokemonProto","Purify unavailable: PurifyPokemon parameter is not PokemonProto");
  void *pk=cls("Holoholo.Rpc","PokemonProto");
- env.shadow_getter=find_method(pk,"get_Shadow",0);
- if(env.shadow_getter){
-  require(typename_of(fn<void*(*)(void*)>(boot.meta.method_get_return_type)(env.shadow_getter))=="Holoholo.Rpc.ShadowAttributesProto","PokemonProto.get_Shadow return type mismatch");
-  const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
-  const uintptr_t rva=static_cast<uintptr_t>(PGR_GAME_BATCH_PURIFY_CPP_POKEMON_GET_SHADOW_RVA);
-  require(base&&rva<boot.module_size&&base<=UINTPTR_MAX-rva,"PokemonProto.get_Shadow RVA out of range");
+ const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
+ const uintptr_t rva=static_cast<uintptr_t>(PGR_GAME_BATCH_PURIFY_CPP_POKEMON_GET_SHADOW_RVA);
+ if(base&&rva<boot.module_size&&base<=UINTPTR_MAX-rva){
+  const uintptr_t expected=base+rva;
+  env.shadow_getter=find_method(pk,"get_Shadow",0);
+  if(env.shadow_getter){
   uintptr_t actual=0;memcpy(&actual,env.shadow_getter,sizeof(actual));
-  require(actual==base+rva,"PokemonProto.get_Shadow moved; update the game profile");
+   if(actual!=expected)env.shadow_getter=nullptr;
+  }
+  if(!env.shadow_getter)env.shadow_getter=shadow_getter_of(pk,expected);
  }
  env.shadow_field=shadow_field_of(pk);
- require(env.shadow_getter||env.shadow_field,"Purify unavailable: PokemonProto has no ShadowAttributesProto reference");
+ require(env.shadow_getter||env.shadow_field,"Purify unavailable: PokemonProto ShadowAttributesProto access is unavailable");
  cls("Holoholo.Rpc","ShadowAttributesProto");
  env.account=string(call(env.player.get(),"get_PlayerId"));
  env.open=true;
@@ -201,7 +212,10 @@ bool has_tag(Root &p,uint64_t tag_id){
 }
 Root shadow_attributes(void *pokemon){
  if(env.shadow_getter){
-  try{Root shadow(invoke(env.shadow_getter,pokemon));if(shadow)return shadow;}
+  void *method=env.shadow_getter;
+  auto get_virtual=reinterpret_cast<void*(*)(void*,void*)>(dlsym(boot.handle,"il2cpp_object_get_virtual_method"));
+  if(get_virtual){void *resolved=get_virtual(pokemon,method);if(resolved)method=resolved;}
+  try{return Root(invoke(method,pokemon));}
   catch(const Failure&){if(!env.shadow_field)throw;}
  }
  if(!env.shadow_field)return {};

@@ -27,7 +27,7 @@
 namespace {
 using namespace pgr_shared_meta;
 using namespace pgr_showcase;
-struct Failure {const char *where;};
+struct Failure {std::string where;};
 void require(bool ok,const char *where){if(!ok)throw Failure{where};}
 PgrBootBinding boot{};const PgrSharedMetadataOutput *md=nullptr;
 bool initialized=false,busy=false;uint64_t owner=0;
@@ -112,17 +112,20 @@ template<class T>T field(void *o,const char *name,const char *type){
 int enum_value(void *o){require(o&&fn<bool(*)(void*)>(boot.meta.class_is_enum)(klass(o)),"enum value");int v=0;memcpy(&v,fn<void*(*)(void*)>(boot.runtime.object_unbox)(o),4);return v;}
 
 // --- RVA-verified game methods ------------------------------------------------------------------
-struct Bound {void *m=nullptr;bool is_static=false;};
+struct Bound {void *m=nullptr;bool is_static=false;std::string name;};
 Bound bind(void *k,const char *name,uint64_t rva){
- void *m=find_method(k,name,-1);require(m,name);
+ const std::string label=class_name(k)+"."+name;
+ void *m=find_method(k,name,-1);
+ if(!m)throw Failure{"Showcase method not found: "+label};
  const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
- require(base&&rva<=UINTPTR_MAX-base,"Showcase module address overflow");
+ if(!base||rva>UINTPTR_MAX-base)throw Failure{"Showcase module address overflow: "+label};
  const uintptr_t expected=base+uintptr_t(rva);
  uintptr_t actual=0;memcpy(&actual,m,sizeof(actual));
- require(rva!=0&&rva<boot.module_size&&actual==expected,"Showcase method moved; update the game profile");
+ if(rva==0||rva>=boot.module_size||actual!=expected)
+  throw Failure{"Showcase method RVA mismatch: "+label};
  uint32_t implementation_flags=0;
  const uint32_t flags=fn<uint32_t(*)(void*,uint32_t*)>(boot.meta.method_get_flags)(m,&implementation_flags);
- return {m,(flags&0x10u)!=0};
+ return {m,(flags&0x10u)!=0,label};
 }
 struct Game {
  Bound all,nearest,best,fits,enter,limit,active,fort_id;Root service,buddy;bool open=false;
@@ -130,25 +133,103 @@ struct Game {
 Game game;
 std::set<uint64_t> restricted;
 
-struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr;std::string text;};
-// Maps each parameter to a value this executor owns, by exact type. Anything else fails closed.
-struct ArgPack {std::vector<void*> slots;std::vector<double> doubles;};
-void build_args(void *m,const ArgCtx &c,ArgPack &pack){
- const unsigned n=fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m);require(n<=4,"Showcase signature");
- pack.doubles.assign(4,0.0);pack.slots.assign(n,nullptr);
+struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr;std::string text;double latitude=0,longitude=0;bool has_coordinates=false;};
+// Reflection's printable generic names vary between IL2CPP builds. Bind arguments using
+// the resolved parameter classes and values already owned by this executor.
+struct NullableDouble {uint8_t has_value=0;uint8_t padding[7]{};double value=0;};
+static_assert(sizeof(NullableDouble)==16,"Nullable<double> IL2CPP ABI");
+struct ArgPack {std::vector<void*> slots;std::vector<double> doubles;std::vector<NullableDouble> nullable_doubles;};
+bool is_nullable_double(const std::string &name){
+ return name.find("Nullable")!=std::string::npos&&
+        (name.find("Double")!=std::string::npos||name.find("double")!=std::string::npos);
+}
+void *find_collection_member(void *owner,void *expected,const std::string &element_name){
+ if(!owner||!expected)return nullptr;
+ const std::string expected_name=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(expected));
+ auto compatible=[&](void *candidate_type){
+  if(!candidate_type)return false;
+  const std::string name=typename_of(candidate_type);
+  if(name.find(element_name)==std::string::npos)return false;
+  void *candidate=fn<void*(*)(void*)>(boot.meta.class_from_type)(candidate_type);
+  if(candidate&&fn<bool(*)(void*,void*)>(boot.meta.class_is_assignable_from)(expected,candidate))return true;
+  const bool same_collection=expected_name.find("IList")!=std::string::npos&&
+      (name.find("IList")!=std::string::npos||name.find("List")!=std::string::npos||
+       name.find("RepeatedField")!=std::string::npos);
+  return same_collection;
+ };
+ auto next_field=fn<void*(*)(void*,void**)>(exp("class_get_fields"));void *it=nullptr;
+ void *k=klass(owner);
+ while(void *f=next_field(k,&it)){
+  if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
+  void *type=fn<void*(*)(void*)>(boot.meta.field_get_type)(f);if(!compatible(type))continue;
+  void *value=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(owner,f,&value);
+  if(value)return value;
+ }
+ auto next_method=fn<void*(*)(void*,void**)>(boot.meta.class_get_methods);it=nullptr;
+ while(void *m=next_method(k,&it)){
+  if(fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m)!=0)continue;
+  const char *name=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
+  if(!name||std::strncmp(name,"get_",4)!=0)continue;
+  void *type=fn<void*(*)(void*)>(boot.meta.method_get_return_type)(m);if(!compatible(type))continue;
+  void *value=invoke(m,owner);if(value)return value;
+ }
+ return nullptr;
+}
+void build_args(const Bound &bound,const ArgCtx &c,ArgPack &pack){
+ void *m=bound.m;
+ const unsigned n=fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m);
+ if(n>12)throw Failure{"Showcase signature: "+bound.name+" reports unsupported parameter count "+std::to_string(n)};
+ pack.doubles.assign(n,0.0);pack.slots.assign(n,nullptr);
+ pack.nullable_doubles.assign(n,NullableDouble{});
+ unsigned coordinate_index=0;
  for(unsigned i=0;i<n;i++){
-  const std::string t=typename_of(fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(m,i));
+  void *param=fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(m,i);
+  if(!param)throw Failure{"Showcase signature: "+bound.name+" parameter "+std::to_string(i)+" has no reflected type"};
+  const std::string t=typename_of(param);
   void *v=nullptr;
-  if(t=="Holoholo.Rpc.PokemonProto"&&c.pokemon)v=c.pokemon;
-  else if(t=="System.String"&&!c.text.empty())v=fn<void*(*)(const char*)>(boot.runtime.string_new)(c.text.c_str());
-  else if(c.contest&&t==class_name(klass(c.contest)))v=c.contest;
-  else if(c.stop&&t==class_name(klass(c.stop)))v=c.stop;
-  require(v,"Showcase signature");pack.slots[i]=v;
+  if(is_nullable_double(t)){
+   void *value_class=fn<void*(*)(void*)>(boot.meta.class_from_type)(param);int alignment=0;
+   const int size=value_class?fn<int(*)(void*,int*)>(boot.meta.class_value_size)(value_class,&alignment):0;
+   if(size!=int(sizeof(NullableDouble)))
+    throw Failure{"Showcase signature: "+bound.name+" parameter "+std::to_string(i)+" has unexpected "+t+" size "+std::to_string(size)};
+   NullableDouble &value=pack.nullable_doubles[i];
+   if(c.has_coordinates&&coordinate_index<2){
+    value.value=coordinate_index==0?c.latitude:c.longitude;value.has_value=1;
+   }
+   ++coordinate_index;pack.slots[i]=&value;
+  }else if(t=="System.Double"){
+   if(c.has_coordinates&&coordinate_index<2)pack.doubles[i]=coordinate_index==0?c.latitude:c.longitude;
+   ++coordinate_index;pack.slots[i]=&pack.doubles[i];
+  }
+  else {
+   void *expected=fn<void*(*)(void*)>(boot.meta.class_from_type)(param);
+   auto accepts=[&](void *candidate){
+    if(!candidate||!expected)return false;
+    void *actual=klass(candidate);
+    if(expected==actual)return true;
+    if(t=="System.Object")return false;
+    return fn<bool(*)(void*,void*)>(boot.meta.class_is_assignable_from)(expected,actual);
+   };
+   if(c.pokemon&&t=="Holoholo.Rpc.PokemonProto"&&accepts(c.pokemon))v=c.pokemon;
+   else if(c.contest&&accepts(c.contest))v=c.contest;
+   else if(c.stop&&accepts(c.stop))v=c.stop;
+   else if(t=="System.String"&&!c.text.empty())v=fn<void*(*)(const char*)>(boot.runtime.string_new)(c.text.c_str());
+   if(!v&&expected&&(t.find("IList")!=std::string::npos||t.find("IEnumerable")!=std::string::npos)){
+    void *from_contest=find_collection_member(c.contest,expected,"ContestFocusProto");
+    if(from_contest)v=from_contest;
+   }
+  }
+  if(!pack.slots[i])pack.slots[i]=v;
+  if(!pack.slots[i])
+   throw Failure{"Showcase signature: "+bound.name+" parameter "+std::to_string(i)+" has unsupported type "+t};
  }
 }
 void *call_bound(const Bound &b,void *self,const ArgCtx &c){
- ArgPack pack;build_args(b.m,c,pack);
- return invoke(b.m,b.is_static?nullptr:self,pack.slots.empty()?nullptr:pack.slots.data());
+ ArgPack pack;build_args(b,c,pack);
+ const char *previous=managed_context;managed_context=b.name.c_str();void *result=nullptr;
+ try{result=invoke(b.m,b.is_static?nullptr:self,pack.slots.empty()?nullptr:pack.slots.data());}
+ catch(...){managed_context=previous;throw;}
+ managed_context=previous;return result;
 }
 
 void open_game(){
@@ -165,9 +246,10 @@ void open_game(){
  game.limit=bind(k,"get_HasReachedPlayerEntryLimit",PGR_GAME_BATCH_SHOWCASE_CPP_ENTRY_LIMIT_RVA);
  game.active=bind(util,"DetermineActiveContest",PGR_GAME_BATCH_SHOWCASE_CPP_DETERMINE_ACTIVE_RVA);
  game.fort_id=bind(util,"GetFortIdFromContestId",PGR_GAME_BATCH_SHOWCASE_CPP_FORT_ID_FROM_CONTEST_RVA);
- require(!game.all.is_static&&!game.nearest.is_static&&!game.best.is_static&&!game.fits.is_static&&
-         !game.enter.is_static&&!game.limit.is_static&&game.active.is_static&&game.fort_id.is_static,
-         "Showcase service method static/instance mismatch");
+ for(const Bound *b:{&game.all,&game.nearest,&game.best,&game.fits,&game.enter,&game.limit})
+  if(b->is_static)throw Failure{"Showcase instance method was reflected as static: "+b->name};
+ if(!game.active.is_static)throw Failure{"Showcase method static/instance mismatch: "+game.active.name};
+ if(!game.fort_id.is_static)throw Failure{"Showcase method static/instance mismatch: "+game.fort_id.name};
  try{game.buddy=resolve("Niantic.Holoholo.Buddy","IBuddyPokemonService");}catch(const Failure&){game.buddy.reset();}
  game.service=std::move(svc);game.open=true;
 }
@@ -254,9 +336,24 @@ void collect(void *list,std::vector<Root> &out){
   for(size_t i=0;i<n;i++){void *e=nullptr;memcpy(&e,static_cast<char*>(list)+0x20+i*8,sizeof(e));if(e)out.emplace_back(e);}
   return;
  }
- require(name.find("System.Collections.Generic.List")==0,"Showcase stop list type");
- const int n=boxed<int>(invoke(find_method(k,"get_Count",0),list),"System.Int32");require(n>=0&&n<=5000,"Showcase stop count");
- for(int i=0;i<n&&out.size()<kMaxStops;i++){void *args[]={&i};void *e=invoke(find_method(k,"get_Item",1),list,args);if(e)out.emplace_back(e);}
+ if(void *get_count=find_method(k,"get_Count",0)){
+  if(void *get_item=find_method(k,"get_Item",1)){
+   const int n=boxed<int>(invoke(get_count,list),"System.Int32");require(n>=0&&n<=5000,"Showcase stop count");
+   for(int i=0;i<n&&out.size()<kMaxStops;i++){void *args[]={&i};void *e=invoke(get_item,list,args);if(e)out.emplace_back(e);}
+   return;
+  }
+ }
+ void *get_enumerator=find_method(k,"GetEnumerator",0);
+ if(!get_enumerator)throw Failure{"Showcase collection "+name+" has no GetEnumerator"};
+ Root enumerator(invoke(get_enumerator,list));require(bool(enumerator),"Showcase enumerable returned no enumerator");
+ void *ek=klass(enumerator.get());
+ void *move_next=find_method(ek,"MoveNext",0),*get_current=find_method(ek,"get_Current",0);
+ if(!move_next)throw Failure{"Showcase enumerator "+class_name(ek)+" has no MoveNext"};
+ if(!get_current)throw Failure{"Showcase enumerator "+class_name(ek)+" has no get_Current"};
+ for(size_t i=0;i<kMaxStops;i++){
+  if(!boxed<bool>(invoke(move_next,enumerator.get()),"System.Boolean"))return;
+  void *current=invoke(get_current,enumerator.get());if(current)out.emplace_back(current);
+ }
 }
 double distance(const Permission &p,const Stop &s){return distance_m(p.lat,p.lon,s.lat,s.lon);}
 
@@ -264,8 +361,8 @@ void scan(const Permission &p){
  open_game();
  ses.stops.clear();ses.index=0;
  if(!ses.anchored){ses.anchored=true;ses.anchor_lat=p.lat;ses.anchor_lon=p.lon;}
- ArgCtx none;
- Root found(call_bound(p.cfg.scope==0?game.nearest:game.all,game.service.get(),none));
+ ArgCtx scan_args;scan_args.latitude=p.lat;scan_args.longitude=p.lon;scan_args.has_coordinates=true;
+ Root found(call_bound(p.cfg.scope==0?game.nearest:game.all,game.service.get(),scan_args));
  std::vector<Root> raw;collect(found.get(),raw);
  for(auto &r:raw){
   void *fort=r.get();if(!fort)continue;
