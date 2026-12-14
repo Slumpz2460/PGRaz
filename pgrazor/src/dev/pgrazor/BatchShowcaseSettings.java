@@ -325,6 +325,7 @@ public final class BatchShowcaseSettings {
         ScrollView scroll=new ScrollView(ui);scroll.addView(body);
         AlertDialog dialog=new AlertDialog.Builder(ui).setTitle("Auto Showcase Enter").setView(scroll)
             .setPositiveButton("Close",null).create();
+        MapTheme.opaqueModal(dialog,body,scroll);
         Handler handler=new Handler(Looper.getMainLooper());
         EditText[] fields={max,daily,radiusField};
         CheckBox[] boxes={tour};
@@ -408,7 +409,7 @@ public final class BatchShowcaseSettings {
         });
         DialogLifecycle.bind(activity,dialog,()->handler.removeCallbacks(refresh));
         dialog.setOnShowListener(d->{MapTheme.style(body);MapTheme.styleButtons(dialog);
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(MapTheme.surface()));
+            MapTheme.opaqueSurface(body);MapTheme.opaqueSurface(scroll);
             handler.post(refresh);
         });
         dialog.show();

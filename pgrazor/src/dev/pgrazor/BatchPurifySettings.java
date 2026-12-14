@@ -205,6 +205,7 @@ public final class BatchPurifySettings {
         ScrollView scroll=new ScrollView(ui);scroll.addView(body);
         AlertDialog dialog=new AlertDialog.Builder(ui).setTitle("Batch purify").setView(scroll)
             .setPositiveButton("Close",null).create();
+        MapTheme.opaqueModal(dialog,body,scroll);
         Handler handler=new Handler(Looper.getMainLooper());
         EditText[] fields={tagInput,max,dust,candy};
         CheckBox[] boxes={remove,highIv,pvp,costume};
@@ -278,7 +279,7 @@ public final class BatchPurifySettings {
         });
         DialogLifecycle.bind(activity,dialog,()->handler.removeCallbacks(refresh));
         dialog.setOnShowListener(d->{MapTheme.style(body);MapTheme.styleButtons(dialog);
-            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(MapTheme.surface()));
+            MapTheme.opaqueSurface(body);MapTheme.opaqueSurface(scroll);
             handler.post(refresh);
         });
         dialog.show();

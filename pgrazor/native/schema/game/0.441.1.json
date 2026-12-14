@@ -11194,6 +11194,21 @@
         "kind": "rva",
         "value": "188046568",
         "purpose": "PokemonProto.get_Shadow method address (0xB355CE8)"
+      },
+      "pokemon_is_shadow_rva": {
+        "kind": "rva",
+        "value": "187971244",
+        "purpose": "PokemonProto.get_IsShadowPokemon method address (0xB3436AC)"
+      },
+      "pokemon_is_purified_rva": {
+        "kind": "rva",
+        "value": "187977320",
+        "purpose": "PokemonProto.get_IsPurifiedPokemon method address (0xB344E68)"
+      },
+      "pokemon_is_deployed_rva": {
+        "kind": "rva",
+        "value": "187969904",
+        "purpose": "PokemonProto.get_IsDeployed method address (0xB343170)"
       }
     },
     "batch_showcase_cpp": {
