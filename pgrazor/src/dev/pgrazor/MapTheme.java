@@ -25,12 +25,27 @@ import android.widget.TextView;
  */
 public final class MapTheme {
     private MapTheme() {}
+    private static final Object OPAQUE_MODAL = new Object();
 
     static boolean dark() { return Control.darkTheme(); }
     static int ink()     { return SettingsUi.ink(); }
     static int muted()   { return SettingsUi.muted(); }
     static int surface() { return SettingsUi.overlaySurface(); }
+    static int opaqueSurface() { return 0xff000000 | surface(); }
     static int accent()  { return SettingsUi.accent(); }
+
+    static void opaqueModal(AlertDialog dialog, View... roots) {
+        if (dialog == null || dialog.getWindow() == null) return;
+        dialog.getWindow().getDecorView().setTag(OPAQUE_MODAL);
+        for (View root : roots) opaqueSurface(root);
+    }
+
+    static void opaqueSurface(View root) {
+        if (root == null) return;
+        root.setBackgroundColor(opaqueSurface());
+        root.setClickable(true);
+        root.setFocusable(true);
+    }
 
     /** A dialog-themed context so nested AlertDialogs follow the chosen dark/light appearance. */
     static Context wrap(Activity activity) {
@@ -72,6 +87,7 @@ public final class MapTheme {
             content = customId == 0 ? null : window.findViewById(customId);
         }
         style(content);
+        if (window.getDecorView().getTag() == OPAQUE_MODAL) opaqueSurface(content);
         styleButtons(dialog);
     }
 
@@ -101,17 +117,19 @@ public final class MapTheme {
     public static void styleButtons(AlertDialog dialog) {
         Window window = dialog.getWindow();
         if (window != null) {
+            boolean opaqueModal = window.getDecorView().getTag() == OPAQUE_MODAL;
+            int panelSurface = opaqueModal ? opaqueSurface() : surface();
             WindowManager.LayoutParams attributes = window.getAttributes();
             boolean fullScreen = attributes.width == ViewGroup.LayoutParams.MATCH_PARENT
                 && attributes.height == ViewGroup.LayoutParams.MATCH_PARENT;
             int panelId = dialog.getContext().getResources().getIdentifier("parentPanel", "id", "android");
             View panel = panelId == 0 ? null : window.findViewById(panelId);
             if (fullScreen) {
-                window.setBackgroundDrawable(new ColorDrawable(surface()));
-                if (panel != null) panel.setBackgroundColor(surface());
+                window.setBackgroundDrawable(new ColorDrawable(panelSurface));
+                if (panel != null) panel.setBackgroundColor(panelSurface);
             } else {
-                window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-                GradientDrawable background = SettingsUi.shape(dialog.getContext(), surface(),
+                window.setBackgroundDrawable(new ColorDrawable(opaqueModal ? panelSurface : Color.TRANSPARENT));
+                GradientDrawable background = SettingsUi.shape(dialog.getContext(), panelSurface,
                     SettingsUi.RADIUS_SHEET, SettingsUi.border());
                 if (panel != null) {
                     panel.setBackground(background);

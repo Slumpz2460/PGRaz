@@ -421,6 +421,32 @@ void publish(const std::string &phase,const std::string &message,const std::stri
 void finish(const char *phase,const std::string &message){ses.promise.reset();ses.sending.reset();ses.pending=false;publish(phase,message);}
 
 size_t array_length(void *a){size_t n=0;memcpy(&n,static_cast<char*>(a)+0x18,sizeof(n));return n;}
+void *find_named_method(void *k,const char *name,int parameters){
+ if(void *m=find_method(k,name,parameters))return m;
+ auto next=fn<void*(*)(void*,void**)>(exp("class_get_methods"));void *it=nullptr;
+ const size_t wanted=std::strlen(name);
+ while(void *m=next(k,&it)){
+  if(fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m)!=unsigned(parameters))continue;
+  const char *candidate=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
+  if(!candidate)continue;
+  const size_t length=std::strlen(candidate);
+  if(length==wanted&&!std::strcmp(candidate,name))return m;
+  if(length>wanted&&candidate[length-wanted-1]=='.'&&!std::strcmp(candidate+length-wanted,name))return m;
+ }
+ return nullptr;
+}
+void *interface_method(void *object,const char *interface_name,const char *method_name){
+ void *interface_class=cls("System.Collections",interface_name);
+ void *method=find_method(interface_class,method_name,0);
+ if(!method)return nullptr;
+ auto get_virtual=reinterpret_cast<void*(*)(void*,void*)>(dlsym(boot.handle,"il2cpp_object_get_virtual_method"));
+ return get_virtual?get_virtual(object,method):nullptr;
+}
+void *enumeration_method(void *object,void *object_class,const char *method_name,const char *interface_name){
+ void *method=find_named_method(object_class,method_name,0);
+ if(method)return method;
+ return interface_method(object,interface_name,method_name);
+}
 void collect(void *list,std::vector<Root> &out){
  if(!list)return;
  void *k=klass(list);const std::string name=class_name(k);
@@ -436,13 +462,14 @@ void collect(void *list,std::vector<Root> &out){
    return;
   }
  }
- void *get_enumerator=find_method(k,"GetEnumerator",0);
- if(!get_enumerator)throw Failure{"Showcase collection "+name+" has no GetEnumerator"};
+ void *get_enumerator=enumeration_method(list,k,"GetEnumerator","IEnumerable");
+ if(!get_enumerator)throw Failure{"Showcase collection "+name+" has no IEnumerable.GetEnumerator"};
  Root enumerator(invoke(get_enumerator,list));require(bool(enumerator),"Showcase enumerable returned no enumerator");
  void *ek=klass(enumerator.get());
- void *move_next=find_method(ek,"MoveNext",0),*get_current=find_method(ek,"get_Current",0);
- if(!move_next)throw Failure{"Showcase enumerator "+class_name(ek)+" has no MoveNext"};
- if(!get_current)throw Failure{"Showcase enumerator "+class_name(ek)+" has no get_Current"};
+ void *move_next=enumeration_method(enumerator.get(),ek,"MoveNext","IEnumerator");
+ void *get_current=enumeration_method(enumerator.get(),ek,"get_Current","IEnumerator");
+ if(!move_next)throw Failure{"Showcase enumerator "+class_name(ek)+" has no IEnumerator.MoveNext"};
+ if(!get_current)throw Failure{"Showcase enumerator "+class_name(ek)+" has no IEnumerator.get_Current"};
  for(size_t i=0;i<kMaxStops;i++){
   if(!boxed<bool>(invoke(move_next,enumerator.get()),"System.Boolean"))return;
   void *current=invoke(get_current,enumerator.get());if(current)out.emplace_back(current);
