@@ -104,6 +104,8 @@ def main(argv=None):
             if source.stem == 'friends_test':
                 extra_flags = ['-rdynamic', '-fexceptions']
                 entry['included_source_sha256'] = native_build.sha256(root/'native/friends.cpp')
+            if source.stem == 'mass_spin_policy_test':
+                entry['included_source_sha256'] = native_build.sha256(root/'native/mass_spin_policy.h')
             if source.stem == 'gift_batch_test':
                 extra_flags = ['-rdynamic', '-fexceptions']
                 entry['included_source_sha256'] = native_build.sha256(root/'native/gift_batch.cpp')
@@ -181,6 +183,7 @@ def main(argv=None):
                     extra_flags[:0] = [root/'native'/name for name in dependencies]
                     entry['linked_sources_sha256'] = {name: native_build.sha256(root/'native'/name)
                                                      for name in dependencies}
+                    entry['mass_spin_policy_sha256'] = native_build.sha256(root/'native/mass_spin_policy.h')
                 host_name = {'shared_host_flow_test':'shared_host.cpp','camera_host_test':'camera_host.cpp','interaction_host_test':'interaction_host.cpp','encounter_host_test':'encounter_host.cpp'}[source.stem]
                 entry['included_host_sha256'] = native_build.sha256(root/'native'/host_name)
             entry['compile_output'] = run([compiler, '-O2', '-std=c++17', '-static-libstdc++', source, *extra_flags, '-ldl', '-o', executable])

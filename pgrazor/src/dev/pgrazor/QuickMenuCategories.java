@@ -29,7 +29,7 @@ final class QuickMenuCategories {
         switch (category) {
             case EXPLORE: case MOVEMENT: return 0;
             case AUTOMATION: return 6;
-            case ACCOUNT_DISPLAY: return 8;
+            case ACCOUNT_DISPLAY: return 9;
             default: throw new IllegalArgumentException("Unknown quick-menu category: " + category);
         }
     }

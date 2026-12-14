@@ -33,6 +33,7 @@ final class SettingsPanel {
         void openMap();
         /** Open the coordinates & speed editor (tied to engine/joystick state Pad owns). */
         void editLocation();
+        void resetHudPosition();
     }
 
     private final Activity activity;
@@ -68,7 +69,7 @@ final class SettingsPanel {
     private int current=-1, homeScroll;
     private Switch incubatorSwitch, eggPreviewSwitch;
     private Button incubatorPriority;
-    private Button uiScale, quickMenuScale, quickMenuOpacity;
+    private Button uiScale, quickMenuScale;
     private TextView incubatorStatus, eggPreviewStatus;
     // Primary action and cycle/dialog rows.
     private Button mapTap, throwGrade, throwVariety, storageIv, ivCatchMode, ivOwnedMode, itemSettings, cameraSample, interactionCapture, transferKeepList, concealUsernameValue;
@@ -77,9 +78,10 @@ final class SettingsPanel {
     private Button evolveTransferStages, evolveTransferMaxCandy, evolveTransferMode, evolveTransferList;
     // Boolean settings use proper switches.
     private Switch skipTeleportSwitch;
-    private Switch idleWalkSwitch, locationSwitch, vgpSwitch, joystickSwitch, cooldownSwitch, localTimeSwitch, encounterCounterSwitch, encounterOverlaySwitch, spawnSwitch, autoTransferSwitch,
+    private Switch idleWalkSwitch, locationSwitch, vgpSwitch, joystickSwitch, encounterCounterSwitch, spawnSwitch, autoTransferSwitch,
         quickSpinSwitch, berrySwitch, quickSummarySwitch, catchPreviewSwitch, luckyEggSwitch, starPieceSwitch, curveSwitch, alwaysHitSwitch, arSwitch, blockNonShinySwitch, transferOverlaySwitch, catchChanceSwitch, autoBallSwitch, autoThrowSwitch, autoThrowMapSwitch, skipCutscenesSwitch, friendEggSwitch, concealUsernameSwitch, routeGiftSwitch,
         batteryResSwitch, batteryFpsSwitch, batteryQualitySwitch, proximityPocketSwitch;
+    private Switch unifiedHudSwitch,hudCooldownSwitch,hudSpeedSwitch,hudSessionSwitch,hudBatchSwitch,hudShowcaseSwitch;
     private Button autoBallTarget, berryPriority;
     // Transfer keep-IV cutoff: a slider and a number field that mirror each other.
     private LinearLayout transferKeepIvRow;
@@ -475,6 +477,7 @@ final class SettingsPanel {
         buildEventsPage();
         homeTarget=homeGroup("App");
         buildDisplayPage();
+        buildUnifiedHudPage();
         buildAccountsPage();   // last: its Diagnostics group collects status lines created by the pages above
         homeTarget=null;
         results = new LinearLayout(activity); results.setOrientation(LinearLayout.VERTICAL); results.setVisibility(View.GONE); body.addView(results);
@@ -586,19 +589,13 @@ final class SettingsPanel {
         caption(map, "Can cause lag in busy areas with many nearby Pokémon. Turn it off if the game stutters.");
 
         LinearLayout overlays = group(loc, "Cooldown & time");
-        cooldownSwitch = switchRow(overlays, "Cooldown overlay"); cooldownSwitch.setChecked(Control.cooldownOverlay());
-        cooldownSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.cooldownOverlay())return; Control.setCooldownOverlay(cooldownSwitch.isChecked()); host.refresh(); });
         launch(overlays, "Cooldown history", () -> Cooldown.show(activity));
         skipTeleportSwitch = switchRow(overlays, "Skip teleport confirmation"); skipTeleportSwitch.setChecked(Control.skipTeleportConfirm());
         skipTeleportSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.skipTeleportConfirm())return; Control.setSkipTeleportConfirm(checked); });
-        localTimeSwitch = switchRow(overlays, "Show local time"); localTimeSwitch.setChecked(Control.localTimeOverlay());
-        localTimeSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.localTimeOverlay())return; Control.setLocalTimeOverlay(localTimeSwitch.isChecked()); host.refresh(); });
         LinearLayout encounters = group(loc, "Encounter counter");
         encounterCounterSwitch = switchRow(encounters, "Count encounters"); encounterCounterSwitch.setChecked(Control.encounterCounter());
         encounterCounterSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.encounterCounter())return; Control.setEncounterCounter(encounterCounterSwitch.isChecked()); host.refresh(); });
-        encounterOverlaySwitch = switchRow(encounters, "Show the count on the map"); encounterOverlaySwitch.setChecked(Control.encounterOverlay());
-        encounterOverlaySwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.encounterOverlay())return; Control.setEncounterOverlay(encounterOverlaySwitch.isChecked()); host.refresh(); });
-        caption(encounters, "Pokémon this account has encountered in the last 24 hours, shown next to the PGRazor title: the game's own count, the same as Seen in Session stats. Every encounter counts, including raids, research, lures, Rocket battles and play on other devices. Until PGRazor has run for 24 hours it counts from when it started.");
+        caption(encounters, "Pokémon this account has encountered in the last 24 hours. Every encounter counts, including raids, research, lures, Rocket battles and play on other devices. Until PGRazor has run for 24 hours it counts from when it started.");
     }
 
     private void buildCatchingPage() {
@@ -1079,6 +1076,7 @@ final class SettingsPanel {
         travel(tasks, "Auto Rocket", () -> AutoRocketDialog.show(activity));
         travel(tasks, "Auto Max", () -> AutoMaxDialog.show(activity));
         travel(tasks, "Auto Gym", () -> AutoGymDialog.show(activity));
+        launch(tasks, "Mass PokéStop Spin", () -> MassPokeStopSpinDialog.show(activity));
         travel(tasks, "PokéStop Tour", () -> StampRallyDialog.show(activity));
         travel(tasks, "Daily Incense Session", () -> AutomationPanel.showIncense(activity));
         launch(tasks, "Remote Gym Feeding", () -> AutomationPanel.showRemoteFeed(activity));
@@ -1116,14 +1114,7 @@ final class SettingsPanel {
                 Control.setQuickMenuScalePercent(values[which]);host.refresh();dialog.dismiss();
             }).setNegativeButton("Cancel",null).show();
         });
-        quickMenuOpacity=button("R menu opacity: "+Control.quickMenuOpacityPercent()+"%");look.addView(quickMenuOpacity);
-        quickMenuOpacity.setOnClickListener(v->{
-            final int[] values={50,60,70,80,90,100};String[] labels={"50%","60%","70%","80%","90%","100%"};
-            int selected=5;for(int i=0;i<values.length;i++)if(values[i]==Control.quickMenuOpacityPercent())selected=i;
-            new AlertDialog.Builder(dialogContext()).setTitle("R menu opacity").setSingleChoiceItems(labels,selected,(dialog,which)->{
-                Control.setQuickMenuOpacityPercent(values[which]);host.refresh();dialog.dismiss();
-            }).setNegativeButton("Cancel",null).show();
-        });
+        caption(look,"The quick menu uses an opaque surface so map content cannot show through it.");
         skipCutscenesSwitch = switchRow(look, "Skip cutscenes"); skipCutscenesSwitch.setChecked(Control.skipCutscenes());
         skipCutscenesSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.skipCutscenes())return; Control.setSkipCutscenes(checked); });
         cutsceneStatus = caption(look, "");  // shown only when the native module reports an error
@@ -1148,7 +1139,7 @@ final class SettingsPanel {
         caption(battery, "Turns the screen off after 5 s in your pocket. The game and automation keep running.");
 
         LinearLayout menu = group(page,"Quick menu entries");
-        caption(menu,"Choose which entries appear and drag to reorder them within their R-menu category. Expand Account & display in the R menu to configure the HUD and its live stats.");
+        caption(menu,"Choose which entries appear and drag to reorder them within their R-menu category. Configure the Unified HUD in its own settings tab.");
         quickMenuList=new RowList();menu.addView(quickMenuList);
         quickMenuDrag=new DragReorder(quickMenuList,this::saveQuickMenuOrder);
         for(int i=0;i<QuickMenu.CUSTOMIZABLE.length;i++){
@@ -1162,6 +1153,49 @@ final class SettingsPanel {
         arrangeQuickMenuList();
         for(int i=0;i<quickMenuRows.length;i++)quickMenuDrag.grip(quickMenuRows[i],quickMenuGrips.get(i));
         launch(menu,"Reset order",()->{Control.setQuickMenuOrder(null);arrangeQuickMenuList();host.refresh();});
+    }
+
+    private void buildUnifiedHudPage(){
+        LinearLayout page=page(MenuIcon.STATS,"Unified HUD");
+        LinearLayout modules=group(page,"Unified HUD");
+        caption(modules,"One draggable map panel for cooldown, location, session and automation status. Drag its header to move it; tap the header to expand or collapse details.");
+        unifiedHudSwitch=switchRow(modules,"Show HUD");
+        unifiedHudSwitch.setChecked(Control.unifiedHudEnabled());
+        unifiedHudSwitch.setOnCheckedChangeListener((v,checked)->{
+            if(checked==Control.unifiedHudEnabled())return;
+            Control.setUnifiedHudEnabled(checked);host.refresh();
+        });
+        hudCooldownSwitch=switchRow(modules,"Cooldown");
+        hudCooldownSwitch.setChecked(Control.hudCooldownEnabled());
+        hudCooldownSwitch.setOnCheckedChangeListener((v,checked)->{
+            if(checked==Control.hudCooldownEnabled())return;
+            Control.setHudCooldownEnabled(checked);host.refresh();
+        });
+        hudSpeedSwitch=switchRow(modules,"Speed / Walk");
+        hudSpeedSwitch.setChecked(Control.hudSpeedEnabled());
+        hudSpeedSwitch.setOnCheckedChangeListener((v,checked)->{
+            if(checked==Control.hudSpeedEnabled())return;
+            Control.setHudSpeedEnabled(checked);host.refresh();
+        });
+        hudSessionSwitch=switchRow(modules,"Session Stats");
+        hudSessionSwitch.setChecked(Control.hudSessionEnabled());
+        hudSessionSwitch.setOnCheckedChangeListener((v,checked)->{
+            if(checked==Control.hudSessionEnabled())return;
+            Control.setHudSessionEnabled(checked);host.refresh();
+        });
+        hudBatchSwitch=switchRow(modules,"Batch Progress");
+        hudBatchSwitch.setChecked(Control.hudBatchEnabled());
+        hudBatchSwitch.setOnCheckedChangeListener((v,checked)->{
+            if(checked==Control.hudBatchEnabled())return;
+            Control.setHudBatchEnabled(checked);host.refresh();
+        });
+        hudShowcaseSwitch=switchRow(modules,"Showcase Status");
+        hudShowcaseSwitch.setChecked(Control.hudShowcaseEnabled());
+        hudShowcaseSwitch.setOnCheckedChangeListener((v,checked)->{
+            if(checked==Control.hudShowcaseEnabled())return;
+            Control.setHudShowcaseEnabled(checked);host.refresh();
+        });
+        launch(modules,"Reset HUD Position",host::resetHudPosition);
     }
 
     /** Lists the quick menu entries in their saved order, unless that is already shown. */
@@ -1242,16 +1276,17 @@ final class SettingsPanel {
     private void refreshHome(){
         refreshUpdate();
         if(current>=0)return;
-        summary(0,active("Spoofing",Control.desiredEnabled(),"Joystick",Control.joystickVisible(),"Idle walk",Control.idleWalking(),"Cooldown",Control.cooldownOverlay(),"Local time",Control.localTimeOverlay()));
+        summary(0,active("Spoofing",Control.desiredEnabled(),"Joystick",Control.joystickVisible(),"Idle walk",Control.idleWalking()));
         summary(1,active("Quick catch",Control.quickSummaryEnabled(),"Auto throw",Control.autoThrow(),"Auto ball",Control.autoBall(),"Curveball",Control.throwCurve(),"Always hit",Control.throwAlwaysHit(),"Berries",Control.encounterBerryEnabled()));
         summary(2,active("Auto-transfer",Control.autoTransferEnabled(),"Evolve first",Control.autoTransferEnabled()&&Control.evolveTransferEnabled(),"IVs shown",Control.ivCatchMode()!=0||Control.ivOwnedMode()!=0||Control.storageIvMode()!=0));
         summary(3,active("Go Plus overlay",Control.vgpOverlay(),"Quick spin",Control.quickSpinEnabled(),"Item cleanup",Control.itemTransferEnabled(),"Lucky Egg",Control.autoLuckyEgg(),"Star Piece",Control.autoStarPiece()));
         summary(4,active("Smart battling",Control.smartBattle(),"Smart healing",Control.healEnabled(),"Auto attacks",Control.battleOptionsSetting()!=0||Control.rocketOptions()!=0,"Gym repeat",Control.gymRepeatSetting()));
         summary(5,active("Buddy engine",BuddyEmotionSettings.enabled(),"Auto incubate",Control.autoIncubate(),"Egg Preview",Control.eggPreview(),"Open gifts",(Control.giftOptions()&1)!=0,"Send gifts",(Control.giftOptions()&2)!=0,"Vivillon postcards",GiftBatchSettings.pinPostcardsDefault()));
-        summary(6,EzDailies.running()?"EZ Button Dailies running":Trade.running()?"Trade running":AutoRaid.running()?"Auto-Raid running":AutoRocket.running()?"Auto Rocket running":BatchShowcaseSettings.running()?"Auto Showcase Enter running":AutoMax.running()?"Auto Max running":AutoGym.running()?"Auto Gym running":StampRally.running()?"PokéStop Tour running":ShundoSniper.active()?"Shiny Sniper running":ShinyScanner.enabled()?"Shiny Scanner on":"Dailies, shundo, shiny scan, raids, Rocket, Max Battles, gyms, PokéStop tours, incense, gifts, trade, evolve, research");
+        summary(6,EzDailies.running()?"EZ Button Dailies running":Trade.running()?"Trade running":AutoRaid.running()?"Auto-Raid running":AutoRocket.running()?"Auto Rocket running":BatchShowcaseSettings.running()?"Auto Showcase Enter running":MassPokeStopSpinSettings.running()?"Mass PokéStop Spin running":AutoMax.running()?"Auto Max running":AutoGym.running()?"Auto Gym running":StampRally.running()?"PokéStop Tour running":ShundoSniper.active()?"Shiny Sniper running":ShinyScanner.enabled()?"Shiny Scanner on":"Dailies, shundo, shiny scan, raids, Rocket, Max Battles, gyms, PokéStop tours, incense, gifts, trade, evolve, research");
         summary(7,"Halloween · Go Wild");
         summary(8,"UI "+Control.uiScalePercent()+"% · "+(Control.darkTheme()?"Dark":"Light")+" theme"+(Control.skipCutscenes()?" · Skip cutscenes":"")+(Control.concealUsername()?" · Conceal username":""));
-        summary(9,"Accounts, export / import, run log, diagnostics");
+        summary(9,Control.unifiedHudEnabled()?"Unified HUD on":"Unified HUD off");
+        summary(10,"Accounts, export / import, run log, diagnostics");
     }
 
     /** The root panel view; Pad owns attachment to the window and insets wiring. */
@@ -1550,6 +1585,7 @@ final class SettingsPanel {
         refreshItems();
         refreshQuickCatch();
         refreshLocationOptions();
+        refreshUnifiedHud();
         refreshThrows();
         skipCutscenesSwitch.setChecked(Control.skipCutscenes());friendEggSwitch.setChecked(Control.friendLevelUpLuckyEgg());concealUsernameSwitch.setChecked(Control.concealUsername());
         if(concealUsernameValue!=null)set(concealUsernameValue,"Replacement name: "+Control.concealUsernameText());if(concealUsernameValue!=null)concealUsernameValue.setEnabled(Control.concealUsername());
@@ -1595,7 +1631,6 @@ final class SettingsPanel {
     private void refreshLocationStatus() {
         if(uiScale!=null)set(uiScale,"UI scale: "+Control.uiScalePercent()+"%");
         if(quickMenuScale!=null)set(quickMenuScale,"R menu size: "+Control.quickMenuScalePercent()+"%");
-        if(quickMenuOpacity!=null)set(quickMenuOpacity,"R menu opacity: "+Control.quickMenuOpacityPercent()+"%");
         set(coords,String.format(Locale.US,"%.6f, %.6f",Control.engine.latitude,Control.engine.longitude));
         set(speedReadout,String.format(Locale.US,"%.1f km/h",Control.engine.speedKmh));
         if(statsCard!=null)statsCard.refresh(false);
@@ -1731,11 +1766,18 @@ final class SettingsPanel {
         set(mapTap,"Game map tap: "+new String[]{"Do nothing","Walk","Teleport","Walk / double tap teleport"}[Control.mapTapMode()]);
         mapTap.setEnabled(Control.quickBallConfigured());
         spawnSwitch.setChecked(Control.spawnBooster());spawnSwitch.setEnabled(Control.spawnAllowed());status(spawnStatus,Control.spawnStatus());
-        localTimeSwitch.setChecked(Control.localTimeOverlay());
         skipTeleportSwitch.setChecked(Control.skipTeleportConfirm());
-        encounterCounterSwitch.setChecked(Control.encounterCounter());encounterOverlaySwitch.setChecked(Control.encounterOverlay());
-        SettingsUi.enabled(encounterOverlaySwitch,Control.encounterCounter());
+        encounterCounterSwitch.setChecked(Control.encounterCounter());
         if(current<0)set(title,EncounterCounter.title());
+    }
+
+    private void refreshUnifiedHud(){
+        unifiedHudSwitch.setChecked(Control.unifiedHudEnabled());
+        hudCooldownSwitch.setChecked(Control.hudCooldownEnabled());
+        hudSpeedSwitch.setChecked(Control.hudSpeedEnabled());
+        hudSessionSwitch.setChecked(Control.hudSessionEnabled());
+        hudBatchSwitch.setChecked(Control.hudBatchEnabled());
+        hudShowcaseSwitch.setChecked(Control.hudShowcaseEnabled());
     }
 
     // Indexed by IV mode: 0 off, 1 level and attack/defense/stamina, 2 level and percent, 3 all three.

@@ -49,7 +49,7 @@ public final class Control {
         StampRally.reset();
         GiftBatchSettings.reset();Friends.reset();Trade.reset();AccountSwitcher.reset();
         EzDailies.reset();
-        BatchPurifySettings.reset();autoPurifyStatus="";BatchShowcaseSettings.reset();
+        BatchPurifySettings.reset();autoPurifyStatus="";BatchShowcaseSettings.reset();MassPokeStopSpinSettings.reset();
         gameRoutes.stop("Account switch"); gameRoutesPlanning=false; gameRoutes.setPlanning(false); autoWalkPlanning=false;
         vgp.suspend();
         mapTapEpoch++; invalidateQuickBallOutcome();
@@ -349,6 +349,7 @@ public final class Control {
     public static String batchEvolutionConfig(){return BatchEvolutionSettings.config();}
     public static String batchPurifyConfig(){return BatchPurifySettings.config();}
     public static String batchShowcaseConfig(){return BatchShowcaseSettings.config();}
+    public static String massSpinConfig(){return MassPokeStopSpinSettings.config();}
     // Auto-Purify: purifies new Shadow Pokemon automatically. Saved choices survive readiness changes;
     // out-of-range loaded values fall back to safe defaults and switch the feature off.
     static final long AUTO_PURIFY_MAX_RESERVE=2000000000L;
@@ -369,7 +370,7 @@ public final class Control {
     public static void setAutoPurifyCandyReserve(long value){if(!validAutoPurifyReserve(value)||value==autoPurifyCandyReserve)return;autoPurifyCandyReserve=value;saveSettings();event("auto-purify-candy-reserve",String.valueOf(value));}
     /** Inventory and Pokemon storage must be readable, and the game must be live. */
     public static boolean autoPurifyReady(){return itemAccessAllowed();}
-    public static boolean autoPurifyAllowed(){return autoPurifyEnabled&&autoPurifyReady()&&!BatchPurifySettings.enabled()&&!BatchShowcaseSettings.enabled()&&!BatchEvolutionSettings.enabled()&&!AutoRaid.running()&&!AutoRocket.running()&&!AutoMax.running()&&!AutoGym.running()&&!StampRally.running()&&!EzDailies.running()&&!GiftBatchSettings.running()&&!Friends.running()&&!Trade.running()&&!OneShotAutomation.enabled();}
+    public static boolean autoPurifyAllowed(){return autoPurifyEnabled&&autoPurifyReady()&&!BatchPurifySettings.enabled()&&!BatchShowcaseSettings.enabled()&&!MassPokeStopSpinSettings.running()&&!BatchEvolutionSettings.enabled()&&!AutoRaid.running()&&!AutoRocket.running()&&!AutoMax.running()&&!AutoGym.running()&&!StampRally.running()&&!EzDailies.running()&&!GiftBatchSettings.running()&&!Friends.running()&&!Trade.running()&&!OneShotAutomation.enabled();}
     public static String autoPurifyConfig(){return "AP1|"+(autoPurifyAllowed()?1:0)+"|"+(autoPurifySkipHighIv?1:0)+"|"+(autoPurifySkipPvp?1:0)+"|"+autoPurifyDustReserve+"|"+autoPurifyCandyReserve;}
     private static long boundedReserve(Properties p,String key){
         try{long n=Long.parseLong(p.getProperty(key,"0").trim());return validAutoPurifyReserve(n)?n:-1;}
@@ -387,7 +388,7 @@ public final class Control {
     private static volatile boolean cooldownOverlay;
     private static volatile String cooldownEncounter="";
     public static boolean cooldownOverlay(){return cooldownOverlay;}
-    public static void setCooldownOverlay(boolean value){cooldownOverlay=value;saveSettings();}
+    public static void setCooldownOverlay(boolean value){cooldownOverlay=value;hudCooldownEnabled=value;saveSettings();}
     // Skip the teleport cooldown confirmation: teleports start right away (a toast shows the cooldown).
     private static volatile boolean skipTeleportConfirm;
     public static boolean skipTeleportConfirm(){return skipTeleportConfirm;}
@@ -514,7 +515,7 @@ public final class Control {
     public static String quickSpinStatus() { return quickSpinStatus; }
     public static void setQuickSpinEnabled(boolean value) { quickSpinEnabled=value; saveSettings(); event("quick-spin-setting",value?"ON":"OFF"); }
     public static void setQuickSpinReady(boolean value,String status) { quickSpinReady=value; quickSpinStatus=status; }
-    public static boolean quickSpinAllowed() { return quickSpinEnabled && quickSpinReady && quickSummaryReady() && hostLive() && !StampRally.running(); }  // a Stamp Rally never spins the stamp PokéStop
+    public static boolean quickSpinAllowed() { return quickSpinEnabled && quickSpinReady && quickSummaryReady() && hostLive() && !StampRally.running() && !MassPokeStopSpinSettings.running(); }  // a batch spinner owns the stop's spin interaction
     private static volatile boolean cameraSteeringConfigured;
     private static final CameraHeadingState cameraHeading = new CameraHeadingState();
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -1291,7 +1292,7 @@ public final class Control {
         StampRally.reset();
         GiftBatchSettings.reset();Friends.reset();Trade.reset();AccountSwitcher.reset();
         EzDailies.reset();
-        BatchPurifySettings.reset();autoPurifyStatus="";BatchShowcaseSettings.reset();
+        BatchPurifySettings.reset();autoPurifyStatus="";BatchShowcaseSettings.reset();MassPokeStopSpinSettings.reset();
         foreground = false; autoWalkPlanning=false;mapPoiOpen=false;mapPoiLeaseAt=0;mapPoiSnapshot="";mapPoiAt=0; mapTapEpoch++; invalidateQuickBallOutcome(); cameraSampleRequest.set(false); invalidateCameraHeading("App backgrounded");
         // Losing the foreground switches VGP off, clears any target, and never auto-resumes.
         vgp.suspend();
@@ -1406,6 +1407,23 @@ public final class Control {
     public static void setHudStatsExpanded(boolean value){
         if(value==hudStatsExpanded)return;hudStatsExpanded=value;saveSettings();
     }
+    private static volatile boolean unifiedHudEnabled=true,unifiedHudExpanded;
+    private static volatile boolean hudCooldownEnabled,hudSpeedEnabled=true,hudSessionEnabled=true,
+        hudBatchEnabled=true,hudShowcaseEnabled=true;
+    public static boolean unifiedHudEnabled(){return unifiedHudEnabled;}
+    public static void setUnifiedHudEnabled(boolean value){if(value==unifiedHudEnabled)return;unifiedHudEnabled=value;saveSettings();}
+    public static boolean unifiedHudExpanded(){return unifiedHudExpanded;}
+    public static void setUnifiedHudExpanded(boolean value){if(value==unifiedHudExpanded)return;unifiedHudExpanded=value;saveSettings();}
+    public static boolean hudCooldownEnabled(){return hudCooldownEnabled;}
+    public static void setHudCooldownEnabled(boolean value){if(value==hudCooldownEnabled)return;hudCooldownEnabled=value;cooldownOverlay=value;saveSettings();}
+    public static boolean hudSpeedEnabled(){return hudSpeedEnabled;}
+    public static void setHudSpeedEnabled(boolean value){if(value==hudSpeedEnabled)return;hudSpeedEnabled=value;saveSettings();}
+    public static boolean hudSessionEnabled(){return hudSessionEnabled;}
+    public static void setHudSessionEnabled(boolean value){if(value==hudSessionEnabled)return;hudSessionEnabled=value;saveSettings();}
+    public static boolean hudBatchEnabled(){return hudBatchEnabled;}
+    public static void setHudBatchEnabled(boolean value){if(value==hudBatchEnabled)return;hudBatchEnabled=value;saveSettings();}
+    public static boolean hudShowcaseEnabled(){return hudShowcaseEnabled;}
+    public static void setHudShowcaseEnabled(boolean value){if(value==hudShowcaseEnabled)return;hudShowcaseEnabled=value;saveSettings();}
     /** Parses a saved order. Unknown or repeated IDs are dropped; missing ones (new entries) follow in default order. */
     static int[] parseQuickMenuOrder(String saved){
         int[] parsed=new int[QUICK_MENU_ENTRIES];int n=0;
@@ -1495,6 +1513,8 @@ public final class Control {
             quickMenuExpandedCategory=-1;quickMenuScalePercent=100;quickMenuOpacityPercent=100;
             hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
             hudStatsExpanded=false;
+            unifiedHudEnabled=true;unifiedHudExpanded=false;
+            hudCooldownEnabled=false;hudSpeedEnabled=true;hudSessionEnabled=true;hudBatchEnabled=true;hudShowcaseEnabled=true;
             joystickRadius=JOYSTICK_RADIUS_AUTO;
             idleWalking=false;engine.setIdleWalking(false);
             SmartCatchSettings.read(new Properties());
@@ -1502,6 +1522,7 @@ public final class Control {
             AutoRaid.read(new Properties());
             AutoRocket.read(new Properties());
             BatchShowcaseSettings.read(new Properties());
+            MassPokeStopSpinSettings.read(new Properties());
             AutoMax.read(new Properties());
             AutoGym.read(new Properties());
             EzDailies.read(new Properties());
@@ -1518,6 +1539,7 @@ public final class Control {
                 AutoRaid.read(p);
                 AutoRocket.read(p);
                 BatchShowcaseSettings.read(p);
+                MassPokeStopSpinSettings.read(p);
                 AutoMax.read(p);
                 AutoGym.read(p);
                 EzDailies.read(p);
@@ -1539,13 +1561,20 @@ public final class Control {
                 try{hudStatsVisibleMask=Integer.parseInt(p.getProperty("hudStatsVisible","127"));}catch(NumberFormatException invalid){hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;}
                 if(hudStatsVisibleMask<0||hudStatsVisibleMask>=(1<<HUD_STATS_METRIC_COUNT))hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
                 hudStatsExpanded=Boolean.parseBoolean(p.getProperty("hudStatsExpanded","false"));
+                unifiedHudEnabled=Boolean.parseBoolean(p.getProperty("unifiedHud","true"));
+                unifiedHudExpanded=Boolean.parseBoolean(p.getProperty("unifiedHudExpanded","false"));
+                hudCooldownEnabled=Boolean.parseBoolean(p.getProperty("hudCooldown",p.getProperty("cooldownOverlay","false")));
+                hudSpeedEnabled=Boolean.parseBoolean(p.getProperty("hudSpeed","true"));
+                hudSessionEnabled=Boolean.parseBoolean(p.getProperty("hudSession","true"));
+                hudBatchEnabled=Boolean.parseBoolean(p.getProperty("hudBatch","true"));
+                hudShowcaseEnabled=Boolean.parseBoolean(p.getProperty("hudShowcase","true"));
+                cooldownOverlay=hudCooldownEnabled;
                 try{uiScalePercent=Integer.parseInt(p.getProperty("uiScalePercent","100"));}catch(NumberFormatException invalid){uiScalePercent=100;}
                 if(uiScalePercent!=25&&uiScalePercent!=50&&uiScalePercent!=75&&uiScalePercent!=100)uiScalePercent=100;
                 try{joystickRadius=Integer.parseInt(p.getProperty("joystickRadius",String.valueOf(JOYSTICK_RADIUS_AUTO)));}catch(NumberFormatException invalid){joystickRadius=JOYSTICK_RADIUS_AUTO;}
                 if(!validJoystickRadius(joystickRadius))joystickRadius=JOYSTICK_RADIUS_AUTO;
                 joystickVisible=Boolean.parseBoolean(p.getProperty("joystickVisible","true"));
                 idleWalking=Boolean.parseBoolean(p.getProperty("idleWalking","false"));engine.setIdleWalking(idleWalking);
-                cooldownOverlay=Boolean.parseBoolean(p.getProperty("cooldownOverlay","false"));
                 skipTeleportConfirm=Boolean.parseBoolean(p.getProperty("skipTeleportConfirm","false"));
                 localTimeOverlay=Boolean.parseBoolean(p.getProperty("localTimeOverlay","false"));
                 encounterCounter=Boolean.parseBoolean(p.getProperty("encounterCounter","true"));encounterOverlay=Boolean.parseBoolean(p.getProperty("encounterOverlay","false"));
@@ -1721,6 +1750,7 @@ public final class Control {
         AutoRaid.write(p);
         AutoRocket.write(p);
         BatchShowcaseSettings.write(p);
+        MassPokeStopSpinSettings.write(p);
         AutoMax.write(p);
         AutoGym.write(p);
         EzDailies.write(p);
@@ -1740,6 +1770,10 @@ public final class Control {
         p.setProperty("quickMenuOpacityPercent",String.valueOf(quickMenuOpacityPercent));
         p.setProperty("hudStatsVisible",String.valueOf(hudStatsVisibleMask));
         p.setProperty("hudStatsExpanded",String.valueOf(hudStatsExpanded));
+        p.setProperty("unifiedHud",String.valueOf(unifiedHudEnabled));p.setProperty("unifiedHudExpanded",String.valueOf(unifiedHudExpanded));
+        p.setProperty("hudCooldown",String.valueOf(hudCooldownEnabled));p.setProperty("hudSpeed",String.valueOf(hudSpeedEnabled));
+        p.setProperty("hudSession",String.valueOf(hudSessionEnabled));p.setProperty("hudBatch",String.valueOf(hudBatchEnabled));
+        p.setProperty("hudShowcase",String.valueOf(hudShowcaseEnabled));
         p.setProperty("idleWalking",String.valueOf(idleWalking));
         p.setProperty("spawnBooster",String.valueOf(spawnBooster));
         p.setProperty("giftOptions",String.valueOf(giftOptions));
@@ -1923,6 +1957,7 @@ public final class Control {
         if("batch-evolution".equals(kind))BatchEvolutionSettings.publish(detail);
         if("batch-purify".equals(kind))BatchPurifySettings.publish(detail);
         if("batch-showcase".equals(kind))BatchShowcaseSettings.publish(detail);
+        if("mass-spin".equals(kind))MassPokeStopSpinSettings.publish(detail);
         if("auto-purify".equals(kind)){
             try{String message=new org.json.JSONObject(detail).optString("message","");autoPurifyStatus=message.substring(0,Math.min(message.length(),320));}catch(Exception ignored){}
         }

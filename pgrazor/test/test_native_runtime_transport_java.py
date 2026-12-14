@@ -49,6 +49,7 @@ def control_shell():
     specs.append(('batchPurifyConfig', '', 'String'))
     specs.append(('autoPurifyConfig', '', 'String'))
     specs.append(('batchShowcaseConfig', '', 'String'))
+    specs.append(('massSpinConfig', '', 'String'))
     methods = []
     for name, params, expected_result in specs:
         actual = re.search(r'public static\s+(?:synchronized\s+)?([\w\[\]]+)\s+' + name + r'\(([^)]*)\)', source)
@@ -96,6 +97,8 @@ def control_shell():
             body = 'reads++;return "AP1|1|1|1|2000000000|5";'
         elif name == 'batchShowcaseConfig':
             body = 'reads++;return "SC1|7|1|5|10|0|0|0|2000|0|20260101|";'
+        elif name == 'massSpinConfig':
+            body = 'reads++;return "MS1|7|0|500|1500|0";'
         elif name == 'routeGiftConfig':
             body = 'reads++;return "M1|1";'
         elif name == 'evolveTransferConfig':

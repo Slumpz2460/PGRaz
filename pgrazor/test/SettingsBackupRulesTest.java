@@ -14,6 +14,19 @@ public class SettingsBackupRulesTest {
     }
     public static void main(String[] args)throws Exception{
         SettingsBackupRules.validate(valid());
+        JSONObject massSpin=valid();massSpin.getJSONObject("settings").put("massSpinRadiusM","5000").put("massSpinDelayMs","10000").put("massSpinMax","500");SettingsBackupRules.validate(massSpin);
+        for(String[] invalid:new String[][]{{"massSpinRadiusM","24"},{"massSpinRadiusM","5001"},{"massSpinDelayMs","249"},{"massSpinDelayMs","10001"},{"massSpinMax","-1"},{"massSpinMax","501"}}){
+            JSONObject badMassSpin=valid();badMassSpin.getJSONObject("settings").put(invalid[0],invalid[1]);rejects(badMassSpin);
+        }
+        JSONObject rewardCatch=valid();rewardCatch.getJSONObject("settings").put("researchCatch","true")
+            .put("researchCatchBall","3").put("researchCatchEscalate","false").put("researchCatchBerry","2")
+            .put("researchCatchDelayMs","10000").put("researchCatchAttempts","12")
+            .put("researchCatchPauseShiny","true").put("researchCatchPausePerfect","false");SettingsBackupRules.validate(rewardCatch);
+        for(String[] invalid:new String[][]{{"researchCatchBall","0"},{"researchCatchBerry","4"},{"researchCatchDelayMs","249"},
+            {"researchCatchDelayMs","10001"},{"researchCatchAttempts","0"},{"researchCatchAttempts","13"},
+            {"researchCatchEscalate","1"},{"researchCatchPauseShiny","yes"}}){
+            JSONObject badRewardCatch=valid();badRewardCatch.getJSONObject("settings").put(invalid[0],invalid[1]);rejects(badRewardCatch);
+        }
         JSONObject conceal=valid();conceal.getJSONObject("settings").put("concealUsername","true").put("concealUsernameText","Player42");SettingsBackupRules.validate(conceal);
         for(String name:new String[]{"","bad name","bad|name","1234567890123456789012345"}){JSONObject invalid=valid();invalid.getJSONObject("settings").put("concealUsernameText",name);rejects(invalid);}
         JSONObject protect=valid();protect.getJSONObject("settings").put("transferProtect","255").put("transferProtectSplit","1");

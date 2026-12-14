@@ -70,9 +70,16 @@ public final class BatchShowcaseSettings {
     public static int activeShowcases() {synchronized(LOCK) {rollDay();return activeShowcases;}}
     public static int maxDailyAttempts() {synchronized(LOCK) {return maxDaily;}}
     public static int maxShowcases() {synchronized(LOCK) {return maxShowcases;}}
+    public static String progressLabel() {
+        synchronized(LOCK) {
+            rollDay();
+            return "Showcase "+activeShowcases+"/"+BatchShowcasePolicy.MAX_SHOWCASES
+                +" · attempts "+dailyAttempts+"/"+maxDaily;
+        }
+    }
 
     private static boolean othersRunning() {
-        return EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()
+        return EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||MassPokeStopSpinSettings.running()
             ||StampRally.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()
             ||Trade.running()||BatchEvolutionSettings.enabled()||BatchPurifySettings.enabled();
     }

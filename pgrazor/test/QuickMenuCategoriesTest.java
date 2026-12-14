@@ -25,7 +25,7 @@ public final class QuickMenuCategoriesTest {
         require(QuickMenuCategories.settingsPageFor(QuickMenuCategories.EXPLORE) == 0
                 && QuickMenuCategories.settingsPageFor(QuickMenuCategories.MOVEMENT) == 0
                 && QuickMenuCategories.settingsPageFor(QuickMenuCategories.AUTOMATION) == 6
-                && QuickMenuCategories.settingsPageFor(QuickMenuCategories.ACCOUNT_DISPLAY) == 8,
+                && QuickMenuCategories.settingsPageFor(QuickMenuCategories.ACCOUNT_DISPLAY) == 9,
             "each tab opens its related settings page");
         System.out.println("PASS quick-menu category grouping and saved order");
     }

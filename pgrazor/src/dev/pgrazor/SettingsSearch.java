@@ -181,6 +181,7 @@ final class SettingsSearch {
         put(DESCRIPTIONS, "Mass Evolve", "Evolve many Pokémon in one run.");
         put(DESCRIPTIONS, "Mass Purify", "Purify many Shadow Pokémon in one run.");
         put(DESCRIPTIONS, "Auto Showcase Enter", "Enter your best Pokémon into PokéStop Showcases: at most 5 at once, up to 50 attempts a day, optionally hopping timezones from Auckland and Sydney.");
+        put(DESCRIPTIONS, "Mass PokéStop Spin", "Preview and pace spins at loaded PokéStops within a configurable radius.");
         put(DESCRIPTIONS, "Purify Shadow Pokémon automatically", "Purify Shadow Pokémon automatically while Stardust and Candy stay above your reserves.");
         put(DESCRIPTIONS, "Skip high-IV Pokémon", "Never auto-purify Pokémon with high IVs.");
         put(DESCRIPTIONS, "Skip PvP-relevant Pokémon", "Never auto-purify Pokémon with strong PvP ranks.");
@@ -285,6 +286,7 @@ final class SettingsSearch {
         put(SYNONYMS, "World map", "map place search pin route");
         put(SYNONYMS, "Auto Rocket", "team go rocket grunt leader shadow invasion battle");
         put(SYNONYMS, "Auto Showcase Enter", "showcase contest pokestop enter entry timezone auckland sydney new zealand teleport");
+        put(SYNONYMS, "Mass PokéStop Spin", "mass spin poke stop pokestop batch radius cooldown bag full");
         put(SYNONYMS, "Auto Max", "max battle dynamax gigantamax power spot powerspot max particles mp station");
         put(SYNONYMS, "Auto Gym", "gym battle attack defender place team coins");
         put(SYNONYMS, "EZ Button Dailies", "daily tasks easy free box buddy hearts streak");

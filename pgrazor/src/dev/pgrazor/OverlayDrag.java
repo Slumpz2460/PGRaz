@@ -21,29 +21,35 @@ public final class OverlayDrag implements View.OnTouchListener {
     private static final String PREFS = "pgrazor-overlays";
     private final ViewGroup parent;
     private final View view;
+    private final View handle;
     private final View follower;
     private final SharedPreferences prefs;
     private final String key;
     private final int threshold, gap;
-    private final View.OnLayoutChangeListener parentLayout, viewLayout, followerLayout;
+    private final View.OnLayoutChangeListener parentLayout, viewLayout, handleLayout, followerLayout;
     private float downX, downY, originX, originY;
     private boolean moved, dragging;
 
-    static OverlayDrag attach(ViewGroup parent, View view, String key) { return new OverlayDrag(parent, view, null, key); }
-    static OverlayDrag attach(ViewGroup parent, View view, View follower, String key) { return new OverlayDrag(parent, view, follower, key); }
+    static OverlayDrag attach(ViewGroup parent, View view, String key) { return new OverlayDrag(parent, view, view, null, key); }
+    static OverlayDrag attach(ViewGroup parent, View view, View follower, String key) { return new OverlayDrag(parent, view, view, follower, key); }
+    static OverlayDrag attachHandle(ViewGroup parent, View handle, View target, String key) { return new OverlayDrag(parent, handle, target, null, key); }
 
-    private OverlayDrag(ViewGroup parent, View view, View follower, String key) {
-        this.parent = parent; this.view = view; this.follower = follower; this.key = key;
-        prefs = AccountProfiles.preferences(view.getContext().getApplicationContext(),PREFS);
-        float density = view.getResources().getDisplayMetrics().density;
-        threshold = android.view.ViewConfiguration.get(view.getContext()).getScaledTouchSlop(); gap = Math.round(6 * density);
-        view.setOnTouchListener(this);
-        view.setEnabled(true);
+    private OverlayDrag(ViewGroup parent, View handle, View view, View follower, String key) {
+        this.parent = parent; this.handle = handle; this.view = view; this.follower = follower; this.key = key;
+        prefs = AccountProfiles.preferences(handle.getContext().getApplicationContext(),PREFS);
+        float density = handle.getResources().getDisplayMetrics().density;
+        threshold = android.view.ViewConfiguration.get(handle.getContext()).getScaledTouchSlop(); gap = Math.round(6 * density);
+        handle.setOnTouchListener(this);
+        handle.setEnabled(true);
         view.setElevation(8 * density);
-        view.post(() -> { int[] xy = new int[2]; view.getLocationOnScreen(xy); Control.event("overlay-layout", key + " x=" + xy[0] + " y=" + xy[1] + " w=" + view.getWidth() + " h=" + view.getHeight() + " enabled=" + view.isEnabled()); });
+        handle.post(() -> { int[] xy = new int[2]; view.getLocationOnScreen(xy); Control.event("overlay-layout", key + " x=" + xy[0] + " y=" + xy[1] + " w=" + view.getWidth() + " h=" + view.getHeight() + " enabled=" + handle.isEnabled()); });
         // Restore when the handle is (re)laid out: first show, a visibility flip, or a rotation.
         viewLayout = (v, l, t, r, b, ol, ot, or, ob) -> applySaved();
         view.addOnLayoutChangeListener(viewLayout);
+        if (handle != view) {
+            handleLayout = (v,l,t,r,b,ol,ot,or,ob) -> applySaved();
+            handle.addOnLayoutChangeListener(handleLayout);
+        } else handleLayout = null;
         // A rotation or window resize relays out the parent; re-apply to the new bounds.
         parentLayout = (v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol || b - t != ob - ot) applySaved(); };
         parent.addOnLayoutChangeListener(parentLayout);
@@ -122,13 +128,21 @@ public final class OverlayDrag implements View.OnTouchListener {
     static int visualWidth(View view){return Math.round(view.getWidth()*view.getScaleX());}
     static int visualHeight(View view){return Math.round(view.getHeight()*view.getScaleY());}
     void refreshBounds(){applySaved();view.setX(clampX(view.getX()));view.setY(clampY(view.getY()));positionFollower();}
+    void reset() {
+        prefs.edit().remove(key+".fx").remove(key+".fy").apply();
+        android.graphics.Rect safe=UiViewport.bounds(parent);
+        view.setX(safe.left+Math.round(12*view.getResources().getDisplayMetrics().density));
+        view.setY(safe.top+Math.round(48*view.getResources().getDisplayMetrics().density));
+        view.setX(clampX(view.getX()));view.setY(clampY(view.getY()));positionFollower();
+    }
     private static float clampUnit(float f) { return Float.isFinite(f) ? Math.max(0f, Math.min(1f, f)) : 0f; }
 
     /** Drop the hierarchy listeners when the pad is torn down so the decor view keeps no stale references. */
     void detach() {
         parent.removeOnLayoutChangeListener(parentLayout);
         view.removeOnLayoutChangeListener(viewLayout);
-        view.setOnTouchListener(null);
+        if(handleLayout!=null)handle.removeOnLayoutChangeListener(handleLayout);
+        handle.setOnTouchListener(null);
         if (follower != null) follower.removeOnLayoutChangeListener(followerLayout);
     }
 }

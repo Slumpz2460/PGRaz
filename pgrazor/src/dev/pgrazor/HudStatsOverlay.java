@@ -1,7 +1,6 @@
 package dev.pgrazor;
 
 import android.app.Activity;
-import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -14,7 +13,6 @@ import java.util.Locale;
 
 /** Compact, draggable live stats card shown with the visible in-game HUD. */
 final class HudStatsOverlay extends LinearLayout {
-    private static final String VISIBLE_KEY = "hud-stats.visible";
     private static final int[] COUNTERS = {
         SessionStatsHistory.XP, SessionStatsHistory.DUST, SessionStatsHistory.CAUGHT,
         SessionStatsHistory.SEEN, SessionStatsHistory.STOPS, SessionStatsHistory.KM,
@@ -25,7 +23,6 @@ final class HudStatsOverlay extends LinearLayout {
     };
 
     private final Activity activity;
-    private final SharedPreferences preferences;
     private final TextView sessionLabel, sessionTime, expandedArrow, detailStatus, sectionTitle;
     private final LinearLayout details, statsGrid;
     private final Runnable onSizeChanged;
@@ -34,14 +31,12 @@ final class HudStatsOverlay extends LinearLayout {
     private final List<TextView> metricLabels = new ArrayList<>();
     private long clockAt, statsAt, statsVersion = -1;
     private int appliedMetricMask = -1;
-    private boolean closed, enabled, expanded;
+    private boolean closed, expanded;
 
     HudStatsOverlay(Activity activity, Runnable onSizeChanged) {
         super(activity);
         this.activity = activity;
         this.onSizeChanged = onSizeChanged;
-        preferences = AccountProfiles.preferences(activity.getApplicationContext(), "pgrazor-overlays");
-        enabled = preferences.getBoolean(VISIBLE_KEY, true);
         expanded = Control.hudStatsExpanded();
         setOrientation(VERTICAL);
         int pad = SettingsUi.dp(activity, 10);
@@ -158,9 +153,9 @@ final class HudStatsOverlay extends LinearLayout {
 
     void refresh(boolean allowed) {
         if (closed) return;
-        int visibility = allowed && enabled ? View.VISIBLE : View.GONE;
+        int visibility = allowed ? View.VISIBLE : View.GONE;
         if (getVisibility() != visibility) setVisibility(visibility);
-        if (!allowed || !enabled || !isShown() || getWindowVisibility() != View.VISIBLE) return;
+        if (!allowed || !isShown() || getWindowVisibility() != View.VISIBLE) return;
 
         long elapsed = SystemClock.elapsedRealtime();
         if (elapsed - clockAt >= 1_000) {
@@ -196,15 +191,6 @@ final class HudStatsOverlay extends LinearLayout {
         String number = String.format(Locale.US, "%,d", count);
         return index == 0 || index == 1 ? "+" + number : number;
     }
-
-    boolean toggleEnabled() {
-        enabled = !enabled;
-        preferences.edit().putBoolean(VISIBLE_KEY, enabled).apply();
-        if (!enabled) setVisibility(View.GONE);
-        return enabled;
-    }
-
-    boolean statsEnabled() { return enabled; }
 
     void applyTheme() {
         setBackground(SettingsUi.shape(activity, SettingsUi.overlaySurface(), SettingsUi.RADIUS_CARD, SettingsUi.border()));

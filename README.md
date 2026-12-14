@@ -16,6 +16,10 @@ The feature list and how-to guides live on the website, so there is one place to
 - **[Feature guides](https://jpitty03.github.io/PGRazor/?guide=all)**: where each feature is in the app and how to use it.
 - **[Changelog](CHANGELOG.md)** and [release notes](https://github.com/jpitty03/PGRazor/releases): what each version added.
 
+### Unreleased on this branch
+
+The Automation tab adds Batch Purify, Auto Showcase Enter, and Mass PokéStop Spin. Their cards provide preview and bounded run controls; Mass Spin also exposes radius, pacing, a per-run cap, and live counters. Research reward catching accepts recognized Quest, Research, Go Pass, and event-reward sources only; wild and Team GO Rocket encounters stay manual. The floating quick menu has clearer toggle-versus-panel actions, and the Unified HUD combines cooldown, movement, session, batch, and showcase status in one draggable position.
+
 ## Install
 
 There are two builds. Each release lists the Pokémon GO version it supports; native features are built for that exact version.

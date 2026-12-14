@@ -60,6 +60,8 @@ public final class AutomationPanel {
         task(ui, body, holder, recolor, "gym.png", false, "Auto Gym*", "Battles gyms in an area and places defenders",
             AutoGym.running(), () -> AutoGymDialog.show(activity));
         category(ui, body, "Exploring", recolor);
+        task(ui, body, holder, recolor, "auto-tour.png", false, "Mass PokéStop Spin", "Scans nearby loaded stops, then spins eligible ones at a safe pace",
+            MassPokeStopSpinSettings.running(), () -> MassPokeStopSpinDialog.show(activity));
         task(ui, body, holder, recolor, "auto-tour.png", false, "PokéStop Tour*", "Visits a GPX list of PokéStops to stamp or spin them",
             StampRally.running(), () -> StampRallyDialog.show(activity));
         task(ui, body, holder, recolor, "auto-incense.png", false, "Daily Incense Session*", "Walks a straight line while Daily Adventure Incense is active",
@@ -145,6 +147,7 @@ public final class AutomationPanel {
         else if (AutoRocket.running()) AutoRocketDialog.show(activity);
         else if (AutoMax.running()) AutoMaxDialog.show(activity);
         else if (AutoGym.running()) AutoGymDialog.show(activity);
+        else if (MassPokeStopSpinSettings.running()) MassPokeStopSpinDialog.show(activity);
         else if (StampRally.running()) StampRallyDialog.show(activity);
         else if (BatchPurifySettings.enabled()) BatchPurifySettings.show(activity);
         else if (BatchShowcaseSettings.enabled()) BatchShowcaseSettings.show(activity);

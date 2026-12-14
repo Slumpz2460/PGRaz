@@ -15,7 +15,11 @@ import java.util.TreeSet;
  */
 public final class ResearchPreferences {
     static final int MAX_TEMPLATES = 300, MAX_TEMPLATE = 96, MAX_TEXT = 160;
+    static final int MIN_THROW_DELAY_MS = 250, MAX_THROW_DELAY_MS = 10000;
+    static final int MAX_CATCH_ATTEMPTS = 12;
     private boolean claim, remove, catchEncounters;
+    private int catchBall = 1, catchBerry, catchDelayMs = 1200, catchAttempts = MAX_CATCH_ATTEMPTS;
+    private boolean catchEscalate = true, pauseOnShiny, pauseOnPerfect;
     private final TreeSet<String> selected = new TreeSet<>();
     /** Catalog categories, in display order: item reward, Pokemon encounter reward, game-tagged task. */
     public static final String ITEM = "i", ENCOUNTER = "e", EVENT = "v";
@@ -51,6 +55,13 @@ public final class ResearchPreferences {
         claim = "true".equals(p.getProperty("researchClaim"));
         remove = "true".equals(p.getProperty("researchRemove"));
         catchEncounters = "true".equals(p.getProperty("researchCatch"));
+        catchBall = bounded(p.getProperty("researchCatchBall"), 1, 1, 3);
+        catchEscalate = !"false".equals(p.getProperty("researchCatchEscalate"));
+        catchBerry = bounded(p.getProperty("researchCatchBerry"), 0, 0, 3);
+        catchDelayMs = bounded(p.getProperty("researchCatchDelayMs"), 1200, MIN_THROW_DELAY_MS, MAX_THROW_DELAY_MS);
+        catchAttempts = bounded(p.getProperty("researchCatchAttempts"), MAX_CATCH_ATTEMPTS, 1, MAX_CATCH_ATTEMPTS);
+        pauseOnShiny = "true".equals(p.getProperty("researchCatchPauseShiny"));
+        pauseOnPerfect = "true".equals(p.getProperty("researchCatchPausePerfect"));
         selected.clear(); catalog.clear();
         for (String t : p.getProperty("researchSelected", "").split(",", -1))
             if (validTemplate(t) && selected.size() < MAX_TEMPLATES) selected.add(t);
@@ -67,6 +78,13 @@ public final class ResearchPreferences {
         p.setProperty("researchClaim", String.valueOf(claim));
         p.setProperty("researchRemove", String.valueOf(remove));
         p.setProperty("researchCatch", String.valueOf(catchEncounters));
+        p.setProperty("researchCatchBall", Integer.toString(catchBall));
+        p.setProperty("researchCatchEscalate", String.valueOf(catchEscalate));
+        p.setProperty("researchCatchBerry", Integer.toString(catchBerry));
+        p.setProperty("researchCatchDelayMs", Integer.toString(catchDelayMs));
+        p.setProperty("researchCatchAttempts", Integer.toString(catchAttempts));
+        p.setProperty("researchCatchPauseShiny", String.valueOf(pauseOnShiny));
+        p.setProperty("researchCatchPausePerfect", String.valueOf(pauseOnPerfect));
         p.setProperty("researchSelected", String.join(",", selected));
         StringBuilder out = new StringBuilder();
         for (Map.Entry<String, String[]> e : catalog.entrySet()) {
@@ -77,9 +95,11 @@ public final class ResearchPreferences {
         p.setProperty("researchCatalog", out.toString());
         p.setProperty("researchCatalogFormat", "2");
     }
-    /** {@code R2|remove|claim|catch|T1,T2,...}: selected templates are sent only while removal is on. */
+    /** R3 includes bounded reward-catch options; selected templates are sent only while removal is on. */
     public synchronized String config() {
-        return "R2|" + (remove ? 1 : 0) + "|" + (claim ? 1 : 0) + "|" + (catchEncounters ? 1 : 0) + "|"
+        return "R3|" + (remove ? 1 : 0) + "|" + (claim ? 1 : 0) + "|" + (catchEncounters ? 1 : 0) + "|"
+            + catchBall + "|" + (catchEscalate ? 1 : 0) + "|" + catchBerry + "|" + catchDelayMs + "|"
+            + catchAttempts + "|" + (pauseOnShiny ? 1 : 0) + "|" + (pauseOnPerfect ? 1 : 0) + "|"
             + (remove ? String.join(",", selected) : "");
     }
 
@@ -89,6 +109,20 @@ public final class ResearchPreferences {
     public synchronized void setRemove(boolean on) { remove = on; }
     public synchronized boolean catchEncounters() { return catchEncounters; }
     public synchronized void setCatchEncounters(boolean on) { catchEncounters = on; }
+    public synchronized int catchBall() { return catchBall; }
+    public synchronized void setCatchBall(int value) { catchBall = bounded(value, 1, 1, 3); }
+    public synchronized boolean catchEscalate() { return catchEscalate; }
+    public synchronized void setCatchEscalate(boolean on) { catchEscalate = on; }
+    public synchronized int catchBerry() { return catchBerry; }
+    public synchronized void setCatchBerry(int value) { catchBerry = bounded(value, 0, 0, 3); }
+    public synchronized int catchDelayMs() { return catchDelayMs; }
+    public synchronized void setCatchDelayMs(int value) { catchDelayMs = bounded(value, 1200, MIN_THROW_DELAY_MS, MAX_THROW_DELAY_MS); }
+    public synchronized int catchAttempts() { return catchAttempts; }
+    public synchronized void setCatchAttempts(int value) { catchAttempts = bounded(value, MAX_CATCH_ATTEMPTS, 1, MAX_CATCH_ATTEMPTS); }
+    public synchronized boolean pauseOnShiny() { return pauseOnShiny; }
+    public synchronized void setPauseOnShiny(boolean on) { pauseOnShiny = on; }
+    public synchronized boolean pauseOnPerfect() { return pauseOnPerfect; }
+    public synchronized void setPauseOnPerfect(boolean on) { pauseOnPerfect = on; }
     public synchronized boolean selected(String template) { return selected.contains(template); }
     public synchronized int selectedCount() { return selected.size(); }
     public synchronized void select(String template, boolean on) {
@@ -135,5 +169,16 @@ public final class ResearchPreferences {
         }
         out.sort((a, b) -> a[1].compareToIgnoreCase(b[1]) != 0 ? a[1].compareToIgnoreCase(b[1]) : a[0].compareTo(b[0]));
         return out;
+    }
+
+    private static int bounded(String text, int fallback, int min, int max) {
+        try {
+            int value = Integer.parseInt(text);
+            return value < min || value > max ? fallback : value;
+        } catch (RuntimeException invalid) { return fallback; }
+    }
+
+    private static int bounded(int value, int fallback, int min, int max) {
+        return value < min || value > max ? fallback : value;
     }
 }

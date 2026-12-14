@@ -6,6 +6,14 @@
 
 - **Appearance:** Dark translucent surfaces, turquoise accents, brighter section labels, and consistent cards and controls carry through Settings, menus, feeds, map, and dialogs. The floating R menu uses a glass-list layout with collapsible categories, adjustable size and opacity, and an expandable HUD options panel. The draggable live-stats card can expand for selected last-hour counters; three-finger tap restores overlays hidden from the HUD options.
 - **Accounts:** The restart helper verifies the requested profile before reopening the game and shows the underlying switch error instead of silently retrying into the previous account. Global-settings toggles revert if their save fails.
+- **Quick menu and HUD:** Quick actions are separated from panel shortcuts, and the Unified HUD combines cooldown, movement, session, batch, and showcase status in one draggable, saved-position panel.
+- **Cooldown:** Returning to the previous action location clears the local cooldown estimate; ordinary teleportation does not establish a cooldown action location.
+
+### New features
+
+- **Batch Purify and Auto Showcase Enter:** Configure bounded batches from Automation, preview eligible Pokémon/showcases, and stop or resume safely.
+- **Mass PokéStop Spin:** Preview nearby eligible stops, then run a paced batch with delay, optional cap, and live progress counters.
+- **Reward encounter catch options:** Set preferred balls, escalation, berry use, throw delay, attempt cap, and manual-pause rules. Wild and Team GO Rocket encounters remain excluded.
 
 ## v0.3.22
 

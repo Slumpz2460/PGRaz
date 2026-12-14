@@ -43,6 +43,15 @@ public final class Cooldown {
         long seconds=(wait+999)/1000;
         return String.format(Locale.US,"%d:%02d:%02d · %s",seconds/3600,(seconds/60)%60,seconds%60,distance);
     }
+    static synchronized String hudLabel(){
+        if(!state.rows.isEmpty()&&!Control.locationKnown())return "CD: Waiting for GPS";
+        long wait=remaining();
+        double km=distanceFromLastAction();
+        if(!Double.isFinite(km))return "CD: Ready";
+        if(wait<=0)return String.format(Locale.US,"CD: Ready · %.1f km",km);
+        long seconds=(wait+999)/1000;
+        return String.format(Locale.US,"CD: %d:%02d · %.1f km",seconds/60,seconds%60,km);
+    }
     private static synchronized ArrayList<CooldownState.Entry> entries(){return new ArrayList<>(state.rows);}
     private static synchronized void remove(long id){state.rows.removeIf(e->e.id==id);save();}
     private static Button button(Context c,String text){Button b=new Button(c);b.setText(text);b.setAllCaps(false);b.setTextSize(12);return b;}

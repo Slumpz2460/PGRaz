@@ -91,8 +91,36 @@ public final class ResearchSettings {
         CheckBox catchEncounters = new CheckBox(ui); catchEncounters.setText("Auto-catch research encounters");
         catchEncounters.setChecked(preferences.catchEncounters()); body.addView(catchEncounters);
         TextView catchHelp = new TextView(ui);
-        catchHelp.setText("Catches waiting field research encounters without the encounter screen, using your VGP+ ball and throw settings. Each throw uses a ball. Caught Pokémon follow your transfer rules, including Keep All. Works alongside VGP.");
+        catchHelp.setText("Catches pending Quest, Research, Go Pass, and event reward encounters only when the game identifies them as reward sources. Wild spawns, Team GO Rocket/Invasion encounters, and unknown sources stay manual. Caught Pokémon follow your transfer rules, including Keep All.");
         body.addView(catchHelp);
+        Button ballChoice = new Button(ui);
+        String[] balls = {"Poké Ball", "Great Ball", "Ultra Ball"};
+        Runnable showBall = () -> ballChoice.setText("Preferred ball: " + balls[preferences.catchBall() - 1]);
+        showBall.run(); body.addView(ballChoice);
+        ballChoice.setAllCaps(false);
+        ballChoice.setOnClickListener(v -> {
+            preferences.setCatchBall(preferences.catchBall() % balls.length + 1);
+            showBall.run(); Control.saveSettings();
+        });
+        CheckBox escalate = new CheckBox(ui); escalate.setText("Escalate to stronger balls when needed");
+        escalate.setChecked(preferences.catchEscalate()); body.addView(escalate);
+        Button berryChoice = new Button(ui);
+        String[] berries = {"None", "Pinap", "Silver Pinap", "Golden Razz"};
+        Runnable showBerry = () -> berryChoice.setText("Auto-berry: " + berries[preferences.catchBerry()]);
+        showBerry.run(); body.addView(berryChoice);
+        berryChoice.setAllCaps(false);
+        berryChoice.setOnClickListener(v -> {
+            preferences.setCatchBerry((preferences.catchBerry() + 1) % berries.length);
+            showBerry.run(); Control.saveSettings();
+        });
+        EditText catchDelay = numberField(ui, "Throw delay (250–10000 ms)", preferences.catchDelayMs());
+        EditText catchAttempts = numberField(ui, "Maximum attempts (1–12)", preferences.catchAttempts());
+        body.addView(catchDelay); body.addView(catchAttempts);
+        CheckBox pauseShiny = new CheckBox(ui); pauseShiny.setText("Pause for shiny reward Pokémon");
+        pauseShiny.setChecked(preferences.pauseOnShiny()); body.addView(pauseShiny);
+        CheckBox pausePerfect = new CheckBox(ui); pausePerfect.setText("Pause for 100% IV reward Pokémon");
+        pausePerfect.setChecked(preferences.pauseOnPerfect()); body.addView(pausePerfect);
+        Button saveCatch = new Button(ui); saveCatch.setText("Save catch options"); saveCatch.setAllCaps(false); body.addView(saveCatch);
 
         EditText search = new EditText(ui); search.setHint("Search tasks or rewards"); search.setSingleLine(true);
         body.addView(search);
@@ -131,6 +159,27 @@ public final class ResearchSettings {
         claim.setOnCheckedChangeListener((v, on) -> { preferences.setClaim(on); Control.saveSettings(); });
         remove.setOnCheckedChangeListener((v, on) -> { preferences.setRemove(on); Control.saveSettings(); });
         catchEncounters.setOnCheckedChangeListener((v, on) -> { preferences.setCatchEncounters(on); Control.saveSettings(); });
+        escalate.setOnCheckedChangeListener((v, on) -> { preferences.setCatchEscalate(on); Control.saveSettings(); });
+        pauseShiny.setOnCheckedChangeListener((v, on) -> { preferences.setPauseOnShiny(on); Control.saveSettings(); });
+        pausePerfect.setOnCheckedChangeListener((v, on) -> { preferences.setPauseOnPerfect(on); Control.saveSettings(); });
+        saveCatch.setOnClickListener(v -> {
+            try {
+                int delay = Integer.parseInt(catchDelay.getText().toString().trim());
+                int attempts = Integer.parseInt(catchAttempts.getText().toString().trim());
+                if (delay < ResearchPreferences.MIN_THROW_DELAY_MS || delay > ResearchPreferences.MAX_THROW_DELAY_MS ||
+                    attempts < 1 || attempts > ResearchPreferences.MAX_CATCH_ATTEMPTS) {
+                    throw new IllegalArgumentException("Delay must be 250–10000 ms and attempts 1–12.");
+                }
+                preferences.setCatchDelayMs(delay);
+                preferences.setCatchAttempts(attempts);
+                Control.saveSettings();
+                toast(activity, "Catch options saved.");
+            } catch (NumberFormatException invalid) {
+                toast(activity, "Enter valid whole-number delay and attempt limits.");
+            } catch (IllegalArgumentException invalid) {
+                toast(activity, invalid.getMessage());
+            }
+        });
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -210,5 +259,14 @@ public final class ResearchSettings {
 
     private static void toast(Activity activity, String text) {
         Toast.makeText(activity, text == null || text.isEmpty() ? "Not saved." : text, Toast.LENGTH_SHORT).show();
+    }
+
+    private static EditText numberField(Context ui, String hint, int value) {
+        EditText field = new EditText(ui);
+        field.setSingleLine(true);
+        field.setHint(hint);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setText(Integer.toString(value));
+        return field;
     }
 }

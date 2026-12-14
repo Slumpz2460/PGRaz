@@ -1,6 +1,7 @@
 #include "stamp_rally.h"
 #include "scene_cache.h"
 #include "stamp_rally_policy.h"
+#include "mass_spin_policy.h"
 #include "game_bindings.h"
 #include "quick_spin.h"
 #include "shared_metadata.h"
@@ -44,6 +45,7 @@ template<class F>F fn(const void *p){require(p!=nullptr,"missing runtime export"
 
 PgrBootBinding boot{};const PgrSharedMetadataOutput *md=nullptr;
 uint64_t owner=0;bool busy=false,ready=false;
+std::map<std::string,int64_t> recently_spun;
 
 int64_t clock_ms(){timespec t{};clock_gettime(CLOCK_BOOTTIME,&t);return int64_t(t.tv_sec)*1000+t.tv_nsec/1000000;}
 void *exp(const char *name){std::string n="il2cpp_";n+=name;void *p=dlsym(boot.handle,n.c_str());require(p,name);return p;}
@@ -194,7 +196,7 @@ FortFields &fort_fields(){
  f.id=field_info(fort,"FortId");f.lat=field_info(fort,"Latitude");f.lon=field_info(fort,"Longitude");
  ok=true;return f;
 }
-struct Stop {std::string id;double distance=0;};
+struct Stop {std::string id;double distance=0,lat=0,lon=0;};
 // PokéStops the game has loaded within radius_m of the point, nearest first. With `want`, returns that one rooted.
 Root scan(double lat,double lon,double radius_m,std::vector<Stop> *out,const std::string *want){
  Root arr=find_active(cls("Niantic.Holoholo.Pokestop","MapPokestop"));if(!arr)return Root();
@@ -205,30 +207,49 @@ Root scan(double lat,double lon,double radius_m,std::vector<Stop> *out,const std
    Root fort(call(stop.get(),"get_FortData"));if(!fort)continue;
    Stop s;s.id=text(read<void*>(fort.get(),f.id));if(s.id.empty())continue;
    if(want){if(*want==s.id)return stop;continue;}
-   s.distance=distance_m(lat,lon,read<double>(fort.get(),f.lat),read<double>(fort.get(),f.lon));
+   s.lat=read<double>(fort.get(),f.lat);s.lon=read<double>(fort.get(),f.lon);
+   s.distance=distance_m(lat,lon,s.lat,s.lon);
    if(s.distance<=radius_m&&out)out->push_back(s);
   }catch(const Failure&){continue;}
  }
  if(out)std::sort(out->begin(),out->end(),[](const Stop &a,const Stop &b){return a.distance<b.distance;});
  return Root();
 }
-
 // --- Transport ------------------------------------------------------------------------------
 const PgrRuntimeTransportApi *transport(){return static_cast<const PgrRuntimeTransportApi*>(pgrazor_runtime_transport_api(1));}
-struct Permission {bool coherent=false,empty=false,valid=false,foreground=false,map_ready=false,coords=false;double lat=0,lon=0;Command command;};
+struct Permission {bool coherent=false,empty=false,valid=false,foreground=false,map_ready=false,coords=false,mass_valid=false;double lat=0,lon=0;Command command;pgr_mass_spin::Config mass;};
 Permission read_permission(){
  Permission p;auto tr=transport();
  if(!tr||!tr->sample||!tr->get_string||!tr->get_bool||!tr->get_double)return p;
  PgrRuntimeTransportSample a{},z{};if(tr->sample(&a)||!a.snapshot_fresh||a.fault)return p;
- static char raw[1280];std::memset(raw,0,sizeof(raw));uint32_t n=0;int fg=0,map=0,hl=0,ho=0;double lat=0,lon=0;
+ static char raw[1280],mass_raw[128];std::memset(raw,0,sizeof(raw));std::memset(mass_raw,0,sizeof(mass_raw));uint32_t n=0,mass_n=0;int fg=0,map=0,hl=0,ho=0;double lat=0,lon=0;
  if(tr->get_string(12,raw,sizeof(raw),&n)||n>=sizeof(raw))return p;
+ if(tr->get_string(34,mass_raw,sizeof(mass_raw),&mass_n)||mass_n>=sizeof(mass_raw))return p;
  if(tr->get_bool(3,&fg)||tr->get_bool(16,&map)||tr->get_double(0,&lat,&hl)||tr->get_double(1,&lon,&ho))return p;
  if(tr->sample(&z)||!z.snapshot_fresh||z.fault||a.snapshot_seq!=z.snapshot_seq)return p;
  p.coherent=true;p.foreground=fg==1;p.map_ready=map==1;
  p.coords=hl==1&&ho==1&&lat>=-90&&lat<=90&&lon>=-180&&lon<=180;p.lat=lat;p.lon=lon;
- if(!n){p.empty=true;return p;}
- p.valid=parse_command(raw,n,p.command);
+ if(n)p.valid=parse_command(raw,n,p.command);else p.empty=true;
+ if(mass_n)p.mass_valid=pgr_mass_spin::parse(mass_raw,mass_n,p.mass);
  return p;
+}
+std::vector<Stop> mass_candidates(const Permission &p,const pgr_mass_spin::Config &cfg,int &skipped){
+ std::vector<Stop> found,eligible;scan(p.lat,p.lon,cfg.radius_m,&found,nullptr);
+ const int64_t now=clock_ms();
+ for(auto it=recently_spun.begin();it!=recently_spun.end();){
+  if(now-it->second>1800000)it=recently_spun.erase(it);else ++it;
+ }
+ for(const Stop &candidate:found){
+  if(candidate.distance>40){++skipped;continue;}
+  if(recently_spun.count(candidate.id)){++skipped;continue;}
+  if(eligible.size()>=500){++skipped;continue;}
+  try{
+   Root stop=scan(0,0,0,nullptr,&candidate.id);
+   if(!stop||unbox<bool>(call(stop.get(),"get_IsCoolingDown"))){++skipped;continue;}
+   eligible.push_back(candidate);
+  }catch(const Failure&){++skipped;}
+ }
+ return eligible;
 }
 
 // --- Session --------------------------------------------------------------------------------
@@ -249,6 +270,12 @@ constexpr int64_t kRewardEncounterMs=20000;
 struct Session {
  bool active=false;
  Command command;
+ bool mass_mode=false;
+ pgr_mass_spin::Config mass;
+ std::vector<Stop> mass_stops;
+ size_t mass_index=0;
+ int mass_eligible=0,mass_spun=0,mass_skipped=0;
+ int64_t mass_next=0;
  uint64_t job=0,last_done=0;
  Stage stage=Stage::Idle;
  int64_t stage_ms=0,last_step=0,last_tap=0,mark=0,released=0;
@@ -260,14 +287,27 @@ struct Session {
 };
 Session session;
 uint64_t finished_token=0;
+uint64_t mass_finished_token=0;
 
 void emit(const std::string &json){
  auto tr=transport();if(!tr||!tr->emit)return;
  PgrRuntimeTransportString s[]={{"stamp-rally",11},{json.c_str(),uint32_t(json.size())}};tr->emit(19,nullptr,0,s,2);
 }
+std::string quote(const std::string &s);
+void emit_mass(const char *phase,const std::string &message,const pgr_mass_spin::Config &cfg,int eligible,int spun,int skipped){
+ auto tr=transport();if(!tr||!tr->emit)return;
+ std::string json="{\"token\":"+quote(std::to_string(cfg.token))+",\"phase\":"+quote(phase)+",\"message\":"+quote(message)+
+  ",\"eligible\":"+std::to_string(eligible)+",\"spun\":"+std::to_string(spun)+",\"skipped\":"+std::to_string(skipped)+"}";
+ PgrRuntimeTransportString args[]={{"mass-spin",9},{json.c_str(),uint32_t(json.size())}};
+ tr->emit(19,nullptr,0,args,2);
+}
 std::string quote(const std::string &s){std::string o="\"";for(unsigned char c:s){if(c=='"'||c=='\\')o+='\\';if(c>=32)o+=char(c);}return o+"\"";}
 void status(const char *phase,const std::string &message,const std::string &extra=""){
  if(!session.command.token)return;
+ if(session.mass_mode){
+  emit_mass(phase,message,session.mass,session.mass_eligible,session.mass_spun,session.mass_skipped);
+  session.message=message;session.phase=phase;session.last_emit=clock_ms();return;
+ }
  emit("{\"token\":"+quote(std::to_string(session.command.token))+",\"phase\":"+quote(phase)+",\"job\":"+std::to_string(session.job)+
       ",\"message\":"+quote(message)+extra+"}");
  session.message=message;session.phase=phase;session.last_emit=clock_ms();
@@ -276,6 +316,13 @@ void diag(const char *phase,const std::string &detail){emit("{\"token\":"+quote(
 void enter(Stage s,int64_t now){session.stage=s;session.stage_ms=now;session.mark=now;}
 // Reports the point's result once the screens are closed.
 void report(const std::string &result,const std::string &message){
+ if(session.mass_mode){
+  if(session.spin_result=="spun"){++session.mass_spun;recently_spun[session.stop_id]=clock_ms();}
+  else ++session.mass_skipped;
+  session.last_done=session.job;session.stage=Stage::Idle;session.mass_next=clock_ms()+session.mass.delay_ms;
+  emit_mass("progress",message,session.mass,session.mass_eligible,session.mass_spun,session.mass_skipped);
+  return;
+ }
  status("result",message,",\"result\":"+quote(result)+(session.spin_result.empty()?"":",\"spin\":"+quote(session.spin_result)));
  session.last_done=session.job;session.stage=Stage::Idle;
 }
@@ -288,14 +335,17 @@ void close_then(const std::string &result,const std::string &message,int64_t now
  enter(Stage::Close,now);
 }
 void finish(const char *phase,const std::string &message){
- if(session.command.token){finished_token=std::max(finished_token,session.command.token);status(phase,message);}
+ if(session.mass_mode){
+  mass_finished_token=std::max(mass_finished_token,session.mass.token);
+  emit_mass(phase,message,session.mass,session.mass_eligible,session.mass_spun,session.mass_skipped);
+ }else if(session.command.token){finished_token=std::max(finished_token,session.command.token);status(phase,message);}
  session=Session{};
 }
 Root open_encounter();
 // Best effort: leaves no stamp or PokéStop screen open behind a stopped session, and runs from a reward
 // encounter it was not to catch.
 void close_screens(){
- if(!session.command.catch_reward){try{if(Root e=open_encounter())call(e.get(),"ClickRunAway");}catch(const Failure&){}}
+ if(!session.mass_mode&&!session.command.catch_reward){try{if(Root e=open_encounter())call(e.get(),"ClickRunAway");}catch(const Failure&){}}
  try{int32_t s=0;if(Root g=screen(game_class(),&s))if(s==2)call(g.get(),"OnExit");}catch(const Failure&){}
  try{int32_t s=0;if(Root sp=screen(spinner_class(),&s))if(s==2)call(sp.get(),"ClickExit");}catch(const Failure&){}
 }
@@ -312,6 +362,11 @@ void step_arrive(const Permission &p,int64_t now){
 }
 void step_open(const Permission &p,int64_t now){
  if(!p.map_ready){session.mark=now;return;}
+ if(session.mass_mode){
+  Root stop=scan(0,0,0,nullptr,&session.stop_id);
+  if(!stop){report("none","Stop disappeared from the map");return;}
+  session.taps=0;session.last_tap=0;enter(Stage::Screen,now);return;
+ }
  // Stamp-only runs look a little further for the stamp stop; with spins, only the nearest PokéStop counts.
  if(int(session.tried.size())>=(session.command.spin?1:kMaxStops)){report("none","No stamp at this location");return;}
  std::vector<Stop> stops;scan(session.command.lat,session.command.lon,kStopRadiusM,&stops,nullptr);
@@ -493,6 +548,13 @@ void step(const Permission &p,int64_t now){
  if(now-session.last_step<kStepMs)return;session.last_step=now;
  if(session.stage==Stage::Idle)return;
  if(now-session.last_emit>=10000&&!session.phase.empty())status(session.phase.c_str(),session.message);
+ if(session.mass_mode){
+  int32_t state=0;
+  if(open_encounter()||screen(cls("Niantic.Holoholo.UI.Conversations","NpcDialogueGuiController"),&state)||
+     screen(cls("Niantic.Holoholo.Combat.NpcTrainers","NpcTrainerInterstitialGui"),&state)){
+   close_screens();finish("stopped","Stopped: another encounter or Rocket interaction is active");return;
+  }
+ }
  // A claimed reward's encounter (or the speed warning) is over everything: timers pause until it is gone.
  if(clear_blockers()){session.stage_ms+=kStepMs;session.mark=now;session.clear_ms=0;return;}
  if(Root enc=open_encounter()){
@@ -526,11 +588,40 @@ void step(const Permission &p,int64_t now){
   default:break;
  }
 }
+void start_mass(const Permission &p,const pgr_mass_spin::Config &cfg,int64_t now){
+ session=Session{};session.active=true;session.mass_mode=true;session.mass=cfg;
+ session.command.token=cfg.token;session.command.running=true;session.command.spin=true;session.command.stamp=false;
+ session.command.lat=p.lat;session.command.lon=p.lon;
+ session.mass_stops=mass_candidates(p,cfg,session.mass_skipped);
+ session.mass_eligible=static_cast<int>(session.mass_stops.size());
+ session.mass_next=now;
+ emit_mass("scanning","Scanning loaded PokéStops",cfg,session.mass_eligible,0,session.mass_skipped);
+}
+void advance_mass(const Permission &p,int64_t now){
+ if(bag_full()){finish("stopped","The item bag became full");return;}
+ if(session.mass_index>=session.mass_stops.size()||
+    (session.mass.max_spins&&session.mass_spun>=static_cast<int>(session.mass.max_spins))){
+  finish("done","Mass Spin batch complete");return;
+ }
+ if(now<session.mass_next)return;
+ const Stop &next=session.mass_stops[session.mass_index++];
+ if(!p.coords||distance_m(p.lat,p.lon,next.lat,next.lon)>40){
+  ++session.mass_skipped;session.mass_next=now+session.mass.delay_ms;
+  emit_mass("progress","Skipped a stop that is out of range",session.mass,session.mass_eligible,session.mass_spun,session.mass_skipped);
+  return;
+ }
+ session.command.lat=p.lat;session.command.lon=p.lon;session.stop_id=next.id;
+ session.job=session.mass_index;session.spin_result.clear();session.spin_sent=session.spin_answered=0;
+ session.spin_before=0;session.spin_tries=0;session.range_since=0;session.range_noted=false;
+ session.last_tap=0;session.clear_ms=0;session.result.clear();session.result_message.clear();
+ session.stage=Stage::Open;session.stage_ms=now;session.mark=now;
+ status("spinning","Opening PokéStop "+std::to_string(session.mass_index)+" of "+std::to_string(session.mass_eligible));
+}
 
 }  // namespace
 
 bool pgr_stamp_rally_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
- const bool working=session.active&&session.stage!=Stage::Idle;
+ const bool working=session.active&&(session.mass_mode||session.stage!=Stage::Idle);
  if(busy||!tid||tid!=uint64_t(gettid()))return working;
  if(owner&&owner!=tid)return working;
  struct Guard{Guard(){busy=true;}~Guard(){busy=false;}}guard;
@@ -538,12 +629,36 @@ bool pgr_stamp_rally_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
  const Permission p=read_permission();
  if(!p.coherent)return working;
  const int64_t now=clock_ms();
- if(!session.active){
-  if(!p.valid||!p.command.running||p.command.token<=finished_token||!p.foreground)return false;
-  session=Session{};session.active=true;session.command=p.command;
-  status("ready","PokéStop Tour ready");
- }
  try{
+  if(!session.active&&p.mass_valid&&p.mass.mode==pgr_mass_spin::PREVIEW&&p.mass.token>mass_finished_token){
+   if(!p.foreground||!p.map_ready||!p.coords)return false;
+   if(!ready){auto api=static_cast<const PgrBootApi*>(pgrazor_runtime_bootstrap_api(1));boot.version=1;boot.size=sizeof(boot);require(api&&api->snapshot(&boot)==0,"Runtime unavailable");ready=true;}
+   int skipped=0;std::vector<Stop> candidates=mass_candidates(p,p.mass,skipped);
+   emit_mass("preview","Preview ready",p.mass,static_cast<int>(candidates.size()),0,skipped);
+   mass_finished_token=p.mass.token;return false;
+  }
+  if(!session.active&&p.mass_valid&&p.mass.mode==pgr_mass_spin::RUN&&p.mass.token>mass_finished_token&&p.foreground&&p.map_ready&&p.coords){
+   if(!ready){auto api=static_cast<const PgrBootApi*>(pgrazor_runtime_bootstrap_api(1));boot.version=1;boot.size=sizeof(boot);require(api&&api->snapshot(&boot)==0,"Runtime unavailable");ready=true;}
+   if(bag_full()){emit_mass("stopped","The item bag is full",p.mass,0,0,0);mass_finished_token=p.mass.token;return false;}
+   start_mass(p,p.mass,now);
+   if(session.mass_mode&&session.mass_stops.empty()){finish("done","No eligible PokéStops found");return false;}
+  }
+  if(session.mass_mode){
+   if(!p.mass_valid||p.mass.token!=session.mass.token||p.mass.mode!=pgr_mass_spin::RUN){
+    if(ready&&session.stage!=Stage::Idle)close_screens();
+    finish("stopped","Mass Spin stopped");return false;
+   }
+   if(!p.foreground){finish("stopped","Stopped: the game left the foreground");return false;}
+   if(!p.map_ready||!p.coords)return true;
+   if(session.stage==Stage::Idle)advance_mass(p,now);
+   if(session.active&&session.mass_mode&&session.stage!=Stage::Idle)step(p,now);
+   return session.active&&session.mass_mode;
+  }
+  if(!session.active){
+   if(!p.valid||!p.command.running||p.command.token<=finished_token||!p.foreground)return false;
+   session=Session{};session.active=true;session.command=p.command;
+   status("ready","PokéStop Tour ready");
+  }
   if(p.empty||!p.valid||p.command.token!=session.command.token||!p.command.running){
    if(ready&&session.stage!=Stage::Idle)close_screens();
    finish("stopped","Stopped");return false;
@@ -561,8 +676,9 @@ bool pgr_stamp_rally_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
  }catch(const Failure &f){
   diag("diagnostic",std::string(stage_name(session.stage))+": "+f.where);
   close_screens();
-  if(session.stage!=Stage::Idle)report("failed","PokéStop Tour error: "+f.where);
+  if(session.mass_mode)finish("error","Mass Spin error: "+f.where);
+  else if(session.stage!=Stage::Idle)report("failed","PokéStop Tour error: "+f.where);
  }catch(...){finish("error","PokéStop Tour stopped: native failure");}
- return session.active&&session.stage!=Stage::Idle;
+ return session.active&&(session.mass_mode||session.stage!=Stage::Idle);
 }
 void pgr_stamp_rally_stop(uint64_t){if(session.active)finish("stopped","Stopped");}

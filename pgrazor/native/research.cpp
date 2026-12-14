@@ -7,6 +7,7 @@
 #include "runtime_transport.h"
 #include "vgp_results.h"
 #include "vgp_aux.h"
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -124,12 +125,13 @@ Throw throw_settings(){
  return t;
 }
 bool keep_all(){auto tr=transport();int v=0;return tr&&tr->get_bool(35,&v)==0&&v==1;}
-enum Encounter {E_IDLE,E_BEGIN,E_CATCH,E_TRANSFER};
-constexpr int kMaxThrows=12;constexpr uint64_t kTransferMs=20000;
+enum Encounter {E_IDLE,E_BEGIN,E_BERRY,E_WAIT_THROW,E_CATCH,E_TRANSFER};
+constexpr uint64_t kTransferMs=20000;
 struct State {
  Root quests,rpc,i18n,player;std::string account;
- Encounter enc=E_IDLE;Root encounter,catch_response,pokemon_bag,send_reflection;void *send_method=nullptr;
- std::string enc_id;uint64_t enc_pokemon=0;int throws=0;Throw ball;
+ Encounter enc=E_IDLE;Root encounter,catch_response,pokemon_bag,send_reflection,berry_reflection;void *send_method=nullptr,*berry_method=nullptr;
+ std::string enc_id;uint64_t enc_pokemon=0;int throws=0,current_ball=1;Throw ball;pgr_research::Config catch_config;
+ uint64_t next_throw=0;
  std::set<std::string> enc_handled;  // waiting encounters already attempted; never attempted twice
  int challenge=-1,active=-1;
  Root promise;pgr_research::Action pending=pgr_research::NONE;std::string pending_templ;uint64_t since=0;
@@ -269,26 +271,101 @@ Root waiting_encounters(){
  Root qp(call(st.quests.get(),"get_QuestsProto"));require(bool(qp),"Quest list identity");
  return Root(object_field(qp.get(),"QuestPokemonEncounter","Niantic.Protobuf.Collections.RepeatedField<Holoholo.Rpc.QuestPokemonEncounterProto>"));
 }
-void enc_done(const std::string &message,bool ok){
- st.promise.reset();st.encounter.reset();st.catch_response.reset();st.enc=E_IDLE;st.throws=0;
- status(ok?"caught":"error",message);st.next_action=clock_ms()+kGapMs;st.next_scan=0;
+void enc_done(const char *phase,const std::string &message){
+ st.promise.reset();st.encounter.reset();st.catch_response.reset();st.enc=E_IDLE;st.throws=0;st.catch_config=pgr_research::Config{};
+ status(phase,message);st.next_action=clock_ms()+kGapMs;st.next_scan=0;
 }
-// The VGP+ ball when the bag has one, else the next regular ball; 0 when none are left.
-int available_ball(int preferred){
+int item_count(int id){
  Root bag=resolve("Niantic.Holoholo","IItemBag");require(bool(bag),"item bag unavailable");
- for(int ball:{preferred,1,2,3}){int item=ball;void *args[]={&item};if(unbox<int>(call(bag.get(),"GetItemCount",1,args))>0)return ball;}
+ void *args[]={&id};return unbox<int>(call(bag.get(),"GetItemCount",1,args));
+}
+int available_ball(int preferred,bool escalate,int current){
+ const int first=escalate?std::max(preferred,current):preferred;
+ for(int ball=first;ball<=3;++ball)if(item_count(ball)>0)return ball;
  return 0;
 }
-// Starts one waiting field research encounter through the game's quest RPC service.
-bool begin_encounter(){
+void *rpc_sender(Root &rpc,const char *request,const char *response,Root &reflection,void *&closed_method){
+ Root bag=resolve("Niantic.Holoholo","IItemBag");require(bool(bag),"item bag unavailable");
+ rpc=Root(field<void*>(bag.get(),PGR_GAME_GYM_RUNTIME_CPP_ERHP_NAME,"Niantic.Holoholo.Rpc.IRpcHandler"));require(bool(rpc),"RPC unavailable");
+ if(closed_method)return closed_method;
+ void *open=method(rpc.get(),"SendRpc",5);require(fn<bool(*)(void*)>(boot.meta.method_is_generic)(open),"generic RPC");
+ Root reflected(fn<void*(*)(void*,void*)>(exp("method_get_object"))(open,klass(rpc.get())));
+ Root types(fn<void*(*)(void*,uintptr_t)>(boot.runtime.array_new)(cls("System","Type"),2));require(bool(reflected)&&bool(types),"RPC reflection");
+ void *classes[]={cls("Holoholo.Rpc",request),cls("Holoholo.Rpc",response)};
+ for(int i=0;i<2;i++){Root t=type_object(classes[i]);void **slot=reinterpret_cast<void**>(static_cast<char*>(types.get())+32+i*8);fn<void(*)(void*,void**,void*)>(exp("gc_wbarrier_set_field"))(types.get(),slot,t.get());}
+ void *args[]={types.get()};reflection=Root(call(reflected.get(),"MakeGenericMethod",1,args));
+ void *closed=fn<void*(*)(void*)>(exp("method_get_from_reflection"))(reflection.get());require(closed&&fn<bool(*)(void*)>(boot.meta.method_is_inflated)(closed),"closed RPC");
+ return closed_method=closed;
+}
+Root new_request(const char *type){
+ Root request(fn<void*(*)(void*)>(boot.runtime.object_new)(cls("Holoholo.Rpc",type)));require(bool(request),"request allocation");
+ call(request.get(),".ctor");return request;
+}
+Root send_rpc(void *sender,Root &rpc,const char *method_name,void *request){
+ int id=literal(cls("Holoholo.Rpc","Method"),method_name),zero=0,timeout=10000;void *args[]={&id,request,&zero,&timeout,&zero};
+ return Root(invoke(sender,rpc.get(),args));
+}
+void schedule_throw(uint64_t now){
+ st.enc=E_WAIT_THROW;st.next_throw=now+st.catch_config.catch_delay_ms;
+}
+void throw_ball(uint64_t now){
+ const int ball=available_ball(int(st.catch_config.catch_ball),st.catch_config.catch_escalate,st.current_ball);
+ if(!ball){enc_done("error","Out of preferred balls after "+std::to_string(st.throws)+" attempts");return;}
+ st.current_ball=ball;Root rpc;void *sender=rpc_sender(rpc,"CatchPokemonProto","CatchPokemonOutProto",st.send_reflection,st.send_method);
+ Root request=new_request("CatchPokemonProto");
+ put<uint64_t>(request.get(),"EncounterId","System.UInt64",st.enc_pokemon);
+ put<int>(request.get(),"Pokeball","System.Int32",ball);
+ const double reticle=st.ball.grade==3?1.95:st.ball.grade==2?1.5:st.ball.grade==1?1.15:1.0;
+ put<double>(request.get(),"NormalizedReticleSize","System.Double",reticle);
+ Root spawn=managed_string(st.enc_id);put_object(request.get(),"SpawnPointGuid","System.String",spawn.get());
+ put<bool>(request.get(),"HitPokemon","System.Boolean",true);
+ put<double>(request.get(),"SpinModifier","System.Double",st.ball.curve?0.85:0.0);
+ put<double>(request.get(),"NormalizedHitPosition","System.Double",1.0);
+ ++st.throws;st.promise=send_rpc(sender,rpc,"CatchPokemon",request.get());require(bool(st.promise),"Catch outcome unknown; not retried");
+ st.enc=E_CATCH;st.since=now;
+}
+void feed_berry(uint64_t now){
+ const char *name=st.catch_config.catch_berry==1?"PinapBerry":
+  st.catch_config.catch_berry==2?"SilverPinapBerry":st.catch_config.catch_berry==3?"GoldenRazzBerry":nullptr;
+ if(!name){throw_ball(now);return;}
+ const int berry=literal(cls("Holoholo.Rpc","Item"),name);if(item_count(berry)<=0){throw_ball(now);return;}
+ Root rpc;void *sender=rpc_sender(rpc,"UseItemEncounterProto","UseItemEncounterOutProto",st.berry_reflection,st.berry_method);
+ Root request=new_request("UseItemEncounterProto");
+ put<int>(request.get(),"Item","Holoholo.Rpc.Item",berry);
+ put<uint64_t>(request.get(),"EncounterId","System.UInt64",st.enc_pokemon);
+ Root spawn=managed_string(st.enc_id);put_object(request.get(),"SpawnPointGuid","System.String",spawn.get());
+ st.promise=send_rpc(sender,rpc,"UseItemEncounter",request.get());require(bool(st.promise),"Berry outcome unknown");
+ st.enc=E_BERRY;st.since=now;
+}
+bool pause_selected_encounter(void *pokemon,const pgr_research::Config &c,std::string &message){
+ if(c.pause_shiny&&unbox<bool>(call(pokemon,"get_IsShinyPokemon"))){message="Shiny reward left for manual catch";return true;}
+ if(c.pause_perfect){
+  try{
+   const int attack=unbox<int>(call(pokemon,"get_IndividualAttack"));
+   const int defense=unbox<int>(call(pokemon,"get_IndividualDefense"));
+   const int stamina=unbox<int>(call(pokemon,"get_IndividualStamina"));
+   if(attack==15&&defense==15&&stamina==15){message="100% IV reward left for manual catch";return true;}
+  }catch(const Failure &){message="Could not verify reward IV; left for manual catch";return true;}
+ }
+ return false;
+}
+// Starts one waiting reward encounter through the game's quest RPC service.
+bool begin_encounter(const pgr_research::Config &c){
  Root list=waiting_encounters();if(!list)return false;const int n=count(list.get(),50);
  for(int i=0;i<n;i++){
   Root e=item(list.get(),i);require(e&&class_name(e.get())=="QuestPokemonEncounterProto","Encounter identity");
   const std::string id=text(object_field(e.get(),"QuestId","System.String"));if(id.empty()||st.enc_handled.count(id))continue;
   void *k=nullptr;const int type=enum_field(e.get(),"EncounterType","Holoholo.Rpc.EncounterType",&k);
-  if(type!=literal(k,"ChallengeQuest"))continue;  // field research rewards only; weekly/party and other encounters stay manual
+  if(!pgr_research::reward_encounter_source(literal_name(k,type)))continue;  // Unknown, wild and Rocket sources stay manual.
   Root pokemon(object_field(e.get(),"Pokemon","Holoholo.Rpc.PokemonProto"));require(bool(pokemon),"Encounter Pokemon");
-  st.ball=throw_settings();if(!available_ball(st.ball.ball)){status("error","No Poké, Great or Ultra Balls left; encounters wait");st.next_action=clock_ms()+kRetryMs*6;return false;}
+  std::string pause_message;
+  if(pause_selected_encounter(pokemon.get(),c,pause_message)){
+   st.enc_handled.insert(id);status("paused",pause_message);st.next_action=clock_ms()+kGapMs;return true;
+  }
+  st.catch_config=c;st.ball=throw_settings();st.current_ball=int(c.catch_ball);
+  if(!available_ball(int(c.catch_ball),c.catch_escalate,st.current_ball)){
+   status("error","No selected or stronger balls left; encounters wait");st.next_action=clock_ms()+kRetryMs*6;return false;
+  }
   st.enc_handled.insert(id);st.enc_id=id;st.enc_pokemon=field<uint64_t>(pokemon.get(),PGR_GAME_SHARED_METADATA_CPP_H_DET_ID_NAME,"System.UInt64");require(st.enc_pokemon!=0,"Encounter id");
   st.encounter=std::move(e);st.throws=0;
   void *args[]={st.encounter.get()};st.promise=Root(call(st.rpc.get(),"BeginQuestEncounter",1,args));require(bool(st.promise),"Encounter outcome unknown; not retried");
@@ -296,70 +373,59 @@ bool begin_encounter(){
  }
  return false;
 }
-// The game's typed RPC handler, closed over CatchPokemonProto -> CatchPokemonOutProto once.
-void *catch_sender(Root &rpc){
- Root bag=resolve("Niantic.Holoholo","IItemBag");require(bool(bag),"item bag unavailable");
- rpc=Root(field<void*>(bag.get(),PGR_GAME_GYM_RUNTIME_CPP_ERHP_NAME,"Niantic.Holoholo.Rpc.IRpcHandler"));require(bool(rpc),"RPC unavailable");
- if(st.send_method)return st.send_method;
- void *open=method(rpc.get(),"SendRpc",5);require(fn<bool(*)(void*)>(boot.meta.method_is_generic)(open),"generic RPC");
- Root reflected(fn<void*(*)(void*,void*)>(exp("method_get_object"))(open,klass(rpc.get())));
- Root types(fn<void*(*)(void*,uintptr_t)>(boot.runtime.array_new)(cls("System","Type"),2));
- void *ks[]={cls("Holoholo.Rpc","CatchPokemonProto"),cls("Holoholo.Rpc","CatchPokemonOutProto")};
- for(int i=0;i<2;i++){Root t=type_object(ks[i]);void **slot=reinterpret_cast<void**>(static_cast<char*>(types.get())+32+i*8);fn<void(*)(void*,void**,void*)>(exp("gc_wbarrier_set_field"))(types.get(),slot,t.get());}
- void *args[]={types.get()};st.send_reflection=Root(call(reflected.get(),"MakeGenericMethod",1,args));
- void *closed=fn<void*(*)(void*)>(exp("method_get_from_reflection"))(st.send_reflection.get());require(closed&&fn<bool(*)(void*)>(boot.meta.method_is_inflated)(closed),"closed RPC");
- return st.send_method=closed;
-}
-// One throw with the VGP+ ball and rating. Ratings are requested, not guaranteed outcomes.
-void throw_ball(){
- const int ball=available_ball(st.ball.ball);if(!ball){enc_done("Out of balls after "+std::to_string(st.throws)+" throws",false);return;}
- Root rpc;void *send=catch_sender(rpc);
- Root request(fn<void*(*)(void*)>(boot.runtime.object_new)(cls("Holoholo.Rpc","CatchPokemonProto")));require(bool(request),"request allocation");call(request.get(),".ctor");
- const double reticle=st.ball.grade==3?1.95:st.ball.grade==2?1.5:st.ball.grade==1?1.15:1.0;
- put<uint64_t>(request.get(),"EncounterId","System.UInt64",st.enc_pokemon);
- put<int>(request.get(),"Pokeball","System.Int32",ball);  // protocol item ids, as VGP+ stores them: 1 Poke, 2 Great, 3 Ultra
- put<double>(request.get(),"NormalizedReticleSize","System.Double",reticle);
- Root spawn=managed_string(st.enc_id);put_object(request.get(),"SpawnPointGuid","System.String",spawn.get());
- put<bool>(request.get(),"HitPokemon","System.Boolean",true);
- put<double>(request.get(),"SpinModifier","System.Double",st.ball.curve?0.85:0.0);
- put<double>(request.get(),"NormalizedHitPosition","System.Double",1.0);
- int id=literal(cls("Holoholo.Rpc","Method"),"CatchPokemon"),zero=0,timeout=10000;void *args[]={&id,request.get(),&zero,&timeout,&zero};
- ++st.throws;st.promise=Root(invoke(send,rpc.get(),args));require(bool(st.promise),"Catch outcome unknown; not retried");
- st.enc=E_CATCH;st.since=clock_ms();
-}
 // Hands a caught Pokemon to the VGP transfer path once the bag lists it; Keep All is honored.
 void transfer_caught(uint64_t tid){
  if(!st.pokemon_bag)st.pokemon_bag=resolve("Niantic.Holoholo","IPokemonBag");
  auto aux=static_cast<const PgrVgpAuxApi*>(pgrazor_vgp_aux_api(1));
- if(!aux||!st.pokemon_bag){enc_done("Caught; transfer unavailable",true);return;}
+ if(!aux||!st.pokemon_bag){enc_done("caught","Caught; transfer unavailable");return;}
  PgrVgpAuxTransfer out{};out.version=1;out.size=sizeof(out);
  const int rc=aux->transfer(st.catch_response.get(),st.pokemon_bag.get(),tid,2500,&out);
- if(rc==PGR_VX_OK){if(clock_ms()-st.since>=kTransferMs)enc_done("Caught; transfer inventory update timed out",true);return;}
- if(rc!=PGR_VX_SUCCESS){enc_done("Caught; transfer skipped",true);return;}
+ if(rc==PGR_VX_OK){if(clock_ms()-st.since>=kTransferMs)enc_done("caught","Caught; transfer inventory update timed out");return;}
+ if(rc!=PGR_VX_SUCCESS){enc_done("caught","Caught; transfer skipped");return;}
  Root response(st.catch_response.get()),bag(st.pokemon_bag.get());
  if(pgr_research_transfer_caught(out.caught_id,response.h,bag.h,out.pokemon_handle,out.gm_handle,tid,keep_all()?1:0)){
-  response.h=0;bag.h=0;enc_done("Caught research encounter; checking transfer rules",true);return;}
+  response.h=0;bag.h=0;enc_done("caught","Caught research encounter; checking transfer rules");return;}
  fn<void(*)(uintptr_t)>(boot.runtime.gchandle_free)(out.pokemon_handle);fn<void(*)(uintptr_t)>(boot.runtime.gchandle_free)(out.gm_handle);
- if(clock_ms()-st.since>=kTransferMs)enc_done("Caught; transfer busy",true);
+ if(clock_ms()-st.since>=kTransferMs)enc_done("caught","Caught; transfer busy");
 }
 void poll_encounter(uint64_t tid){
  if(st.enc==E_TRANSFER){transfer_caught(tid);return;}
+ const uint64_t now=clock_ms();
+ if(st.enc==E_WAIT_THROW){if(now>=st.next_throw)feed_berry(now);return;}
  auto api=static_cast<const PgrVgpResultsApi*>(pgrazor_vgp_results_api(1));require(api,"Promise observer unavailable");
  PgrVgpResultsResult out{};const int rc=api->poll(st.promise.get(),1,tid,&out);Root result;result.h=out.value_handle;
- if(!rc){if(clock_ms()-st.since>=kTimeoutMs)enc_done("Encounter outcome unknown; not retried",false);return;}
- if(rc!=PGR_VR_DONE||!result){enc_done(st.enc==E_BEGIN?"Encounter failed; not retried":"Catch failed; not retried",false);return;}
+ if(!rc){
+  if(now-st.since>=kTimeoutMs){
+   if(st.enc==E_BERRY){st.promise.reset();schedule_throw(now);}
+   else enc_done("error","Encounter outcome unknown; not retried");
+  }
+  return;
+ }
+ if(rc!=PGR_VR_DONE||!result){
+  if(st.enc==E_BERRY){st.promise.reset();schedule_throw(now);}
+  else enc_done("error",st.enc==E_BEGIN?"Encounter failed; not retried":"Catch failed; not retried");
+  return;
+ }
  st.promise.reset();void *k=nullptr;
  if(st.enc==E_BEGIN){
   require(class_name(result.get())=="QuestEncounterOutProto","Encounter response identity");
   const int value=enum_field(result.get(),"Result","Holoholo.Rpc.QuestEncounterOutProto.Types.Result",&k);
-  if(value!=literal(k,"QuestEncounterSuccess")){enc_done("Encounter refused: "+literal_name(k,value),false);return;}
-  throw_ball();return;
+  if(value!=literal(k,"QuestEncounterSuccess")){enc_done("error","Encounter refused: "+literal_name(k,value));return;}
+  schedule_throw(now);return;
+ }
+ if(st.enc==E_BERRY){
+  require(class_name(result.get())=="UseItemEncounterOutProto","Berry response identity");
+  schedule_throw(now);return;
  }
  require(class_name(result.get())=="CatchPokemonOutProto","Catch response identity");
  const int value=enum_field(result.get(),"Status","Holoholo.Rpc.CatchPokemonOutProto.Types.Status",&k);const std::string name=literal_name(k,value);
  if(name=="CatchSuccess"){if(pgr_catch_record)pgr_catch_record(result.get(),nullptr,"research");st.catch_response=std::move(result);st.enc=E_TRANSFER;st.since=clock_ms();transfer_caught(tid);return;}
- if((name=="CatchEscape"||name=="CatchMissed")&&st.throws<kMaxThrows){throw_ball();return;}
- enc_done(name=="CatchEscape"||name=="CatchMissed"?"Stopped after "+std::to_string(st.throws)+" throws":"Catch refused: "+name,false);
+ if((name=="CatchEscape"||name=="CatchMissed")&&st.throws<int(st.catch_config.catch_attempts)){
+  if(st.catch_config.catch_escalate)st.current_ball=std::min(st.current_ball+1,3);
+  schedule_throw(now);return;
+ }
+ enc_done(name=="CatchEscape"||name=="CatchMissed"?"stopped":"error",
+  name=="CatchEscape"||name=="CatchMissed"?"Stopped after "+std::to_string(st.throws)+" attempts":"Catch refused: "+name);
 }
 
 void step(uint64_t tid){
@@ -401,7 +467,7 @@ void step(uint64_t tid){
  st.claims_waiting=claims_wait;
  // Then the waiting research encounters, one at a time. VGP may run alongside: the caught
  // Pokemon waits for the shared transfer slot to be free.
- if(c.catch_encounters)begin_encounter();
+ if(c.catch_encounters)begin_encounter(c);
 }
 }  // namespace
 void pgr_research_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
@@ -410,7 +476,7 @@ void pgr_research_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
  owner=tid;md=metadata;
  try{step(tid);}
  catch(const Failure &e){
-  if(st.enc!=E_IDLE)enc_done(e.where,false);else if(st.pending!=pgr_research::NONE)finish(false,e.where);else status("error",e.where);
+  if(st.enc!=E_IDLE)enc_done("error",e.where);else if(st.pending!=pgr_research::NONE)finish(false,e.where);else status("error",e.where);
   st.next_scan=clock_ms()+kRetryMs;
  }catch(...){st.promise.reset();st.pending=pgr_research::NONE;st.enc=E_IDLE;st.encounter.reset();st.catch_response.reset();status("error","Research stopped: native failure");st.next_scan=clock_ms()+kRetryMs;}
 }

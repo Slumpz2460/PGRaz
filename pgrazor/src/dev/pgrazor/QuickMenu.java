@@ -88,7 +88,8 @@ public final class QuickMenu {
     private final List<MenuIcon> rowIcons = new ArrayList<>();
     private final List<LinearLayout> iconTiles = new ArrayList<>();
     private final List<Boolean> rowEnabled = new ArrayList<>();
-    private static final int CARD_WIDTH = 208;
+    private static final int CARD_WIDTH = 224;
+    private LinearLayout automationShortcut;
 
     public QuickMenu(Activity activity, ViewGroup parent, View anchor, Listener listener) {
         this.activity = activity; this.anchor = anchor; this.listener = listener;
@@ -165,6 +166,7 @@ public final class QuickMenu {
         row(MenuIcon.PIP, "Mini window", true, () -> { hide(); PipMode.enter(activity); }, PIP_BIT);
         row(SETTINGS, "Settings", true, listener::onSettings, 0);
         hudOptionsPanel = createHudOptionsPanel();
+        automationShortcut=createAutomationShortcut();
         arrange();
         viewport=new ScrollView(activity);viewport.setFillViewport(false);
         viewport.addView(card,new ScrollView.LayoutParams(-1,-2));
@@ -215,6 +217,27 @@ public final class QuickMenu {
             hudStatSwitches.add(stat);
         }
         return panel;
+    }
+
+    private LinearLayout createAutomationShortcut(){
+        LinearLayout row=new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(38));
+        row.setPadding(dp(8),dp(2),dp(7),dp(2));
+        row.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity,SettingsUi.raised(),9)));
+        TextView gear=SettingsUi.text(activity,"⚙",(int)SettingsUi.TYPE_BODY,SettingsUi.accent());
+        gear.setGravity(Gravity.CENTER);
+        row.addView(gear,new LinearLayout.LayoutParams(dp(28),dp(30)));
+        TextView title=SettingsUi.text(activity,"All automation",(int)SettingsUi.TYPE_META,SettingsUi.ink());
+        title.setTypeface(SettingsUi.medium());
+        row.addView(title,new LinearLayout.LayoutParams(0,-2,1f));
+        TextView arrow=SettingsUi.text(activity,"›",(int)SettingsUi.TYPE_BODY,SettingsUi.accent());
+        arrow.setGravity(Gravity.CENTER);
+        row.addView(arrow,new LinearLayout.LayoutParams(dp(24),dp(30)));
+        row.setContentDescription("Open all automation settings");
+        row.setClickable(true);
+        row.setOnClickListener(v->{hide();AutomationPanel.show(activity);});
+        return row;
     }
 
     private Switch optionSwitch(LinearLayout panel, String label) {
@@ -321,6 +344,7 @@ public final class QuickMenu {
         rowsHeading.setTypeface(SettingsUi.medium());
         content.addView(rowsHeading);
         for (int id : categoryItems.get(category)) {
+            if(id==10)continue;
             if (id < 0 || id >= CUSTOMIZABLE.length) continue;
             CheckBox visible = new CheckBox(activity);
             visible.setText(CUSTOMIZABLE[id]);
@@ -364,9 +388,6 @@ public final class QuickMenu {
     private void addCategorySwitches(LinearLayout content, int category) {
         switch (category) {
             case QuickMenuCategories.EXPLORE:
-                addQuickSwitch(content, "Encounter badge", Control::encounterOverlay, Control::setEncounterOverlay);
-                addQuickSwitch(content, "Cooldown timer", Control::cooldownOverlay, Control::setCooldownOverlay);
-                addQuickSwitch(content, "Local time", Control::localTimeOverlay, Control::setLocalTimeOverlay);
                 break;
             case QuickMenuCategories.MOVEMENT:
                 addQuickSwitch(content, "Idle walking", Control::idleWalking, Control::setIdleWalking);
@@ -423,7 +444,7 @@ public final class QuickMenu {
         r.addView(iconTile, new LinearLayout.LayoutParams(dp(30), dp(30)));
         TextView t = SettingsUi.text(activity, label, (int) SettingsUi.TYPE_BODY, SettingsUi.ink());
         t.setTypeface(SettingsUi.medium());
-        t.setLineSpacing(0, 1.15f); t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END); t.setPadding(dp(8), 0, dp(4), 0);
+        t.setLineSpacing(0, 1.15f); t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.END); t.setPadding(dp(8), 0, dp(4), 0);
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         if (kind == WALK) {
             TextView speed = SettingsUi.text(activity, "", (int) SettingsUi.TYPE_MICRO, SettingsUi.accent());
@@ -431,6 +452,14 @@ public final class QuickMenu {
             speed.setPadding(dp(6), dp(4), dp(6), dp(4));
             r.addView(speed, new LinearLayout.LayoutParams(-2, -2));
         }
+        boolean inline=visibilityBit==AUTO_THROW_BIT||visibilityBit==MAP_TAP_BIT||visibilityBit==SHINY_ONLY_BIT
+            ||visibilityBit==AUTO_TRANSFER_BIT||visibilityBit==HUD_STATS_BIT;
+        if(enabled&&action!=null&&!inline){
+            TextView arrow=SettingsUi.text(activity,"›",(int)SettingsUi.TYPE_BODY,SettingsUi.muted());
+            arrow.setGravity(Gravity.CENTER);
+            r.addView(arrow,new LinearLayout.LayoutParams(dp(20),dp(32)));
+            r.setContentDescription(label+" opens a panel");
+        }else if(inline)r.setContentDescription(label+" is an inline toggle");
         if (enabled && action != null) {
             r.setClickable(true); r.setFocusable(true);
             r.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, SettingsUi.raised(), 10)));
@@ -541,9 +570,11 @@ public final class QuickMenu {
             card.addView(categoryHeaders.get(category));
             if(category==expandedCategory){
                 for(int id:categoryItems.get(category)){
+                    if(id==10)continue;
                     card.addView(rows.get(id));
                     if(id==HUD_ENTRY_ID&&hudSettingsExpanded&&rows.get(id).getVisibility()==View.VISIBLE)card.addView(hudOptionsPanel);
                 }
+                if(category==QuickMenuCategories.AUTOMATION)card.addView(automationShortcut);
             }
         }
         refreshCategoryHeaders();
@@ -579,6 +610,7 @@ public final class QuickMenu {
         if(hidden!=appliedHidden){
             appliedHidden=hidden;
             for(int i=0;i<rows.size();i++)rows.get(i).setVisibility((hidden&visibilityBits.get(i))==0?View.VISIBLE:View.GONE);
+            rows.get(10).setVisibility(View.GONE);
             if (hudOptionsPanel.getParent() != null) {
                 hudOptionsPanel.setVisibility(rows.get(HUD_ENTRY_ID).getVisibility()==View.VISIBLE?View.VISIBLE:View.GONE);
             }
@@ -590,7 +622,7 @@ public final class QuickMenu {
     public void applyScale(float scale){
         float menuScale=scale*Control.quickMenuScalePercent()/100f;
         viewport.setPivotX(0);viewport.setPivotY(0);viewport.setScaleX(menuScale);viewport.setScaleY(menuScale);
-        card.setAlpha(Control.quickMenuOpacityPercent()/100f);
+        card.setAlpha(1f);
         if(isShowing())card.post(this::position);
     }
     public boolean isShowing() { return root.getVisibility() == View.VISIBLE; }
@@ -625,7 +657,7 @@ public final class QuickMenu {
     }
 
     public void applyTheme() {
-        card.setBackground(SettingsUi.shape(activity, SettingsUi.overlaySurface(), SettingsUi.RADIUS_CARD, SettingsUi.border()));
+        card.setBackground(SettingsUi.shape(activity, SettingsUi.bg(), SettingsUi.RADIUS_CARD, SettingsUi.border()));
         header.setBackground(SettingsUi.shape(activity, SettingsUi.accentSoft(), 12, SettingsUi.border()));
         headerMark.setTextColor(SettingsUi.accentInk());
         headerMark.setBackground(SettingsUi.rounded(activity, SettingsUi.accentFill(), 9));

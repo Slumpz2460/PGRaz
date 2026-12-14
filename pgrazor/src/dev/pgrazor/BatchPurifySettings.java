@@ -49,6 +49,9 @@ public final class BatchPurifySettings {
     public static boolean enabled() {
         synchronized(LOCK) {return mode!=0||"stopping".equals(phase);}
     }
+    public static String progressLabel() {
+        synchronized(LOCK) {return message+" · "+completed+"/"+total;}
+    }
 
     /** A stale or malformed event must never change the current preview. */
     public static void publish(String json) {
@@ -228,7 +231,7 @@ public final class BatchPurifySettings {
             refreshControls(status,fields,boxes,preview,start,stop);
         });
         preview.setOnClickListener(v->{
-            if(EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running()||BatchEvolutionSettings.enabled()||BatchShowcaseSettings.enabled()){android.widget.Toast.makeText(activity,"Stop the current Automation task first.",android.widget.Toast.LENGTH_SHORT).show();return;}
+            if(EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running()||MassPokeStopSpinSettings.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running()||BatchEvolutionSettings.enabled()||BatchShowcaseSettings.enabled()){android.widget.Toast.makeText(activity,"Stop the current Automation task first.",android.widget.Toast.LENGTH_SHORT).show();return;}
             String value;
             try {value=normalizedTag(tagInput.getText().toString());}
             catch(IllegalArgumentException e){tagInput.setError(e.getMessage());return;}
