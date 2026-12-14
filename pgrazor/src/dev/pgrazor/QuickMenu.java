@@ -1,6 +1,7 @@
 package dev.pgrazor;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.view.*;
 import android.widget.*;
