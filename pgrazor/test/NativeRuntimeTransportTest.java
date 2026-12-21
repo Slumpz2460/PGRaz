@@ -158,8 +158,8 @@ public final class NativeRuntimeTransportTest {
         at += 4 + "P1|7|1|0|1|1|1|10|0|0|Purify".length(); // Batch purify slot 31.
         require(readString(snap, at).equals("AP1|1|1|1|2000000000|5"));
         at += 4 + "AP1|1|1|1|2000000000|5".length(); // Auto-Purify slot 32.
-        require(readString(snap, at).equals("SC1|7|1|5|10|0|0|0|2000|0|20260101|"));
-        at += 4 + "SC1|7|1|5|10|0|0|0|2000|0|20260101|".length(); // Auto Showcase Enter slot 33.
+        require(readString(snap, at).equals("SC1|7|1|5|10|0|0|0|2000|0|20260101|1|"));
+        at += 4 + "SC1|7|1|5|10|0|0|0|2000|0|20260101|1|".length(); // Auto Showcase Enter slot 33.
         require(at == fake.lastSnapshot.length);
 
         // The new setting must reach native as true, then clear on the following snapshot.

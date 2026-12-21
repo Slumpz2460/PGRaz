@@ -64,12 +64,12 @@ final class BatchShowcasePolicy {
     /** Showcase slots left under the hard cap of five simultaneous entries. */
     static int slotsLeft(int cap,int active){return Math.max(0,Math.min(MAX_SHOWCASES,clampActive(cap))-Math.max(0,active));}
 
-    /** SC1|token|mode|maxShowcases|maxDaily|attemptsToday|activeShowcases|scope|radiusM|hopSeq|dayKey|zoneId */
+    /** SC1|token|mode|maxShowcases|maxDaily|attemptsToday|activeShowcases|scope|radiusM|hopSeq|dayKey|hop|zoneId */
     static String config(long token,int mode,int maxShowcases,int maxDaily,int attempts,int active,int scope,int radiusM,
-                         long hopSeq,int dayKey,String zoneId) {
+                         long hopSeq,int dayKey,boolean hop,String zoneId) {
         return "SC1|"+token+"|"+mode+"|"+clampActive(maxShowcases)+"|"+clampDaily(maxDaily)+"|"+Math.max(0,Math.min(MAX_DAILY_ATTEMPTS,attempts))
             +"|"+Math.max(0,Math.min(MAX_SHOWCASES,active))+"|"+clampScope(scope)+"|"+clampRadius(radiusM)+"|"+Math.max(0,hopSeq)
-            +"|"+dayKey+"|"+(zoneId==null?"":zoneId);
+            +"|"+dayKey+"|"+(hop?1:0)+"|"+(zoneId==null?"":zoneId);
     }
     /** The next zone after {@code index} (-1 starts the tour), or -1 once the tour has visited every zone. */
     static int nextZone(int index){return index+1<ZONES.length?index+1:-1;}

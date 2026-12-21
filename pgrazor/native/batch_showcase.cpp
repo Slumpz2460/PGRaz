@@ -32,7 +32,8 @@ void require(bool ok,const char *where){if(!ok)throw Failure{where};}
 PgrBootBinding boot{};const PgrSharedMetadataOutput *md=nullptr;
 bool initialized=false,busy=false;uint64_t owner=0;
 const char *managed_context="managed call failed";
-constexpr uint64_t kPaceMs=2500,kConfirmMs=15000,kHopSettleMs=8000,kHopWaitMs=180000,kTravelSlackMs=90000;
+constexpr uint64_t kPaceMs=2500,kConfirmMs=15000,kHopSettleMs=8000,kTravelSlackMs=90000;
+constexpr uint64_t kHeartbeatMs=5000;
 constexpr size_t kMaxStops=200;
 uint64_t clock_ms(){timespec t{};clock_gettime(CLOCK_BOOTTIME,&t);return uint64_t(t.tv_sec)*1000+t.tv_nsec/1000000;}
 template<class F>F fn(void *p){require(p,"missing runtime export");return reinterpret_cast<F>(p);}
@@ -61,6 +62,7 @@ void *find_method(void *k,const char *name,int count){
  void *m=fn<void*(*)(void*,const char*,int)>(boot.meta.class_get_method_from_name)(k,name,count);
  return m&&(count<0||fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m)==unsigned(count))?m:nullptr;
 }
+void *need_method(void *k,const char *name,int count){void *m=find_method(k,name,count);require(m,name);return m;}
 void *invoke(void *m,void *o,void **args=nullptr){
  void *ex=nullptr;void *v=fn<void*(*)(void*,void*,void**,void**)>(boot.runtime.runtime_invoke)(m,o,args,&ex);
  if(ex){char detail[512]{};auto format=reinterpret_cast<void(*)(void*,char*,int)>(dlsym(boot.handle,"il2cpp_format_exception"));if(format)format(ex,detail,sizeof(detail));
@@ -132,10 +134,10 @@ std::set<uint64_t> restricted;
 
 struct ArgCtx {void *pokemon=nullptr,*contest=nullptr,*stop=nullptr;std::string text;};
 // Maps each parameter to a value this executor owns, by exact type. Anything else fails closed.
-struct ArgPack {std::vector<void*> slots;std::vector<double> doubles;};
+struct ArgPack {std::vector<void*> slots;};
 void build_args(void *m,const ArgCtx &c,ArgPack &pack){
  const unsigned n=fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m);require(n<=4,"Showcase signature");
- pack.doubles.assign(4,0.0);pack.slots.assign(n,nullptr);
+ pack.slots.assign(n,nullptr);
  for(unsigned i=0;i<n;i++){
   const std::string t=typename_of(fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(m,i));
   void *v=nullptr;
@@ -196,17 +198,18 @@ void emit(const char *kind,const std::string &json){
 // --- Session ------------------------------------------------------------------------------------
 struct Stop {std::string fort_id,contest_id;double lat=0,lon=0;Root fort;};
 struct Session {
- uint64_t token=0,started=0,next=0,since=0,seen_hop=0,hop_at=0,hop_wait=0,travel_deadline=0,travel_seq=0;
+ uint64_t token=0,started=0,next=0,since=0,seen_hop=0,hop_at=0,travel_deadline=0,travel_seq=0,last_publish=0;
  std::string phase,message,account,sending_contest;
  std::vector<Stop> stops;size_t index=0;
- int attempts=0,completed=0,skipped=0,day_key=0;bool canceled=false,pending=false,scanned=false,hop_sent=false,travelling=false,anchored=false;
+ int attempts=0,completed=0,skipped=0,day_key=0,approaches=0;
+ bool canceled=false,pending=false,scanned=false,hop_sent=false,travelling=false,anchored=false,approach=false;
  double anchor_lat=0,anchor_lon=0;Root promise,sending;uint64_t sending_id=0;
 };
 Session ses;
 bool active(){return ses.phase=="scanning"||ses.phase=="ready"||ses.phase=="running";}
 void publish(const std::string &phase,const std::string &message,const std::string &extra=""){
  ses.phase=phase;ses.message=message;
- const uint64_t now=clock_ms();
+ const uint64_t now=clock_ms();ses.last_publish=now;
  emit("batch-showcase","{\"kind\":\"batch-showcase\",\"token\":"+std::to_string(ses.token)+",\"phase\":\""+phase+"\",\"message\":\""+escape(message)+
   "\",\"total\":"+std::to_string(ses.stops.size())+",\"completed\":"+std::to_string(ses.completed)+",\"skipped\":"+std::to_string(ses.skipped)+
   ",\"elapsedMs\":"+std::to_string(ses.started?now-ses.started:0)+",\"attempts\":"+std::to_string(ses.attempts)+extra+"}");
@@ -223,8 +226,8 @@ void collect(void *list,std::vector<Root> &out){
   return;
  }
  require(name.find("System.Collections.Generic.List")==0,"Showcase stop list type");
- const int n=boxed<int>(invoke(find_method(k,"get_Count",0),list),"System.Int32");require(n>=0&&n<=5000,"Showcase stop count");
- for(int i=0;i<n&&out.size()<kMaxStops;i++){void *args[]={&i};void *e=invoke(find_method(k,"get_Item",1),list,args);if(e)out.emplace_back(e);}
+ const int n=boxed<int>(invoke(need_method(k,"get_Count",0),list),"System.Int32");require(n>=0&&n<=5000,"Showcase stop count");
+ for(int i=0;i<n&&out.size()<kMaxStops;i++){void *args[]={&i};void *e=invoke(need_method(k,"get_Item",1),list,args);if(e)out.emplace_back(e);}
 }
 double distance(const Permission &p,const Stop &s){return distance_m(p.lat,p.lon,s.lat,s.lon);}
 
@@ -237,7 +240,7 @@ void scan(const Permission &p){
  std::vector<Root> raw;collect(found.get(),raw);
  for(auto &r:raw){
   void *fort=r.get();if(!fort)continue;
-  if(void *data=find_method(klass(fort),"get_FortData",0)?invoke(find_method(klass(fort),"get_FortData",0),fort):nullptr)fort=data;
+  if(void *getter=find_method(klass(fort),"get_FortData",0)){void *data=invoke(getter,fort);if(data)fort=data;}
   Stop s;s.lat=member_double(fort,"Latitude");s.lon=member_double(fort,"Longitude");s.fort_id=member_string(fort,"FortId");
   s.contest_id=member_string(fort,"ContestId");
   if(!s.contest_id.empty()){
@@ -276,7 +279,7 @@ Facts gather(void *pokemon){
   f.entered=!string(contest_id).empty();
  }
  uint64_t id=f.id;void *args[]={&id};
- f.buddy=boxed<bool>(invoke(find_method(klass(game.buddy.get()),"GetIsBuddy",1),game.buddy.get(),args),"System.Boolean");
+ f.buddy=boxed<bool>(invoke(need_method(klass(game.buddy.get()),"GetIsBuddy",1),game.buddy.get(),args),"System.Boolean");
  f.restricted=restricted.count(f.id)!=0;
  return f;
 }
@@ -285,7 +288,7 @@ void travel(const Permission &p,const Stop &s,double d){
  ++ses.travel_seq;char buf[96];
  std::snprintf(buf,sizeof(buf),",\"travel\":%llu,\"latitude\":%.7f,\"longitude\":%.7f",(unsigned long long)ses.travel_seq,s.lat,s.lon);
  publish("running","Walking to a showcase stop ("+std::to_string(int(d))+" m)",buf);
- ses.travelling=true;ses.travel_deadline=clock_ms()+uint64_t(d/0.8*1000)+kTravelSlackMs;(void)p;
+ ses.travelling=true;ses.approach=false;ses.travel_deadline=clock_ms()+uint64_t(d/0.8*1000)+kTravelSlackMs;(void)p;
 }
 
 int result_status(void *o,int depth=0){
@@ -349,7 +352,7 @@ std::string entered_contest(uint64_t id){
  return string(contest_id);
 }
 
-void next_stop(){++ses.index;ses.travelling=false;}
+void next_stop(){++ses.index;ses.travelling=false;ses.approach=false;ses.approaches=0;}
 
 void run_step(const Permission &p){
  const uint64_t now=clock_ms();
@@ -358,21 +361,23 @@ void run_step(const Permission &p){
  if(!slots_left(p.cfg,ses.completed)){finish("done","Showcase limit reached ("+std::to_string(std::min(p.cfg.max_showcases,kMaxShowcases))+" active)");return;}
  if(!attempts_left(p.cfg,ses.attempts)){finish("done","Daily attempt cap reached");return;}
  if(ses.hop_sent){
-  if(p.cfg.hop_seq>ses.seen_hop){ses.seen_hop=p.cfg.hop_seq;ses.hop_sent=false;ses.hop_at=now;ses.scanned=false;ses.travelling=false;
+  // Java owns the timezone wait, because a cooldown can last up to two hours. Stay here until it
+  // advances hop_seq or stops the session (mode 0); the tick heartbeat keeps the host watchdog calm.
+  if(p.cfg.hop_seq>ses.seen_hop){ses.seen_hop=p.cfg.hop_seq;ses.hop_sent=false;ses.hop_at=now;ses.scanned=false;ses.travelling=false;ses.anchored=false;
    publish("running","Timezone changed"+(p.cfg.zone.empty()?std::string():" ("+p.cfg.zone+")")+"; looking for showcases");}
-  else if(now>ses.hop_wait)finish("done","No further timezone to visit");
   return;
  }
  if(ses.hop_at&&now<ses.hop_at+kHopSettleMs)return;
  if(!ses.scanned){scan(p);ses.hop_at=0;return;}
  if(ses.index>=ses.stops.size()){
-  ses.hop_sent=true;ses.hop_wait=now+kHopWaitMs;ses.seen_hop=p.cfg.hop_seq;ses.stops.clear();ses.index=0;
+  if(!p.cfg.hop){finish("done","No more showcase stops here");return;}
+  ses.hop_sent=true;ses.seen_hop=p.cfg.hop_seq;ses.stops.clear();ses.index=0;
   publish("running","No more showcases here; moving to the next timezone",",\"hop\":true");return;
  }
  if(now<ses.next)return;
  Stop &s=ses.stops[ses.index];
  const double d=distance(p,s);
- if(d>kEnterRangeM){
+ if(d>kEnterRangeM||ses.approach){
   if(!ses.travelling||now>ses.travel_deadline){
    if(ses.travelling){++ses.skipped;next_stop();publish("running","Could not reach a showcase stop; skipping it");return;}
    travel(p,s,d);
@@ -412,7 +417,11 @@ void poll_entry(const Permission &p){
  ses.promise.reset();ses.pending=false;
  switch(classify(status)){
   case Outcome::Entered:++ses.completed;next_stop();publish(ses.canceled?"stopped":"running","Entered a showcase");break;
-  case Outcome::Approach:ses.travelling=false;publish("running","Out of range; moving closer");break;
+  case Outcome::Approach:
+   ses.travelling=false;
+   if(++ses.approaches>=2){++ses.skipped;ses.approach=false;next_stop();publish("running","Still out of range; skipped a showcase stop");}
+   else{ses.approach=true;ses.next=now+kPaceMs;publish("running","Out of range; moving closer");}
+   break;
   case Outcome::SkipStop:++ses.skipped;next_stop();publish("running","Showcase is full; skipped");break;
   case Outcome::SkipPokemon:restricted.insert(ses.sending_id);++ses.skipped;next_stop();
    publish("running","Pokemon cannot enter this showcase; skipped");break;
@@ -426,8 +435,8 @@ void begin(const Permission &p){
  const uint64_t now=clock_ms();
  Session fresh;fresh.token=p.cfg.token;fresh.started=now;fresh.day_key=p.cfg.day_key;fresh.seen_hop=p.cfg.hop_seq;ses=std::move(fresh);
  open_game();
- Root player=resolve("Niantic.Holoholo","IPlayerService");
- if(player){void *m=find_method(klass(player.get()),"get_PlayerId",0);if(m)ses.account=string(invoke(m,player.get()));}
+ Root player=resolve("Niantic.Holoholo","IPlayerService");require(bool(player),"Player service unavailable");
+ ses.account=string(invoke(need_method(klass(player.get()),"get_PlayerId",0),player.get()));
  publish("scanning","Looking for showcases");
 }
 } // namespace
@@ -435,6 +444,13 @@ void begin(const Permission &p){
 void pgr_showcase_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
  if(busy||!tid||tid!=uint64_t(gettid())||(owner&&owner!=tid))return;
  struct Guard{Guard(){busy=true;}~Guard(){busy=false;}}guard;
+ // Keeps the host watchdog alive during legitimate waits (travel, cooldown hop, preview ready) that
+ // produce no state change. Only a stalled Unity thread or transport stops the heartbeat.
+ struct Heartbeat{~Heartbeat(){
+  if(!active()||!ses.token)return;
+  if(clock_ms()-ses.last_publish<kHeartbeatMs)return;
+  try{publish(ses.phase,ses.message);}catch(...){}
+ }}heartbeat;
  try{
   auto p=permission();
   // Stop can arrive before the first tick of a session; acknowledge that token so Java does not wait for a drain.
@@ -448,7 +464,7 @@ void pgr_showcase_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
   if(ses.token&&active()){
    if(!p.ok||p.cfg.token!=ses.token||p.cfg.mode==0)ses.canceled=true;
    Root player=resolve("Niantic.Holoholo","IPlayerService");
-   if(!player||string(invoke(find_method(klass(player.get()),"get_PlayerId",0),player.get()))!=ses.account)ses.canceled=true;
+   if(!player||string(invoke(need_method(klass(player.get()),"get_PlayerId",0),player.get()))!=ses.account)ses.canceled=true;
   }
   if(ses.pending){poll_entry(p);return;}
   if(ses.canceled&&active()){finish("stopped","Auto Showcase Enter stopped");return;}
@@ -477,4 +493,3 @@ void pgr_showcase_stop(uint64_t tid){
  ses.canceled=true;ses.promise.reset();ses.sending.reset();ses.pending=false;game=Game{};
  if(ses.token)publish("stopped","Session ended; start again to continue");
 }
-bool pgr_showcase_busy(){return ses.pending||active();}

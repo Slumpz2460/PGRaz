@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### New features
+
+- **Mass Purify** (test build): Purify many Shadow Pokémon in one run from Automation > Mass Purify. Preview the batch first; it skips favorites, your buddy, deployed Pokémon, high-IV and PvP-relevant Pokémon, costume Pokémon and any purification that would go below your Stardust or Candy reserve.
+- **Auto-Purify** (test build): Purify new Shadow Pokémon automatically while Stardust and Candy stay above your reserves. Turn it on under Pokémon & Transfer > Auto-purify and choose whether to skip high-IV and PvP-relevant Pokémon.
+- **Auto Showcase Enter** (test build): Enter your best eligible Pokémon into PokéStop Showcases from Automation > Auto Showcase Enter. At most 5 showcases at once and up to 50 attempts a day; preview the batch first, then start. Favorites, your buddy, Pokémon in gyms, eggs and Pokémon already entered are skipped. An optional timezone tour moves from Auckland and Sydney onward when the cooldown allows. Live-game behavior is not yet verified.
+
 ### Improvements
 
 - **Appearance:** Dark translucent surfaces, turquoise accents, brighter section labels, and consistent cards and controls carry through Settings, menus, feeds, map, and dialogs. The floating R menu uses a glass-list layout with collapsible categories, adjustable size and opacity, and an expandable HUD options panel. The draggable live-stats card can expand for selected last-hour counters; three-finger tap restores overlays hidden from the HUD options.

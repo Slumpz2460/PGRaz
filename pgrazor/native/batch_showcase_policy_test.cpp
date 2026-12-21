@@ -12,19 +12,21 @@ static bool sc(const char *s,Config &c){return parse(s,std::strlen(s),c);}
 
 int main() {
     Config c;
-    CHECK(sc("SC1|7|2|5|50|3|1|1|2000|4|20260101|Pacific/Auckland",c)&&c.mode==2&&c.max_daily==50&&c.zone=="Pacific/Auckland"&&c.hop_seq==4);
-    CHECK(sc("SC1|0|0|1|10|0|0|0|100|0|20260101|",c)&&c.zone.empty());
-    CHECK(!sc("SC1|7|1|6|10|0|0|0|2000|0|20260101|",c));    // more than 5 showcases
-    CHECK(!sc("SC1|7|1|5|51|0|0|0|2000|0|20260101|",c));    // daily cap above 50
-    CHECK(!sc("SC1|7|1|5|10|51|0|0|2000|0|20260101|",c));
-    CHECK(!sc("SC1|0|1|5|10|0|0|0|2000|0|20260101|",c));    // a run needs a token
-    CHECK(!sc("SC1|7|3|5|10|0|0|0|2000|0|20260101|",c));
-    CHECK(!sc("SC1|7|1|5|10|0|0|0|99|0|20260101|",c));      // radius bound
-    CHECK(!sc("SC1|7|1|5|10|0|0|0|2000|0|20260230|",c));     // invalid date
-    CHECK(!sc("SC1|9223372036854775808|1|5|10|0|0|0|2000|0|20260101|",c)); // overflow
-    CHECK(!sc("SC1|7|1|5|10|0|0|0|2000|0|20260101|../x1",c));
-    CHECK(!sc("P1|7|1|5|10|0|0|0|2000|0|20260101|",c));
-    sc("SC1|7|2|5|10|8|3|0|2000|0|20260101|",c);
+    CHECK(sc("SC1|7|2|5|50|3|1|1|2000|4|20260101|1|Pacific/Auckland",c)&&c.mode==2&&c.max_daily==50&&c.zone=="Pacific/Auckland"&&c.hop_seq==4&&c.hop);
+    CHECK(sc("SC1|0|0|1|10|0|0|0|100|0|20260101|0|",c)&&c.zone.empty()&&!c.hop);
+    CHECK(!sc("SC1|7|1|6|10|0|0|0|2000|0|20260101|0|",c));    // more than 5 showcases
+    CHECK(!sc("SC1|7|1|5|51|0|0|0|2000|0|20260101|0|",c));    // daily cap above 50
+    CHECK(!sc("SC1|7|1|5|10|51|0|0|2000|0|20260101|0|",c));
+    CHECK(!sc("SC1|0|1|5|10|0|0|0|2000|0|20260101|0|",c));    // a run needs a token
+    CHECK(!sc("SC1|7|3|5|10|0|0|0|2000|0|20260101|0|",c));
+    CHECK(!sc("SC1|7|1|5|10|0|0|0|99|0|20260101|0|",c));      // radius bound
+    CHECK(!sc("SC1|7|1|5|10|0|0|0|2000|0|20260230|0|",c));     // invalid date
+    CHECK(!sc("SC1|9223372036854775808|1|5|10|0|0|0|2000|0|20260101|0|",c)); // overflow
+    CHECK(!sc("SC1|7|1|5|10|0|0|0|2000|0|20260101|0|../x1",c));
+    CHECK(!sc("SC1|7|1|5|10|0|0|0|2000|0|20260101|2|",c));    // hop flag must be 0 or 1
+    CHECK(!sc("SC1|7|1|5|10|0|0|0|2000|0|20260101|",c));      // old frame without hop flag
+    CHECK(!sc("P1|7|1|5|10|0|0|0|2000|0|20260101|0|",c));
+    sc("SC1|7|2|5|10|8|3|0|2000|0|20260101|0|",c);
     CHECK(slots_left(c,1)&&!slots_left(c,2));
     CHECK(attempts_left(c,1)&&!attempts_left(c,2));
     CHECK(classify(1)==Outcome::Entered&&classify(3)==Outcome::Approach&&classify(4)==Outcome::SkipStop);

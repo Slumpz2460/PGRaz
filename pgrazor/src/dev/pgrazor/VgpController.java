@@ -109,7 +109,7 @@ final class VgpController {
         synchronized(lock){
             stopWriter.accept(value);
             if(!value){guardReason="";cooldownResumePending=false;}
-            else if(enabled.getAsBoolean()&&cooldownActive){enabledWriter.accept(false);targetAt=0;cooldownResumePending=true;guardReason=cooldownReason();tripped=true;}
+            else if(enabled.getAsBoolean()&&cooldownActive){enabledWriter.accept(false);targetAt=0;cooldownResumePending=autoResumeCooldown.getAsBoolean();guardReason=cooldownReason();tripped=true;}
         }
         save.run();
         event.accept("vgp-stop-on-cooldown",value?(tripped?"ON; switched VGP off for active cooldown":"ON"):"OFF");
@@ -146,7 +146,7 @@ final class VgpController {
         boolean tripped=false,resumed=false;
         synchronized(lock){
             if(enabled.getAsBoolean()&&stopOnCooldown.getAsBoolean()&&remaining>0){
-                enabledWriter.accept(false);targetAt=0;cooldownResumePending=true;guardReason=cooldownReason();tripped=true;
+                enabledWriter.accept(false);targetAt=0;cooldownResumePending=autoResumeCooldown.getAsBoolean();guardReason=cooldownReason();tripped=true;
             }else if(cooldownResumePending&&autoResumeCooldown.getAsBoolean()&&!enabled.getAsBoolean()
                     &&overlay.getAsBoolean()&&foreground.getAsBoolean()&&remaining<=0){
                 enabledWriter.accept(true);cooldownResumePending=false;foregroundResumePending=false;suspendedWhileOn=false;guardReason="";resumed=true;

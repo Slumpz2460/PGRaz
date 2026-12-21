@@ -20,6 +20,7 @@ struct Config {
     uint64_t token=0,hop_seq=0;
     int mode=0;  // 0 idle/stop, 1 preview, 2 run
     int max_showcases=kMaxShowcases,max_daily=10,attempts_today=0,active=0,scope=0,radius_m=2000,day_key=0;
+    bool hop=false;
     std::string zone;
 };
 
@@ -37,19 +38,19 @@ inline bool whole(const std::string &text,int64_t low,int64_t high,int64_t &out)
     return true;
 }
 
-// SC1|token|mode|maxShowcases|maxDaily|attemptsToday|activeShowcases|scope|radiusM|hopSeq|dayKey|zoneId
+// SC1|token|mode|maxShowcases|maxDaily|attemptsToday|activeShowcases|scope|radiusM|hopSeq|dayKey|hop|zoneId
 inline bool parse(const char *data,size_t size,Config &out) {
     if(!data)return false;
-    std::string f[12];size_t n=0,start=0;
+    std::string f[13];size_t n=0,start=0;
     for(size_t i=0;i<=size;i++) {
-        if(i==size||(data[i]=='|'&&n+1<12)) {f[n++].assign(data+start,i-start);start=i+1;}
+        if(i==size||(data[i]=='|'&&n+1<13)) {f[n++].assign(data+start,i-start);start=i+1;}
     }
-    if(n!=12||f[0]!="SC1")return false;
-    int64_t token,mode,max_show,max_daily,attempts,active,scope,radius,hop,day;
+    if(n!=13||f[0]!="SC1")return false;
+    int64_t token,mode,max_show,max_daily,attempts,active,scope,radius,hop,day,hop_flag;
     if(!whole(f[1],0,INT64_MAX,token)||!whole(f[2],0,2,mode)||!whole(f[3],1,kMaxShowcases,max_show)||
        !whole(f[4],1,kMaxDaily,max_daily)||!whole(f[5],0,kMaxDaily,attempts)||!whole(f[6],0,kMaxShowcases,active)||
        !whole(f[7],0,1,scope)||!whole(f[8],kMinRadiusM,kMaxRadiusM,radius)||!whole(f[9],0,INT64_MAX,hop)||
-       !whole(f[10],19000101,21001231,day))return false;
+       !whole(f[10],19000101,21001231,day)||!whole(f[11],0,1,hop_flag))return false;
     const int year=int(day/10000),month=int((day/100)%100),date=int(day%100);
     static const int month_days[]={31,28,31,30,31,30,31,31,30,31,30,31};
     if(month<1||month>12)return false;
@@ -57,10 +58,11 @@ inline bool parse(const char *data,size_t size,Config &out) {
     const int last=month_days[month-1]+(month==2&&leap?1:0);
     if(date<1||date>last)return false;
     if(mode!=0&&token==0)return false;
-    for(char c:f[11])if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='/'||c=='_'||c=='-'))return false;
+    for(char c:f[12])if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='/'||c=='_'||c=='-'))return false;
     Config c;
     c.token=uint64_t(token);c.mode=int(mode);c.max_showcases=int(max_show);c.max_daily=int(max_daily);c.attempts_today=int(attempts);
-    c.active=int(active);c.scope=int(scope);c.radius_m=int(radius);c.hop_seq=uint64_t(hop);c.day_key=int(day);c.zone=f[11];
+    c.active=int(active);c.scope=int(scope);c.radius_m=int(radius);c.hop_seq=uint64_t(hop);c.day_key=int(day);
+    c.hop=hop_flag!=0;c.zone=f[12];
     out=c;
     return true;
 }

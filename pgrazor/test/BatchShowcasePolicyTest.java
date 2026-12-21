@@ -20,8 +20,10 @@ public final class BatchShowcasePolicyTest {
         check(visited == BatchShowcasePolicy.ZONES.length && visited > 2, "the tour ends after the last zone");
         check(BatchShowcasePolicy.dayKey(0L, TimeZone.getTimeZone("UTC")) == 19700101, "day key");
         check(!BatchShowcasePolicy.validDayKey(20260230) && BatchShowcasePolicy.validDayKey(20240229), "calendar day key validation");
-        check(BatchShowcasePolicy.config(7, 2, 9, 99, 3, 1, 1, 2000, 4, 20260101, "Pacific/Auckland")
-            .equals("SC1|7|2|5|50|3|1|1|2000|4|20260101|Pacific/Auckland"), "SC1 frame clamps and formats");
+        check(BatchShowcasePolicy.config(7, 2, 9, 99, 3, 1, 1, 2000, 4, 20260101, true, "Pacific/Auckland")
+            .equals("SC1|7|2|5|50|3|1|1|2000|4|20260101|1|Pacific/Auckland"), "SC1 frame clamps and formats");
+        check(BatchShowcasePolicy.config(7, 1, 5, 10, 0, 0, 0, 2000, 0, 20260101, false, "")
+            .equals("SC1|7|1|5|10|0|0|0|2000|0|20260101|0|"), "SC1 hop flag off");
         check(BatchShowcasePolicy.terminal("done") && !BatchShowcasePolicy.terminal("running"), "terminal phases");
         check(BatchShowcasePolicy.validPhase("scanning") && !BatchShowcasePolicy.validPhase("stopping"), "wire phases");
     }

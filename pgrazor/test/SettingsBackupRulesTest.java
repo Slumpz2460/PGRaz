@@ -262,6 +262,19 @@ public class SettingsBackupRulesTest {
             v.getJSONObject("preferences").getJSONObject("pgrazor-overlays").put(key+".fx",0.4).put(key+".fy",0.6);
         SettingsBackupRules.validate(v);
         v=valid();v.getJSONObject("preferences").getJSONObject("pgrazor-overlays").put("shiny.fx",1.5);rejects(v);
+        // Auto Showcase Enter, Auto-Purify and buddy history travel with a backup; bounds are enforced.
+        v=valid();v.getJSONObject("settings").put("autoPurifyEnabled","true").put("autoPurifySkipHighIv","false")
+            .put("autoPurifySkipPvp","true").put("autoPurifyDustReserve","2000000000").put("autoPurifyCandyReserve","0")
+            .put("showcaseMax","5").put("showcaseDaily","50").put("showcaseScope","1").put("showcaseRadius","50000")
+            .put("showcaseHop","true").put("showcaseDay","20260101").put("showcaseAttempts","50").put("showcaseActive","5")
+            .put("buddyEmotionHistory","account|history");
+        SettingsBackupRules.validate(v);
+        for(String[] bad:new String[][]{{"autoPurifyEnabled","1"},{"autoPurifyDustReserve","2000000001"},{"autoPurifyCandyReserve","-1"},
+                {"showcaseMax","6"},{"showcaseMax","0"},{"showcaseDaily","51"},{"showcaseScope","2"},{"showcaseRadius","99"},
+                {"showcaseRadius","50001"},{"showcaseHop","yes"},{"showcaseDay","99991232"},{"showcaseAttempts","51"},
+                {"showcaseActive","6"},{"buddyEmotionHistory",new String(new char[257]).replace('\0','a')}}){
+            JSONObject badPurify=valid();badPurify.getJSONObject("settings").put(bad[0],bad[1]);rejects(badPurify);
+        }
         System.out.println("PASS settings backup: valid settings/favorites, schema, credential and VGP exclusion, bounds, IV display booleans, transfer keep list/Keep All/overlay validation, evolve-before-transfer enable/mode/stages/species validation, Always Hit/research automation, every overlay position and preference types");
     }
 }

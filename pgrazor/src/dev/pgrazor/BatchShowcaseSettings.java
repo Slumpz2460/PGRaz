@@ -54,12 +54,16 @@ public final class BatchShowcaseSettings {
 
     /** Polled by the transport daemon; mode 0 is idle/stop, 1 preview, 2 run. */
     public static String config() {
+        boolean rolled;String frame;
         synchronized(LOCK) {
-            rollDay();
+            rolled=rollDay();
             int sent=mode!=0&&othersRunning()?0:mode;
-            return BatchShowcasePolicy.config(token,sent,maxShowcases,maxDaily,dailyAttempts,activeShowcases,scope,radiusM,
-                hopSeq,day,BatchShowcasePolicy.zoneId(zoneIndex));
+            frame=BatchShowcasePolicy.config(token,sent,maxShowcases,maxDaily,dailyAttempts,activeShowcases,scope,radiusM,
+                hopSeq,day,hop,BatchShowcasePolicy.zoneId(zoneIndex));
         }
+        // Never save while holding LOCK: Control takes stateLock before LOCK, and saving under LOCK inverts that order.
+        if(rolled)MAIN.post(Control::saveSettings);
+        return frame;
     }
 
     public static boolean enabled() {
@@ -140,30 +144,33 @@ public final class BatchShowcaseSettings {
 
     /** Main movement loop hook: day rollover, manual-movement stop, watchdog and the timezone hop. */
     public static void tick(boolean manual) {
-        double[] target=null;long expected=0;
+        double[] target=null;long expected=0;boolean save=false;
         synchronized(LOCK) {
             boolean rolled=rollDay();
-            if(mode==0&&!"stopping".equals(phase)) {if(rolled)Control.saveSettings();return;}
-            if(mode==2&&(manual||Control.engine.routeGeneration()!=motionGeneration)) {
-                stopMovement();mode=0;phase="stopping";message="Stopping: movement changed";
-            }
-            if(othersRunning()&&mode!=0) {mode=0;phase="stopping";message="Stopping: another automation started";}
-            if(SystemClock.elapsedRealtime()-lastEvent>WATCHDOG_MS) {
-                stopMovement();invalidate();message="Stopped: Auto Showcase stopped responding; check the game before restarting.";
-                return;
-            }
-            if(mode==2&&hopWanted&&!hopPosted) {
-                int next=BatchShowcasePolicy.nextZone(zoneIndex);
-                if(next<0) {
-                    hopWanted=false;
-                    // The tour ends here; the native engine stops the batch when it sees mode 0.
-                    mode=0;phase="stopping";message="Every timezone has been visited";
-                } else {
-                    BatchShowcasePolicy.Zone zone=BatchShowcasePolicy.ZONES[next];
-                    target=new double[]{zone.latitude,zone.longitude,next};expected=token;
+            if(mode==0&&!"stopping".equals(phase)) {
+                save=rolled;
+            } else {
+                if(mode==2&&(manual||Control.engine.routeGeneration()!=motionGeneration)) {
+                    stopMovement();mode=0;phase="stopping";message="Stopping: movement changed";
+                }
+                if(othersRunning()&&mode!=0) {mode=0;phase="stopping";message="Stopping: another automation started";}
+                if(SystemClock.elapsedRealtime()-lastEvent>WATCHDOG_MS) {
+                    stopMovement();invalidate();message="Stopped: Auto Showcase stopped responding; check the game before restarting.";
+                } else if(mode==2&&hopWanted&&!hopPosted) {
+                    int next=BatchShowcasePolicy.nextZone(zoneIndex);
+                    if(next<0) {
+                        hopWanted=false;
+                        // The tour ends here; the native engine stops the batch when it sees mode 0.
+                        mode=0;phase="stopping";message="Every timezone has been visited";
+                    } else {
+                        BatchShowcasePolicy.Zone zone=BatchShowcasePolicy.ZONES[next];
+                        target=new double[]{zone.latitude,zone.longitude,next};expected=token;
+                    }
                 }
             }
         }
+        // Control.saveSettings takes stateLock then LOCK, so it must never run while LOCK is held here.
+        if(save)Control.saveSettings();
         if(target==null)return;
         // Cooldown takes its own lock; ask it with LOCK released.
         long wait=Cooldown.remainingAt(target[0],target[1]);
@@ -379,13 +386,16 @@ public final class BatchShowcaseSettings {
         start.setOnClickListener(v->{
             final long expectedToken;
             final long count;
+            final boolean hopEnabled;
+            final int usedAttempts,attemptCap;
             synchronized(LOCK) {
                 if(mode!=1||!"ready".equals(phase)||total<=0)return;
-                expectedToken=token;count=total;
+                rollDay();
+                expectedToken=token;count=total;hopEnabled=hop;usedAttempts=dailyAttempts;attemptCap=maxDaily;
             }
             AlertDialog confirm=new AlertDialog.Builder(MapTheme.wrap(activity)).setTitle("Start Auto Showcase Enter?")
-                .setMessage("Up to "+count+" Pokemon will be entered into showcases. Daily attempts used: "+dailyAttempts()+"/"+maxDailyAttempts()+"."
-                    +(hop?" When this area is finished the tour moves to the next timezone.":""))
+                .setMessage("Up to "+count+" Pokemon will be entered into showcases. Daily attempts used: "+usedAttempts+"/"+attemptCap+"."
+                    +(hopEnabled?" When this area is finished the tour moves to the next timezone.":""))
                 .setNegativeButton("Cancel",null).setPositiveButton("Start batch",(d,which)->{
                     synchronized(LOCK) {
                         if(token==expectedToken&&mode==1&&"ready".equals(phase)&&total>0) {

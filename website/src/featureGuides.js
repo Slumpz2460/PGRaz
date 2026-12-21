@@ -778,4 +778,70 @@ export const featureGuides = [
       'Account switching also works in PGRazor Root.',
     ],
   },
+  {
+    id: 'mass-purify',
+    title: 'Mass Purify',
+    category: 'Automation',
+    summary:
+      'Preview a batch of Shadow Pokémon, then purify each eligible one while keeping your Stardust and Candy reserves.',
+    where: 'Settings > Pokémon & Transfer > Tools > Mass Purify, or Quick Menu > Automation > Mass Purify.',
+    steps: [
+      'Open Mass Purify from the Automation menu or Settings > Pokémon & Transfer > Tools.',
+      'Optionally type a tag name to limit the batch to Pokémon with that tag, and choose whether to remove the tag after each confirmed purification.',
+      'Set the maximum number to purify and the Stardust and Candy reserves you want to keep. A purification that would go below a reserve is skipped.',
+      'Tap Preview batch to count eligible Pokémon and estimate the Stardust and Candy cost. No Stardust or Candy is spent yet.',
+      'Tap Start batch and confirm to begin. Tap Stop if you want to end the run; the current purification may finish first.',
+    ],
+    notes: [
+      'Unreleased test build: Mass Purify is not part of a published release yet.',
+      'Favorites, your buddy, deployed Pokémon, high-IV Pokémon, PvP-relevant Pokémon, costume Pokémon and Pokémon already purified are skipped. Skipped Pokémon keep their tags.',
+      'High-IV and PvP skip switches are on by default and can be turned off before you preview again.',
+      'Stardust and Candy are rechecked before each purification. If a value is unknown, the batch stops instead of guessing.',
+      'Changing any option clears a finished preview; preview again before Start becomes available.',
+    ],
+  },
+  {
+    id: 'auto-purify',
+    title: 'Auto-Purify',
+    category: 'Automation',
+    summary:
+      'Purify new Shadow Pokémon automatically while Stardust and Candy stay above the reserves you set.',
+    where: 'Settings > Pokémon & Transfer > Auto-purify.',
+    steps: [
+      'Open Settings > Pokémon & Transfer and find the Auto-purify group.',
+      'Turn on Purify Shadow Pokémon automatically.',
+      'Optionally keep Skip high-IV Pokémon and Skip PvP-relevant Pokémon on so valuable Pokémon are never purified.',
+      'Set Keep Stardust and Keep Candy to the amounts Auto-purify must leave in your bag.',
+      'Watch the status line under the switches for the current state or the reason Auto-purify is waiting.',
+    ],
+    notes: [
+      'Unreleased test build: Auto-Purify is not part of a published release yet.',
+      'It purifies one Shadow Pokémon at a time and never goes below your reserves. Favorites, your buddy and deployed Pokémon are never purified.',
+      'Auto-Purify stops while another automation is running and resumes when the game is ready again.',
+      'Its settings are saved per account and included in Settings backup and restore.',
+    ],
+  },
+  {
+    id: 'auto-showcase',
+    title: 'Auto Showcase Enter',
+    category: 'Automation',
+    summary:
+      'Enter your best eligible Pokémon into nearby PokéStop Showcases, with optional radius walking and a timezone tour.',
+    where: 'Settings > Pokémon & Transfer > Tools > Auto Showcase Enter, Settings > Automation > One-shot tasks > Auto Showcase Enter, or Quick Menu > Automation > Auto Showcase Enter.',
+    steps: [
+      'Turn on Location spoofing first; Auto Showcase Enter travels to stops and is unavailable while spoofing is off.',
+      'Open Auto Showcase Enter and choose Nearby stops only or Every stop within a radius, and set the radius when using radius mode.',
+      'Set the showcase cap (1 to 5) and the daily attempt cap (1 to 50). Defaults are 5 showcases and 10 attempts a day.',
+      'Optionally turn on Then hop timezones to move from Auckland to Sydney and onward after the current area is finished, when the cooldown allows.',
+      'Tap Preview batch to list eligible showcases, then tap Start batch and confirm to begin.',
+      'Tap Stop to end the run; the current entry may finish before the batch stops.',
+    ],
+    notes: [
+      'Unreleased test build for Pokémon GO 0.441.1: live-game behavior and the Showcase game methods are not yet verified.',
+      'Favorites, your buddy, Pokémon in gyms, eggs and Pokémon already entered in a Showcase are skipped. The best eligible Pokémon is chosen per stop.',
+      'At most 5 Showcases can be active at once and the daily attempt cap is never exceeded. Counters reset on a new local day.',
+      'The timezone tour waits for the local cooldown estimate before each hop; a hop near your recorded actions can wait up to the full estimate.',
+      'Only one automation runs at a time. Starting another automation, moving the joystick or changing the location route stops Auto Showcase Enter.',
+    ],
+  },
 ];

@@ -95,7 +95,7 @@ def control_shell():
         elif name == 'autoPurifyConfig':
             body = 'reads++;return "AP1|1|1|1|2000000000|5";'
         elif name == 'batchShowcaseConfig':
-            body = 'reads++;return "SC1|7|1|5|10|0|0|0|2000|0|20260101|";'
+            body = 'reads++;return "SC1|7|1|5|10|0|0|0|2000|0|20260101|1|";'
         elif name == 'routeGiftConfig':
             body = 'reads++;return "M1|1";'
         elif name == 'evolveTransferConfig':
