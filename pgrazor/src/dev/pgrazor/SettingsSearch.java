@@ -200,6 +200,8 @@ final class SettingsSearch {
         put(DESCRIPTIONS, "Push notifications", "Notify when Autopilot acts.");
         put(DESCRIPTIONS, "Nearby Power Spots (Max Particles)", "Let Autopilot collect Max Particles at Power Spots within 30 m, without opening them.");
         put(DESCRIPTIONS, "Stop on cooldown (estimated)", "Pause Autopilot during the estimated cooldown.");
+        put(DESCRIPTIONS, "Automatically restart after cooldown", "Restart Autopilot when the estimated cooldown clears; requires Stop on cooldown.");
+        put(DESCRIPTIONS, "Resume Autopilot when app returns to foreground", "Pause Autopilot in the background and resume when the app returns.");
         put(DESCRIPTIONS, "Quick spin", "Spin PokéStops automatically.");
         put(DESCRIPTIONS, "Area spin", "Tap a PokéStop to spin it and every PokéStop in range, without opening it.");
         put(DESCRIPTIONS, "Show rewards", "The game's item bubbles over tapped stops and its Stardust and Candy toasts after catches on the map.");

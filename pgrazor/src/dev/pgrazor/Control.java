@@ -50,6 +50,7 @@ public final class Control {
         StampRally.reset();
         GiftBatchSettings.reset();Friends.reset();Trade.reset();AccountSwitcher.reset();
         EzDailies.reset();
+        BatchPurifySettings.reset();autoPurifyStatus="";BatchShowcaseSettings.reset();
         gameRoutes.stop("Account switch"); gameRoutesPlanning=false; gameRoutes.setPlanning(false); autoWalkPlanning=false;
         vgp.suspend();
         mapTapEpoch++; invalidateQuickBallOutcome();
@@ -223,6 +224,7 @@ public final class Control {
     private static volatile boolean vgpEnabled,vgpReady,vgpOverlay,vgpStatusOverlay=true;
     /** Persistent safety preference; when armed a live cooldown keeps VGP off. */
     private static volatile boolean vgpStopOnCooldown;
+    private static volatile boolean vgpAutoResumeCooldown, vgpResumeForeground;
     /** Autopilot switches itself off this many minutes after it is turned on; 0 is off. */
     private static volatile int vgpTimerMinutes;
     public static final int[] VGP_TIMER_MINUTES={0,15,30,60,90,120,180,240};
@@ -238,6 +240,7 @@ public final class Control {
         () -> vgpEnabled, value -> vgpEnabled=value,
         () -> vgpOverlay, value -> vgpOverlay=value,
         () -> vgpStopOnCooldown, value -> vgpStopOnCooldown=value,
+        () -> vgpAutoResumeCooldown, () -> vgpResumeForeground,
         () -> foreground, () -> vgpOptions,
         () -> Cooldown.remaining(), Control::cooldownAction,
         Control::event, Control::saveSettings);
@@ -258,6 +261,8 @@ public final class Control {
     /** The user's VGP+ options, for Settings. */
     public static int vgpOptionsSetting(){return vgpOptions;}
     public static boolean vgpStopOnCooldown(){return vgpStopOnCooldown;}
+    public static boolean vgpAutoResumeCooldown(){return vgpAutoResumeCooldown;}
+    public static boolean vgpResumeForeground(){return vgpResumeForeground;}
     public static int vgpTimerMinutes(){return vgpTimerMinutes;}
     static boolean validVgpTimer(int minutes){for(int m:VGP_TIMER_MINUTES)if(m==minutes)return true;return false;}
     /** Takes effect now: a running Autopilot counts down from this change. */
@@ -273,6 +278,8 @@ public final class Control {
      * cooldown is live switches VGP off immediately; disarming clears any lingering guard reason.
      */
     public static void setVgpStopOnCooldown(boolean value){vgp.setStopOnCooldown(value);}
+    public static void setVgpAutoResumeCooldown(boolean value){vgpAutoResumeCooldown=value;vgp.setAutoResumeCooldown(value);saveSettings();}
+    public static void setVgpResumeForeground(boolean value){vgpResumeForeground=value;vgp.setResumeOnForeground(value);saveSettings();}
     public static void setVgpOptions(int value){vgpOptions=value&15;saveSettings();}
     public static void setVgpReady(boolean ready,String status){vgpReady=ready;vgp.setStatus(status);}
     public static void setVgpStatus(String status){vgp.setStatus(status);}
@@ -282,7 +289,7 @@ public final class Control {
     public static String vgpStatus(){String held=vgpEnabled?SmartCatchSettings.vgpHeldStatus(vgpOptions):"";return held.isEmpty()?vgp.status():held;}
     /**
      * When the guard is armed, a live cooldown trips VGP off before the next request and it stays
-     * off (no auto-resume). Driven by the vgpEnabled()/vgpAllowed() heartbeat; the Cooldown read
+     * off (or auto-resume when enabled in settings). Driven by the vgpEnabled()/vgpAllowed() heartbeat; the Cooldown read
      * happens with no lock held and logs only on the single off transition.
      */
     private static void guardVgpCooldown(){vgp.guardCooldown();}
@@ -321,7 +328,7 @@ public final class Control {
     public static void setBuddyStatus(String status){buddyStatus=status;}
     public static String buddyStatus(){return buddyStatus;}
     public static boolean buddyAvailable(){return buddyReady&&itemAccessAllowed();}
-    public static boolean buddySamplingRequested(){return (MultiAccount.raidPaused()||buddyBerry!=0||vgpEnabled||autoIncubate||healEnabled||ShundoSniper.active()||GymAutomationSettings.enabled()||AutoGym.running()||BatchEvolutionSettings.enabled()||OneShotAutomation.enabled())&&hostLive();}
+    public static boolean buddySamplingRequested(){return (MultiAccount.raidPaused()||buddyBerry!=0||vgpEnabled||autoIncubate||healEnabled||ShundoSniper.active()||GymAutomationSettings.enabled()||AutoGym.running()||BatchEvolutionSettings.enabled()||BatchPurifySettings.enabled()||BatchShowcaseSettings.enabled()||autoPurifyAllowed()||OneShotAutomation.enabled())&&hostLive();}
     // Legacy wire slot remains for ABI compatibility; Buddy Emotion owns all feeding.
     public static boolean buddyAllowed(){return false;}
     private static volatile boolean encounterBerryActive,encounterBerryBusy;
@@ -353,6 +360,34 @@ public final class Control {
         String team=TrainerTeam.config();
         return team!=null&&!OneShotAutomation.enabled()?team:OneShotAutomation.config();}
     public static String batchEvolutionConfig(){return BatchEvolutionSettings.config();}
+    public static String batchPurifyConfig(){return BatchPurifySettings.config();}
+    public static String batchShowcaseConfig(){return BatchShowcaseSettings.config();}
+    // Auto-Purify: purifies new Shadow Pokemon automatically. Saved choices survive readiness changes;
+    // out-of-range loaded values fall back to safe defaults and switch the feature off.
+    static final long AUTO_PURIFY_MAX_RESERVE=2000000000L;
+    private static volatile boolean autoPurifyEnabled,autoPurifySkipHighIv=true,autoPurifySkipPvp=true;
+    private static volatile long autoPurifyDustReserve,autoPurifyCandyReserve;
+    private static volatile String autoPurifyStatus="";
+    public static boolean autoPurifyEnabled(){return autoPurifyEnabled;}
+    public static boolean autoPurifySkipHighIv(){return autoPurifySkipHighIv;}
+    public static boolean autoPurifySkipPvp(){return autoPurifySkipPvp;}
+    public static long autoPurifyDustReserve(){return autoPurifyDustReserve;}
+    public static long autoPurifyCandyReserve(){return autoPurifyCandyReserve;}
+    public static String autoPurifyStatus(){return autoPurifyEnabled?autoPurifyStatus:"";}
+    public static boolean validAutoPurifyReserve(long value){return value>=0&&value<=AUTO_PURIFY_MAX_RESERVE;}
+    public static void setAutoPurifyEnabled(boolean on){autoPurifyEnabled=on;if(!on)autoPurifyStatus="";saveSettings();event("auto-purify-setting",on?"ON "+autoPurifyConfig():"OFF");}
+    public static void setAutoPurifySkipHighIv(boolean on){if(on==autoPurifySkipHighIv)return;autoPurifySkipHighIv=on;saveSettings();event("auto-purify-skip-high-iv",String.valueOf(on));}
+    public static void setAutoPurifySkipPvp(boolean on){if(on==autoPurifySkipPvp)return;autoPurifySkipPvp=on;saveSettings();event("auto-purify-skip-pvp",String.valueOf(on));}
+    public static void setAutoPurifyDustReserve(long value){if(!validAutoPurifyReserve(value)||value==autoPurifyDustReserve)return;autoPurifyDustReserve=value;saveSettings();event("auto-purify-dust-reserve",String.valueOf(value));}
+    public static void setAutoPurifyCandyReserve(long value){if(!validAutoPurifyReserve(value)||value==autoPurifyCandyReserve)return;autoPurifyCandyReserve=value;saveSettings();event("auto-purify-candy-reserve",String.valueOf(value));}
+    /** Inventory and Pokemon storage must be readable, and the game must be live. */
+    public static boolean autoPurifyReady(){return itemAccessAllowed();}
+    public static boolean autoPurifyAllowed(){return autoPurifyEnabled&&autoPurifyReady()&&!BatchPurifySettings.enabled()&&!BatchShowcaseSettings.enabled()&&!BatchEvolutionSettings.enabled()&&!AutoRaid.running()&&!AutoRocket.running()&&!AutoMax.running()&&!AutoGym.running()&&!StampRally.running()&&!EzDailies.running()&&!GiftBatchSettings.running()&&!Friends.running()&&!Trade.running()&&!OneShotAutomation.enabled();}
+    public static String autoPurifyConfig(){return "AP1|"+(autoPurifyAllowed()?1:0)+"|"+(autoPurifySkipHighIv?1:0)+"|"+(autoPurifySkipPvp?1:0)+"|"+autoPurifyDustReserve+"|"+autoPurifyCandyReserve;}
+    private static long boundedReserve(Properties p,String key){
+        try{long n=Long.parseLong(p.getProperty(key,"0").trim());return validAutoPurifyReserve(n)?n:-1;}
+        catch(NumberFormatException invalid){return -1;}
+    }
     public static String pokemonDumpConfig(){return PokemonDumpSettings.config();}
     public static String researchConfig(){return ResearchSettings.config();}
     public static String shundoConfig(){return ShundoSniper.config();}
@@ -689,7 +724,7 @@ public final class Control {
     }
     // IV/level overlay preferences. The stored choice is surfaced to the UI and the
     // agent; the agent itself fails closed when owned-details metadata is absent.
-    // "Hide overlay" (Pad) makes the game look stock: the in-game IV text is off while it is set. These
+    // The HUD visibility switch makes the game look stock: in-game IV text is off while it is set. These
     // getters feed the native transport; the saved preferences are unchanged.
     private static volatile boolean overlaysHidden;
     public static boolean overlaysHidden(){return overlaysHidden;}
@@ -1246,7 +1281,7 @@ public final class Control {
         if (pad != null) pad.close();
         foreground = true;
         restoreRuntime("foreground");
-        try { pad = new Pad(activity); event("panel-ready", activity.getClass().getName()); }
+        try { pad = new Pad(activity); resumeVgpForForeground(); event("panel-ready", activity.getClass().getName()); }
         catch (RuntimeException error) { suspendForBackground(); event("panel-error", error.toString()); }
     }
     public static void disconnect() {
@@ -1267,6 +1302,12 @@ public final class Control {
     }
     static void autoRocketTravel(long session,long travel,double latitude,double longitude) {
         synchronized(stateLock) { AutoRocket.travel(session,travel,latitude,longitude); }
+    }
+    static void batchShowcaseTravel(long session,long travel,double latitude,double longitude) {
+        synchronized(stateLock) { BatchShowcaseSettings.travel(session,travel,latitude,longitude); }
+    }
+    static void batchShowcaseHop(long session,int zone) {
+        synchronized(stateLock) { BatchShowcaseSettings.hop(session,zone); }
     }
     static void autoMaxTravel(long session,long travel,double latitude,double longitude) {
         synchronized(stateLock) { AutoMax.travel(session,travel,latitude,longitude); }
@@ -1321,8 +1362,9 @@ public final class Control {
         StampRally.reset();
         GiftBatchSettings.reset();Friends.reset();Trade.reset();AccountSwitcher.reset();
         EzDailies.reset();
+        BatchPurifySettings.reset();autoPurifyStatus="";BatchShowcaseSettings.reset();
         foreground = false; autoWalkPlanning=false;mapPoiOpen=false;mapPoiLeaseAt=0;mapPoiSnapshot="";mapPoiAt=0; mapTapEpoch++; invalidateQuickBallOutcome(); cameraSampleRequest.set(false); invalidateCameraHeading("App backgrounded");
-        // Losing the foreground switches VGP off, clears any target, and never auto-resumes.
+        // Losing the foreground switches VGP off; it can optionally resume when the foreground returns.
         vgp.suspend();
         engine.pause(); saveState();
         // Best effort: give any queued settings a bounded window to reach disk before a possible kill.
@@ -1330,6 +1372,7 @@ public final class Control {
         try { flushSettings(SETTINGS_BACKGROUND_FLUSH_MS); }
         catch (IOException pending) { event("settings-save-error",pending.toString()); }
     }
+    static void resumeVgpForForeground(){vgp.resumeForeground();}
     private static void restoreRuntime(String reason) {
         if (!registered) return;
         LocationState.capture(engine, desiredEnabled).restoreStationary(engine, canEnable(), foreground);
@@ -1395,15 +1438,45 @@ public final class Control {
     public static int quickMenuHidden(){return quickMenuHidden;}
     public static boolean quickMenuVisible(int bit){return (quickMenuHidden&bit)==0;}
     public static void setQuickMenuVisible(int bit,boolean visible){
-        if(bit<=0||bit>262144||(bit&(bit-1))!=0)return;
+        if(bit<=0||bit>524288||(bit&(bit-1))!=0)return;
         quickMenuHidden=visible?quickMenuHidden&~bit:quickMenuHidden|bit;
         saveSettings();
     }
     // Entry order as entry IDs (bit positions above), each once. Settings always stays last.
-    public static final int QUICK_MENU_ENTRIES=19;
+    public static final int QUICK_MENU_ENTRIES=20;
+    private static final int QUICK_MENU_CATEGORY_COUNT=4;
     private static volatile int[] quickMenuOrder=parseQuickMenuOrder("");
     public static int[] quickMenuOrder(){return quickMenuOrder.clone();}
     public static void setQuickMenuOrder(int[] order){quickMenuOrder=normalQuickMenuOrder(order);saveSettings();}
+    private static volatile int quickMenuExpandedCategory=-1;
+    public static int quickMenuExpandedCategory(){return quickMenuExpandedCategory;}
+    public static void setQuickMenuExpandedCategory(int category){
+        if(category < -1 || category >= QUICK_MENU_CATEGORY_COUNT || category == quickMenuExpandedCategory)return;
+        quickMenuExpandedCategory=category;saveSettings();
+    }
+    private static volatile int quickMenuScalePercent=100, quickMenuOpacityPercent=100;
+    public static int quickMenuScalePercent(){return quickMenuScalePercent;}
+    public static void setQuickMenuScalePercent(int value){
+        if(value!=75&&value!=85&&value!=100&&value!=115&&value!=130)return;
+        if(value==quickMenuScalePercent)return;quickMenuScalePercent=value;saveSettings();
+    }
+    public static int quickMenuOpacityPercent(){return quickMenuOpacityPercent;}
+    public static void setQuickMenuOpacityPercent(int value){
+        if(value<50||value>100||value%10!=0)return;
+        if(value==quickMenuOpacityPercent)return;quickMenuOpacityPercent=value;saveSettings();
+    }
+    public static final int HUD_STATS_METRIC_COUNT=7;
+    private static volatile int hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
+    public static int hudStatsVisibleMask(){return hudStatsVisibleMask;}
+    public static void setHudStatsVisibleMask(int value){
+        if(value<0||value>=(1<<HUD_STATS_METRIC_COUNT)||value==hudStatsVisibleMask)return;
+        hudStatsVisibleMask=value;saveSettings();
+    }
+    private static volatile boolean hudStatsExpanded;
+    public static boolean hudStatsExpanded(){return hudStatsExpanded;}
+    public static void setHudStatsExpanded(boolean value){
+        if(value==hudStatsExpanded)return;hudStatsExpanded=value;saveSettings();
+    }
     /** Parses a saved order. Unknown or repeated IDs are dropped; missing ones (new entries) follow in default order. */
     static int[] parseQuickMenuOrder(String saved){
         int[] parsed=new int[QUICK_MENU_ENTRIES];int n=0;
@@ -1444,6 +1517,7 @@ public final class Control {
         OneShotAutomation.tick(joystickHeld);
         AutoRaid.tick(joystickHeld);
         AutoRocket.tick(joystickHeld);
+        BatchShowcaseSettings.tick(joystickHeld);
         AutoMax.tick(joystickHeld);
         AutoGym.tick(joystickHeld);
         StampRally.tick(joystickHeld);
@@ -1451,7 +1525,7 @@ public final class Control {
         MultiAccount.tick();
         PtcImport.tick();
         LiveShare.tick();
-        engine.setIdleWalkingAllowed(hostLive()&&desiredEnabled&&!joystickHeld&&!OneShotAutomation.idleBlocked()&&!MultiAccount.running(MultiAccount.Kind.RAID)&&!AutoRaid.running()&&!AutoRocket.running()&&!AutoMax.running()&&!AutoGym.running()&&!StampRally.running()
+        engine.setIdleWalkingAllowed(hostLive()&&desiredEnabled&&!joystickHeld&&!OneShotAutomation.idleBlocked()&&!MultiAccount.running(MultiAccount.Kind.RAID)&&!AutoRaid.running()&&!AutoRocket.running()&&!BatchShowcaseSettings.running()&&!AutoMax.running()&&!AutoGym.running()&&!StampRally.running()
             &&!autoWalkPlanning&&!gameRoutesPlanning&&!gameRoutes.running()
             &&!cameraSamplePending()&&!interactionDiagnosticRunning());
         engine.step(seconds);
@@ -1478,7 +1552,10 @@ public final class Control {
         StampRally.reset();
         GiftBatchSettings.reset();Friends.reset();Trade.reset();AccountSwitcher.reset();
         EzDailies.reset();
+        BatchPurifySettings.reset();autoPurifyStatus="";
+        BatchShowcaseSettings.reset();
         BatchEvolutionSettings.reset();
+        autoPurifyEnabled=false;autoPurifySkipHighIv=true;autoPurifySkipPvp=true;autoPurifyDustReserve=0;autoPurifyCandyReserve=0;
         synchronized(stateLock) {
             if(settingsFile==null) {
                 // Create the destination and its writer once so the sink can close over a stable
@@ -1493,12 +1570,16 @@ public final class Control {
             catch(IOException pending) { event("settings-load-error","Pending save not flushed: "+pending); return; }
             StrictMode.ThreadPolicy policy=StrictMode.allowThreadDiskReads();
             quickMenuHidden=0;quickMenuOrder=parseQuickMenuOrder("");
+            quickMenuExpandedCategory=-1;quickMenuScalePercent=100;quickMenuOpacityPercent=100;
+            hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
+            hudStatsExpanded=false;
             joystickRadius=JOYSTICK_RADIUS_AUTO;
             idleWalking=false;engine.setIdleWalking(false);
             SmartCatchSettings.read(new Properties());
             GymAutomationSettings.read(new Properties());
             AutoRaid.read(new Properties());
             AutoRocket.read(new Properties());
+            BatchShowcaseSettings.read(new Properties());
             AutoMax.read(new Properties());
             AutoGym.read(new Properties());
             EzDailies.read(new Properties());
@@ -1514,6 +1595,7 @@ public final class Control {
                 GymAutomationSettings.read(p);
                 AutoRaid.read(p);
                 AutoRocket.read(p);
+                BatchShowcaseSettings.read(p);
                 AutoMax.read(p);
                 AutoGym.read(p);
                 EzDailies.read(p);
@@ -1524,8 +1606,17 @@ public final class Control {
                 ShinyScanner.read(p);
                 desiredEnabled=Boolean.parseBoolean(p.getProperty("locationSpoofing","true"));
                 darkTheme=Boolean.parseBoolean(p.getProperty("darkTheme","true"));
-                quickMenuHidden=boundedSetting(p,"quickMenuHidden",524287);
+                quickMenuHidden=boundedSetting(p,"quickMenuHidden",1048575);
                 quickMenuOrder=parseQuickMenuOrder(p.getProperty("quickMenuOrder",""));
+                try{quickMenuExpandedCategory=Integer.parseInt(p.getProperty("quickMenuExpandedCategory","-1"));}catch(NumberFormatException invalid){quickMenuExpandedCategory=-1;}
+                if(quickMenuExpandedCategory < -1 || quickMenuExpandedCategory >= QUICK_MENU_CATEGORY_COUNT)quickMenuExpandedCategory=-1;
+                try{quickMenuScalePercent=Integer.parseInt(p.getProperty("quickMenuScalePercent","100"));}catch(NumberFormatException invalid){quickMenuScalePercent=100;}
+                if(quickMenuScalePercent!=75&&quickMenuScalePercent!=85&&quickMenuScalePercent!=100&&quickMenuScalePercent!=115&&quickMenuScalePercent!=130)quickMenuScalePercent=100;
+                try{quickMenuOpacityPercent=Integer.parseInt(p.getProperty("quickMenuOpacityPercent","100"));}catch(NumberFormatException invalid){quickMenuOpacityPercent=100;}
+                if(quickMenuOpacityPercent<50||quickMenuOpacityPercent>100||quickMenuOpacityPercent%10!=0)quickMenuOpacityPercent=100;
+                try{hudStatsVisibleMask=Integer.parseInt(p.getProperty("hudStatsVisible","127"));}catch(NumberFormatException invalid){hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;}
+                if(hudStatsVisibleMask<0||hudStatsVisibleMask>=(1<<HUD_STATS_METRIC_COUNT))hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
+                hudStatsExpanded=Boolean.parseBoolean(p.getProperty("hudStatsExpanded","false"));
                 try{uiScalePercent=Integer.parseInt(p.getProperty("uiScalePercent","100"));}catch(NumberFormatException invalid){uiScalePercent=100;}
                 if(uiScalePercent!=25&&uiScalePercent!=50&&uiScalePercent!=75&&uiScalePercent!=100)uiScalePercent=100;
                 try{joystickRadius=Integer.parseInt(p.getProperty("joystickRadius",String.valueOf(JOYSTICK_RADIUS_AUTO)));}catch(NumberFormatException invalid){joystickRadius=JOYSTICK_RADIUS_AUTO;}
@@ -1543,10 +1634,12 @@ public final class Control {
                 // VGP active state is runtime only: always start OFF, ignoring any legacy persisted vgpEnabled.
                 autoIncubate=Boolean.parseBoolean(p.getProperty("autoIncubate","false"));
                 incubateLongest=Boolean.parseBoolean(p.getProperty("incubateLongest","false"));
-                vgpEnabled=false;vgp.clearTarget();
+                vgpEnabled=false;vgp.clearTarget();vgp.clearResumeIntents();
                 vgpOverlay=Boolean.parseBoolean(p.getProperty("vgpOverlay","false"));
                 vgpStatusOverlay=Boolean.parseBoolean(p.getProperty("vgpStatusOverlay","true"));
                 vgpStopOnCooldown=Boolean.parseBoolean(p.getProperty("vgpStopOnCooldown","false"));
+                vgpAutoResumeCooldown=Boolean.parseBoolean(p.getProperty("vgpAutoResumeCooldown","false"));
+                vgpResumeForeground=Boolean.parseBoolean(p.getProperty("vgpResumeForeground","false"));
                 try{int m=Integer.parseInt(p.getProperty("vgpTimerMinutes","0"));vgpTimerMinutes=validVgpTimer(m)?m:0;}catch(NumberFormatException ignored){vgpTimerMinutes=0;}
                 vgp.setTimer(vgpTimerMinutes);
                 try{vgpOptions=Integer.parseInt(p.getProperty("vgpOptions","3"))&15;}catch(NumberFormatException ignored){vgpOptions=3;}
@@ -1627,6 +1720,12 @@ public final class Control {
                 batteryNoWorld=Boolean.parseBoolean(p.getProperty("batteryNoWorld","false"));
                 proximityPocketMode=Boolean.parseBoolean(p.getProperty("proximityPocketMode","false"));
                 healEnabled=Boolean.parseBoolean(p.getProperty("smartHealEnabled","false"));
+                autoPurifyEnabled=Boolean.parseBoolean(p.getProperty("autoPurifyEnabled","false"));
+                autoPurifySkipHighIv=Boolean.parseBoolean(p.getProperty("autoPurifySkipHighIv","true"));
+                autoPurifySkipPvp=Boolean.parseBoolean(p.getProperty("autoPurifySkipPvp","true"));
+                long purifyDust=boundedReserve(p,"autoPurifyDustReserve"),purifyCandy=boundedReserve(p,"autoPurifyCandyReserve");
+                if(purifyDust<0||purifyCandy<0){autoPurifyEnabled=false;autoPurifySkipHighIv=true;autoPurifySkipPvp=true;purifyDust=Math.max(0,purifyDust);purifyCandy=Math.max(0,purifyCandy);}
+                autoPurifyDustReserve=purifyDust;autoPurifyCandyReserve=purifyCandy;
                 smartBattle=Boolean.parseBoolean(p.getProperty("smartBattle","false"));
                 healRevive=Boolean.parseBoolean(p.getProperty("smartHealRevive","true"));
                 healFull=Boolean.parseBoolean(p.getProperty("smartHealFull","false"));
@@ -1706,6 +1805,7 @@ public final class Control {
         GymAutomationSettings.write(p);
         AutoRaid.write(p);
         AutoRocket.write(p);
+        BatchShowcaseSettings.write(p);
         AutoMax.write(p);
         AutoGym.write(p);
         EzDailies.write(p);
@@ -1720,12 +1820,19 @@ public final class Control {
         p.setProperty("joystickVisible",String.valueOf(joystickVisible));
         p.setProperty("quickMenuHidden",String.valueOf(quickMenuHidden));
         p.setProperty("quickMenuOrder",quickMenuOrderText());
+        p.setProperty("quickMenuExpandedCategory",String.valueOf(quickMenuExpandedCategory));
+        p.setProperty("quickMenuScalePercent",String.valueOf(quickMenuScalePercent));
+        p.setProperty("quickMenuOpacityPercent",String.valueOf(quickMenuOpacityPercent));
+        p.setProperty("hudStatsVisible",String.valueOf(hudStatsVisibleMask));
+        p.setProperty("hudStatsExpanded",String.valueOf(hudStatsExpanded));
         p.setProperty("idleWalking",String.valueOf(idleWalking));
         p.setProperty("spawnBooster",String.valueOf(spawnBooster));
         p.setProperty("giftOptions",String.valueOf(giftOptions));
         p.setProperty("vgpOverlay",String.valueOf(vgpOverlay));
         p.setProperty("vgpStatusOverlay",String.valueOf(vgpStatusOverlay));
         p.setProperty("vgpStopOnCooldown",String.valueOf(vgpStopOnCooldown));
+        p.setProperty("vgpAutoResumeCooldown",String.valueOf(vgpAutoResumeCooldown));
+        p.setProperty("vgpResumeForeground",String.valueOf(vgpResumeForeground));
         p.setProperty("vgpTimerMinutes",String.valueOf(vgpTimerMinutes));
         p.setProperty("vgpOptions",String.valueOf(vgpOptions));
         p.setProperty("buddyBerry",String.valueOf(buddyBerry));
@@ -1747,6 +1854,8 @@ public final class Control {
         p.setProperty("batteryLowRes",String.valueOf(batteryLowRes)); p.setProperty("batteryFps20",String.valueOf(batteryFps20)); p.setProperty("batteryLowQuality",String.valueOf(batteryLowQuality)); p.setProperty("batteryNoWorld",String.valueOf(batteryNoWorld)); p.setProperty("proximityPocketMode",String.valueOf(proximityPocketMode));
         p.setProperty("smartBattle",String.valueOf(smartBattle));
         p.setProperty("smartHealEnabled",String.valueOf(healEnabled)); p.setProperty("smartHealRevive",String.valueOf(healRevive)); p.setProperty("smartHealFull",String.valueOf(healFull));
+        p.setProperty("autoPurifyEnabled",String.valueOf(autoPurifyEnabled)); p.setProperty("autoPurifySkipHighIv",String.valueOf(autoPurifySkipHighIv)); p.setProperty("autoPurifySkipPvp",String.valueOf(autoPurifySkipPvp));
+        p.setProperty("autoPurifyDustReserve",String.valueOf(validAutoPurifyReserve(autoPurifyDustReserve)?autoPurifyDustReserve:0)); p.setProperty("autoPurifyCandyReserve",String.valueOf(validAutoPurifyReserve(autoPurifyCandyReserve)?autoPurifyCandyReserve:0));
         p.setProperty("smartHealWhen",String.valueOf(healWhen)); p.setProperty("smartHealThreshold",String.valueOf(healThreshold));
         for(int i=0;i<3;i++)p.setProperty(PVP_RANK_KEYS[i],String.valueOf(pvpRanks[i]));
         p.setProperty("autoDismiss",String.valueOf(quickSummaryEnabled)); p.setProperty("fastBall",String.valueOf(quickBallEnabled));
@@ -1907,6 +2016,11 @@ public final class Control {
         if("buddy-emotion".equals(kind))BuddyEmotionSettings.publish(detail);
         if("remote-gym".equals(kind)||"incense-bird".equals(kind)||"incense-session".equals(kind)||"incense-open".equals(kind))OneShotAutomation.publish(kind,detail);
         if("batch-evolution".equals(kind))BatchEvolutionSettings.publish(detail);
+        if("batch-purify".equals(kind))BatchPurifySettings.publish(detail);
+        if("batch-showcase".equals(kind))BatchShowcaseSettings.publish(detail);
+        if("auto-purify".equals(kind)){
+            try{String message=new org.json.JSONObject(detail).optString("message","");autoPurifyStatus=message.substring(0,Math.min(message.length(),320));}catch(Exception ignored){}
+        }
         if("gift-batch".equals(kind))GiftBatchSettings.publish(detail);
         if("friends".equals(kind)&&detail.startsWith("{"))Friends.publish(detail);
         if("trade".equals(kind)&&detail.startsWith("{"))Trade.publish(detail);

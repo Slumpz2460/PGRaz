@@ -29,16 +29,22 @@ final class AccountSessionTransaction {
         if(!packageName.matches("[A-Za-z0-9_.]+"))throw new IOException("Invalid game package");
         preferenceFiles=new String[]{packageName+".v2.playerprefs.xml",packageName+".playerprefs.xml"};
     }
-    void switchPending() throws IOException {switchPending(false);}
+    void switchPending() throws IOException {switchPending(false,null);}
+    /** Retry/verify with the requested target; accepts it when it is pending or already activated. */
+    void switchPending(String expectedTarget) throws IOException {switchPending(false,expectedTarget);}
     /**
      * importing: the outgoing profile is an imported PTC account that may not have been verified yet
      * (a new account has no trainer until its first steps are done). Its sign-in is saved when there is
      * one, and the switch goes ahead either way.
      */
-    void switchPending(boolean importing) throws IOException {
+    void switchPending(boolean importing) throws IOException {switchPending(importing,null);}
+    /** Same as switchPending(importing); expectedTarget, when set, must match the pending/current account. */
+    void switchPending(boolean importing,String expectedTarget) throws IOException {
         recover();
         AccountProfileStore profiles=new AccountProfileStore(files);
         String from=profiles.selected().id,to=profiles.pendingId();
+        if(expectedTarget!=null&&!expectedTarget.equals(to)&&!(to.isEmpty()&&expectedTarget.equals(from)))
+            throw new IOException("Requested account was not activated");
         if(to.isEmpty())return; // A recreated helper can retry a completed transaction.
         if(from.equals(to)||!importing&&!profiles.selected().bound())throw new IOException("No verified account switch pending");
         profiles.get(to);

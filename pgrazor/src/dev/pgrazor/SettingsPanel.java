@@ -69,7 +69,7 @@ final class SettingsPanel {
     private int current=-1, homeScroll;
     private Switch incubatorSwitch, eggPreviewSwitch;
     private Button incubatorPriority;
-    private Button uiScale;
+    private Button uiScale, quickMenuScale, quickMenuOpacity;
     private TextView incubatorStatus, eggPreviewStatus;
     // Primary action and cycle/dialog rows.
     private Button mapTap, throwGrade, throwVariety, storageIv, ivCatchMode, ivOwnedMode, itemSettings, cameraSample, interactionCapture, transferKeepList, concealUsernameValue;
@@ -100,8 +100,8 @@ final class SettingsPanel {
     private Switch healSwitch, healReviveSwitch, smartBattleSwitch, gymRepeatSwitch;
     private Button healWhen, healThreshold, healItems;
     private final CheckBox[] vgpChoices=new CheckBox[4];
-    private CheckBox vgpStatusToggle, vgpCooldownStop;
-    private TextView vgpTimer;
+    private CheckBox vgpStatusToggle, vgpCooldownStop, vgpAutoResumeCooldown, vgpResumeForeground;
+    private TextView vgpTimer, vgpAutoResumeHelp;
     private static String timerLabel(){int m=Control.vgpTimerMinutes();return "Auto-off timer: "+(m==0?"Off":m<60||m%60!=0?m+" min":m/60+" h");}
     // Status / caption lines (muted, readiness driven).
     private TextView state, steeringStatus, spawnStatus, quickSummaryStatus, transferStatus, quickSpinStatus,
@@ -834,6 +834,12 @@ final class SettingsPanel {
         }
         vgpCooldownStop=new CheckBox(activity);vgpCooldownStop.setText("Stop on cooldown (estimated)");vgpCooldownStop.setContentDescription("Stop Autopilot during the estimated action cooldown");vgpCooldownStop.setChecked(Control.vgpStopOnCooldown());vgpC.addView(vgpCooldownStop);
         vgpCooldownStop.setOnClickListener(v->{if(vgpCooldownStop.isChecked()!=Control.vgpStopOnCooldown())Control.setVgpStopOnCooldown(vgpCooldownStop.isChecked());host.refresh();});
+        vgpAutoResumeCooldown=new CheckBox(activity);vgpAutoResumeCooldown.setText("Automatically restart after cooldown");vgpAutoResumeCooldown.setContentDescription("Automatically restart Autopilot when the estimated cooldown clears. Requires Stop on cooldown.");vgpAutoResumeCooldown.setChecked(Control.vgpAutoResumeCooldown());vgpC.addView(vgpAutoResumeCooldown);
+        vgpAutoResumeCooldown.setOnClickListener(v->{if(vgpAutoResumeCooldown.isChecked()!=Control.vgpAutoResumeCooldown())Control.setVgpAutoResumeCooldown(vgpAutoResumeCooldown.isChecked());host.refresh();});
+        vgpAutoResumeHelp=caption(vgpC,"Enable Stop on cooldown to allow automatic restart.");
+        vgpResumeForeground=new CheckBox(activity);vgpResumeForeground.setText("Resume Autopilot when app returns to foreground");vgpResumeForeground.setContentDescription("Pause Autopilot in the background and resume it when the app returns to the foreground");vgpResumeForeground.setChecked(Control.vgpResumeForeground());vgpC.addView(vgpResumeForeground);
+        vgpResumeForeground.setOnClickListener(v->{if(vgpResumeForeground.isChecked()!=Control.vgpResumeForeground())Control.setVgpResumeForeground(vgpResumeForeground.isChecked());host.refresh();});
+        caption(vgpC,"Autopilot pauses while the app is in the background; catching and spinning resume only after the app returns.");
         vgpTimer=new android.widget.Button(activity);vgpTimer.setText(timerLabel());((android.widget.Button)vgpTimer).setAllCaps(false);vgpC.addView(vgpTimer);
         vgpTimer.setOnClickListener(v->{int[] all=Control.VGP_TIMER_MINUTES;int next=all[0];
             for(int i=0;i<all.length;i++)if(all[i]==Control.vgpTimerMinutes()){next=all[(i+1)%all.length];break;}
@@ -1043,6 +1049,22 @@ final class SettingsPanel {
         uiScale=button("UI scale: "+Control.uiScalePercent()+"%");look.addView(uiScale);
         uiScale.setOnClickListener(v->{final int[] values={100,75,50,25};String[] labels={"100%","75%","50%","25%"};int selected=0;for(int i=0;i<values.length;i++)if(values[i]==Control.uiScalePercent())selected=i;
             new AlertDialog.Builder(dialogContext()).setTitle("Overlay scale").setSingleChoiceItems(labels,selected,(dialog,which)->{host.releaseJoystick(true);Control.setUiScalePercent(values[which]);host.refresh();dialog.dismiss();}).setNegativeButton("Cancel",null).show();});
+        quickMenuScale=button("R menu size: "+Control.quickMenuScalePercent()+"%");look.addView(quickMenuScale);
+        quickMenuScale.setOnClickListener(v->{
+            final int[] values={75,85,100,115,130};String[] labels={"75%","85%","100%","115%","130%"};
+            int selected=2;for(int i=0;i<values.length;i++)if(values[i]==Control.quickMenuScalePercent())selected=i;
+            new AlertDialog.Builder(dialogContext()).setTitle("R menu size").setSingleChoiceItems(labels,selected,(dialog,which)->{
+                Control.setQuickMenuScalePercent(values[which]);host.refresh();dialog.dismiss();
+            }).setNegativeButton("Cancel",null).show();
+        });
+        quickMenuOpacity=button("R menu opacity: "+Control.quickMenuOpacityPercent()+"%");look.addView(quickMenuOpacity);
+        quickMenuOpacity.setOnClickListener(v->{
+            final int[] values={50,60,70,80,90,100};String[] labels={"50%","60%","70%","80%","90%","100%"};
+            int selected=5;for(int i=0;i<values.length;i++)if(values[i]==Control.quickMenuOpacityPercent())selected=i;
+            new AlertDialog.Builder(dialogContext()).setTitle("R menu opacity").setSingleChoiceItems(labels,selected,(dialog,which)->{
+                Control.setQuickMenuOpacityPercent(values[which]);host.refresh();dialog.dismiss();
+            }).setNegativeButton("Cancel",null).show();
+        });
         Button positions=button("Overlay positions");look.addView(positions);
         positions.setOnClickListener(v->host.overlayPositions());
         skipCutscenesSwitch = switchRow(look, "Skip cutscenes"); skipCutscenesSwitch.setChecked(Control.skipCutscenes());
@@ -1072,7 +1094,7 @@ final class SettingsPanel {
         caption(battery, "Turns the screen off after 5 s in your pocket. The game and automation keep running.");
 
         LinearLayout menu = group(page,"Quick menu entries");
-        caption(menu,"Choose which entries appear, and drag the handle to change their order. This does not turn features on or off. Settings stays visible at the bottom.");
+        caption(menu,"Choose which entries appear, and drag the handle to change their order. This does not turn features on or off. Expand Account & display in the R menu to configure the HUD and its live stats.");
         quickMenuList=new RowList();menu.addView(quickMenuList);
         quickMenuDrag=new DragReorder(quickMenuList,this::saveQuickMenuOrder);
         for(int i=0;i<QuickMenu.CUSTOMIZABLE.length;i++){
@@ -1474,13 +1496,17 @@ final class SettingsPanel {
         status(cutsceneStatus,Control.cutsceneSkipStatus());
         refreshHealing();
         refreshSmartBattle();
+        if(quickMenuScale!=null)set(quickMenuScale,"R menu size: "+Control.quickMenuScalePercent()+"%");
+        if(quickMenuOpacity!=null)set(quickMenuOpacity,"R menu opacity: "+Control.quickMenuOpacityPercent()+"%");
         refreshDependencies();
     }
 
     private void refreshDependencies(){
         for(CheckBox box:vgpChoices)SettingsUi.enabled(box,Control.vgpOverlay());
         SettingsUi.enabled(vgpStatusToggle,Control.vgpOverlay());
-        SettingsUi.enabled(vgpCooldownStop,Control.vgpOverlay());SettingsUi.enabled(vgpTimer,Control.vgpOverlay());smartRefresh.run();
+        SettingsUi.enabled(vgpCooldownStop,Control.vgpOverlay());SettingsUi.enabled(vgpTimer,Control.vgpOverlay());
+        SettingsUi.enabled(vgpAutoResumeCooldown,Control.vgpOverlay()&&Control.vgpStopOnCooldown());
+        SettingsUi.enabled(vgpResumeForeground,Control.vgpOverlay());smartRefresh.run();
         for(CheckBox box:transferProtection)SettingsUi.enabled(box,Control.autoTransferEnabled());
         SettingsUi.enabled(transferKeepList,Control.autoTransferEnabled());
         if(transferKeepIvRow!=null)SettingsUi.enabled(transferKeepIvRow,Control.autoTransferEnabled());
@@ -1571,6 +1597,13 @@ final class SettingsPanel {
         for(int i=0;i<vgpChoices.length;i++)vgpChoices[i].setChecked((Control.vgpOptionsSetting()&(1<<i))!=0);
         vgpStatusToggle.setChecked(Control.vgpStatusOverlay());
         vgpCooldownStop.setChecked(Control.vgpStopOnCooldown());
+        vgpAutoResumeCooldown.setChecked(Control.vgpAutoResumeCooldown());
+        SettingsUi.enabled(vgpAutoResumeCooldown,Control.vgpStopOnCooldown());
+        String help=Control.vgpStopOnCooldown()
+            ?"Autopilot will restart after the estimated cooldown clears."
+            :"Enable Stop on cooldown to allow automatic restart.";
+        if(!help.contentEquals(vgpAutoResumeHelp.getText()))vgpAutoResumeHelp.setText(help);
+        vgpResumeForeground.setChecked(Control.vgpResumeForeground());
         if(vgpTimer!=null)NewFeatures.setLabel(vgpTimer,timerLabel());
     }
 

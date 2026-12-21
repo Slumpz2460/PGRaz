@@ -13,6 +13,16 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def android_sdk_path():
+    sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+    if sdk:
+        return Path(sdk)
+    local_appdata = os.environ.get('LOCALAPPDATA')
+    return (Path(local_appdata) if local_appdata else Path.home()) / 'Android' / 'Sdk'
+
+
 STUBS = {
     "dev/pgrazor/LiveShare.java": "package dev.pgrazor; final class LiveShare { static void tick(){} static void recordCatchJson(String json){} static void recordEncounterJson(String json){} static void recordRaidLobby(String json){} static void noteThrow(String encounterClass){} }",
     "dev/pgrazor/AutoRaid.java": "package dev.pgrazor; public class AutoRaid { public static void travel(long s,long t,double a,double b){} public static void reset(){} public static void read(java.util.Properties p){} public static void write(java.util.Properties p){} public static String config(){return null;} public static void tick(boolean b){} public static boolean running(){return false;} public static void publish(String s){} }",
@@ -157,6 +167,8 @@ public class Pad {public final android.app.Activity activity; public Pad(android
     'dev/pgrazor/PokemonDumpSettings.java': 'package dev.pgrazor; public final class PokemonDumpSettings { public static String config(){return "";} public static void reset(){} public static void publish(String s){} }',
     'dev/pgrazor/AccountSwitcher.java': 'package dev.pgrazor; final class AccountSwitcher { static void reset(){} }',
     'dev/pgrazor/PipMode.java': 'package dev.pgrazor; final class PipMode { static boolean keeps(android.app.Activity activity){return false;} }',
+    'dev/pgrazor/BatchPurifySettings.java': 'package dev.pgrazor; public final class BatchPurifySettings { public static String config(){return "P1|0|0|0|1|1|1|10|0|0|";} public static boolean enabled(){return false;} public static void reset(){} public static void publish(String s){} }',
+    'dev/pgrazor/BatchShowcaseSettings.java': 'package dev.pgrazor; public final class BatchShowcaseSettings { public static String config(){return "SC1|0|0|5|10|0|0|0|2000|0|20260101|";} public static boolean enabled(){return false;} public static boolean running(){return false;} public static void tick(boolean manual){} public static void reset(){} public static void read(java.util.Properties p){} public static void write(java.util.Properties p){} public static void publish(String s){} static void travel(long a,long b,double c,double d){} static void hop(long a,int b){} }',
     'dev/pgrazor/MultiAccount.java': 'package dev.pgrazor; public final class MultiAccount { public enum Kind { RAID } static boolean paused,busy; public static boolean running(Kind k){return paused||busy;} static boolean raidPaused(){return paused;} public static void tick(){} public static boolean running(){return busy||paused;} }',
     'dev/pgrazor/PtcImport.java': 'package dev.pgrazor; public final class PtcImport { public static void tick(){} public static int signInMode(){return 0;} public static void signInMessage(){} public static void signedInWithoutTrainer(boolean now){} public static String setupName(){return \"\";} public static boolean settingUp(){return false;} public static void setupEvent(String d){} public static void caught(){} }',
     'dev/pgrazor/Trade.java': 'package dev.pgrazor; public final class Trade { public static boolean running(){return false;} public static String config(){return null;} public static void reset(){} public static void publish(String s){} }',
@@ -314,7 +326,7 @@ class ControlJavaTests(unittest.TestCase):
                             ROOT / 'test/VgpControllerTest.java',ROOT / 'test/CooldownTest.java',ROOT / 'test/ControlCooldownTest.java',
                             ROOT / 'test/ControlSettingsReloadTest.java',ROOT / 'test/ControlItemCatalogTest.java',ROOT / 'test/ControlIdleWalkingTest.java',ROOT / 'test/ControlJoystickVisibilityTest.java'])
             classes = work / 'classes'
-            sdk = Path(os.environ.get('ANDROID_HOME', str(Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')))
+            sdk = android_sdk_path()
             json_sources = sorted((sdk / 'sources').glob('android-*/org/json'), reverse=True)
             if not json_sources:
                 self.skipTest('Android SDK JSON sources unavailable')

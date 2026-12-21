@@ -22,13 +22,19 @@ public final class AccountSessionTransactionTest {
         prefs=new File(shared,"example.game.v2.playerprefs.xml");secrets=new File(files,"nia-client-secrets-manager");
         AccountProfileStore index=new AccountProfileStore(files);index.observeIdentity("synthetic-A","A");String a=index.selected().id,b=index.add("B").id;
         MemoryVault vault=new MemoryVault();AccountSessionTransaction tx=new AccountSessionTransaction(files,shared,"example.game",vault);
+        try{tx.switchPending(b);throw new AssertionError("missing target treated as a completed switch");}catch(IOException expected){}
+        check(new AccountProfileStore(files).selected().id.equals(a),"missing switch intent cannot launch a different saved account");
         login("A");File unrelated=new File(secrets,"unrelated");Files.write(unrelated.toPath(),new byte[]{7});
-        index.prepareSwitch(b);tx.switchPending();
+        index.prepareSwitch(b);tx.switchPending(b);
         check(!provider().contains(AccountSessionTransaction.PROVIDER),"new profile starts signed out");check(provider().contains("unrelated"),"unrelated preference kept");
         check(unrelated.exists(),"unrelated secret kept");check(!new File(secrets,Integer.toString(AccountSessionTransaction.SECRETS[0].hashCode())).exists(),"old refresh credential removed from live store");
         index=new AccountProfileStore(files);check(index.selected().id.equals(b),"target selected");index.observeIdentity("synthetic-B","B");login("B");
         vault.blobs.put(AccountSessionTransaction.GOOGLE,"google-B".getBytes(StandardCharsets.UTF_8));
-        index.prepareSwitch(a);tx.switchPending();check(provider().contains(">A<"),"A restored without new login");
+        tx.switchPending(b);check(new AccountProfileStore(files).selected().id.equals(b),"retry accepts an already-activated target");
+        index=new AccountProfileStore(files);index.prepareSwitch(a);
+        try{tx.switchPending(b);throw new AssertionError("wrong target accepted");}catch(IOException expected){}
+        check(provider().contains(">B<"),"wrong expected target cannot swap the live login");
+        tx.switchPending(a);check(provider().contains(">A<"),"A restored without new login");
         check(!vault.blobs.containsKey(AccountSessionTransaction.GOOGLE),"A had no Google renewal: B's is not left live");
         vault.blobs.put(AccountSessionTransaction.GOOGLE,"google-A".getBytes(StandardCharsets.UTF_8));
         index=new AccountProfileStore(files);index.prepareSwitch(b);tx.switchPending();

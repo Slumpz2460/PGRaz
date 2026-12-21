@@ -165,7 +165,7 @@ public final class OverlayDrag implements View.OnTouchListener {
     static int visualWidth(View view){return Math.round(view.getWidth()*view.getScaleX());}
     static int visualHeight(View view){return Math.round(view.getHeight()*view.getScaleY());}
 
-    private void refreshBounds(){
+    void refreshBounds(){
         if(detached||held||view.getWidth()==0||view.getHeight()==0)return;
         Rect safe=UiViewport.bounds(parent);
         if(safe.isEmpty())return;

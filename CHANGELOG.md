@@ -10,6 +10,9 @@
 
 - When no defender qualifies at a gym, Auto Gym and Gym Slotter skip that gym for one minute and keep checking others. Logs show each defender’s Pokédex number and whether it was tagged or chosen by lowest CP.
 - Settings backups and log exports now verify the saved file. On Android 10 and newer, the non-root app has separate buttons to save to **Downloads/PGRazor** or choose another location.
+- **Appearance:** The floating R menu uses collapsible categories, adjustable size and opacity, and an expandable HUD options panel. A draggable live-stats card shows selected last-hour counters; three-finger tap restores overlays hidden from the HUD options.
+- **Autopilot:** New options automatically restart Autopilot after the estimated cooldown clears and resume it when the app returns to the foreground.
+- **Accounts:** The restart helper verifies the requested profile before reopening the game and shows the switch error instead of silently retrying into the previous account. Global-settings toggles revert if their save fails.
 
 ## v0.3.28
 
