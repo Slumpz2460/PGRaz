@@ -1,17 +1,27 @@
 #include "gbl_autopvp.h"
 
 #include "combat_host.h"
+#include "runtime_bootstrap.h"
+#include "runtime_metadata.h"
 #include "smart_battle.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+#include <dlfcn.h>
+#include <map>
 #include <mutex>
 #include <string>
 #include <time.h>
 #include <utility>
 #include <vector>
+
+// Optional runtime symbols keep the focused host tests linkable without the full game core.
+extern "C" const void *pgrazor_runtime_bootstrap_api(uint32_t) __attribute__((weak));
+extern "C" const void *pgrazor_runtime_metadata_api(uint32_t) __attribute__((weak));
 
 // Weak reference keeps focused host tests linkable without liblog. The game
 // core links liblog, so the production symbol resolves normally.
@@ -35,6 +45,9 @@ constexpr uint64_t kQuitRetryMaxMs = 8000;
 constexpr uint64_t kClaimCooldownMs = 900;
 constexpr uint64_t kEndGraceMs = 1400;
 constexpr uint64_t kWatchdogMs = 180000;
+constexpr uint64_t kGuardHeartbeatMs = 15000;
+constexpr uint64_t kUiActionMs = 650;
+constexpr int64_t kGreatLeagueId = 1;
 
 uint64_t clock_ms() {
     timespec t{};
@@ -74,6 +87,7 @@ std::atomic<bool> g_busy{false};
 std::atomic<bool> g_in_callback{false};
 std::vector<std::pair<Action, uint64_t>> g_matches_ended;
 std::string g_last_guard;
+uint64_t g_last_guard_ms = 0;
 
 const char *mode_name(Mode mode) {
     switch (mode) {
@@ -115,8 +129,13 @@ void log_entry(const char *op, Mode mode, uint64_t token, const char *guard_reas
 
 void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
     const std::string key = std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + reason;
-    if (g_last_guard == key) return;
+    const uint64_t now = clock_ms();
+    if (g_last_guard == key && g_last_guard_ms && now >= g_last_guard_ms &&
+        now - g_last_guard_ms < kGuardHeartbeatMs) {
+        return;
+    }
     g_last_guard = key;
+    g_last_guard_ms = now;
     log_entry("Guard", mode, token, reason, busy_flags_locked());
 }
 
@@ -124,6 +143,8 @@ void clear_match_locked() {
     g_match = MatchState{};
     g_matches_ended.clear();
 }
+
+void clear_ui_stage_locked();
 
 void report_result(int result) {
     if (pgr_gbl_report_match_end) pgr_gbl_report_match_end(result);
@@ -177,6 +198,647 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
     return Action::NONE;
 }
 
+// ---------------------------------------------------------------------------
+// Auto-Rocket-style game UI navigation. Every step calls the game's own button
+// handlers through metadata reflection (no hooks, no fixed addresses, no RPC).
+// ---------------------------------------------------------------------------
+struct UiFailure {
+    const char *where;
+};
+
+void ui_require(bool ok, const char *where) {
+    if (!ok) throw UiFailure{where};
+}
+
+template <class F>
+F ui_fn(const void *p) {
+    ui_require(p != nullptr, "missing runtime export");
+    return reinterpret_cast<F>(const_cast<void *>(p));
+}
+
+PgrBootBinding g_boot{};
+bool g_boot_ready = false;
+std::mutex g_ui_mu;
+uint64_t g_ui_last_action = 0;
+std::string g_ui_stage = "idle";
+uint64_t g_ui_league_clicked = 0;
+int g_ui_league_clicks = 0;
+uint64_t g_ui_party_clicked = 0;
+int g_ui_party_clicks = 0;
+int g_ui_hub_attempts = 0;
+
+void clear_ui_stage_locked() {
+    std::lock_guard<std::mutex> ui_lock(g_ui_mu);
+    g_ui_stage = "idle";
+    g_ui_last_action = 0;
+    g_ui_league_clicks = 0;
+    g_ui_league_clicked = 0;
+    g_ui_party_clicks = 0;
+    g_ui_party_clicked = 0;
+    g_ui_hub_attempts = 0;
+}
+
+std::string ui_set_stage(const std::string &stage) {
+    std::lock_guard<std::mutex> lock(g_ui_mu);
+    g_ui_stage = stage;
+    return stage;
+}
+
+void ui_ensure_boot() {
+    if (g_boot_ready) return;
+    ui_require(pgrazor_runtime_bootstrap_api != nullptr, "bootstrap API unavailable");
+    const auto *api = static_cast<const PgrBootApi *>(pgrazor_runtime_bootstrap_api(1));
+    PgrBootBinding out{};
+    out.version = 1;
+    out.size = sizeof(out);
+    ui_require(api && api->snapshot && api->snapshot(&out) == 0, "Runtime unavailable");
+    g_boot = out;
+    g_boot_ready = true;
+}
+
+void *ui_exp(const char *name) {
+    std::string full = "il2cpp_";
+    full += name;
+    void *p = dlsym(g_boot.handle, full.c_str());
+    ui_require(p != nullptr, name);
+    return p;
+}
+
+struct UiRoot {
+    uintptr_t handle = 0;
+    UiRoot() = default;
+    explicit UiRoot(void *value) {
+        if (value) {
+            handle = ui_fn<uintptr_t (*)(void *, int)>(g_boot.runtime.gchandle_new)(value, 0);
+            ui_require(handle != 0, "GC root");
+        }
+    }
+    UiRoot(const UiRoot &) = delete;
+    UiRoot &operator=(const UiRoot &) = delete;
+    UiRoot(UiRoot &&other) noexcept : handle(other.handle) { other.handle = 0; }
+    UiRoot &operator=(UiRoot &&other) noexcept {
+        if (this != &other) {
+            reset();
+            handle = other.handle;
+            other.handle = 0;
+        }
+        return *this;
+    }
+    ~UiRoot() { reset(); }
+    void reset() {
+        if (handle) {
+            ui_fn<void (*)(uintptr_t)>(g_boot.runtime.gchandle_free)(handle);
+            handle = 0;
+        }
+    }
+    void *get() const {
+        return handle ? ui_fn<void *(*)(uintptr_t)>(g_boot.runtime.gchandle_get_target)(handle) : nullptr;
+    }
+    explicit operator bool() const { return get() != nullptr; }
+};
+
+void *ui_klass(void *o) {
+    ui_require(o != nullptr, "null object");
+    return ui_fn<void *(*)(void *)>(g_boot.runtime.object_get_class)(o);
+}
+
+void *ui_cls(const char *ns, const char *name) {
+    static std::map<std::string, void *> cache;
+    const std::string key = std::string(ns) + "." + name;
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    ui_require(pgrazor_runtime_metadata_api != nullptr, "metadata API unavailable");
+    const auto *api = static_cast<const PgrMetaApi *>(pgrazor_runtime_metadata_api(1));
+    ui_require(api && api->resolve_class, "metadata API unavailable");
+    PgrMetaClassQuery q{};
+    q.version = 1;
+    q.size = sizeof(q);
+    q.name_space = ns;
+    q.name = name;
+    q.canonical_match = PGR_MD_MATCH_EXACT;
+    PgrMetaClassResult out{};
+    ui_require(api->resolve_class(&q, &out) == 0, name);
+    void *klass = const_cast<void *>(out.klass);
+    cache[key] = klass;
+    return klass;
+}
+
+std::string ui_typename(void *type) {
+    char *raw = ui_fn<char *(*)(void *)>(g_boot.meta.type_get_name)(type);
+    ui_require(raw != nullptr, "type name");
+    std::string out(raw);
+    ui_fn<void (*)(void *)>(g_boot.meta.mem_free)(raw);
+    return out;
+}
+
+void *ui_find_field(void *k, const char *name) {
+    if (!k) return nullptr;
+    return ui_fn<void *(*)(void *, const char *)>(g_boot.meta.class_get_field_from_name)(k, name);
+}
+
+void *ui_field_info(void *k, const char *name) {
+    void *f = ui_find_field(k, name);
+    ui_require(f != nullptr, name);
+    ui_require(!(ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(f) & 0x10), name);
+    return f;
+}
+
+template <class T>
+T ui_read(void *o, void *f) {
+    T value{};
+    ui_fn<void (*)(void *, void *, void *)>(g_boot.runtime.field_get_value)(o, f, &value);
+    return value;
+}
+
+void *ui_method_or_null(void *k, const char *name, int argc) {
+    if (!k) return nullptr;
+    void *m = ui_fn<void *(*)(void *, const char *, int)>(g_boot.meta.class_get_method_from_name)(k, name, argc);
+    if (!m) return nullptr;
+    if (ui_fn<unsigned (*)(void *)>(g_boot.meta.method_get_param_count)(m) != unsigned(argc)) return nullptr;
+    return m;
+}
+
+void *ui_method(void *k, const char *name, int argc) {
+    void *m = ui_method_or_null(k, name, argc);
+    ui_require(m != nullptr, name);
+    return m;
+}
+
+void *ui_invoke(void *m, void *o, void **args = nullptr) {
+    void *ex = nullptr;
+    void *value = ui_fn<void *(*)(void *, void *, void **, void **)>(g_boot.runtime.runtime_invoke)(m, o, args, &ex);
+    ui_require(ex == nullptr, "managed call failed");
+    return value;
+}
+
+void *ui_call(void *o, const char *name, int argc = 0, void **args = nullptr) {
+    return ui_invoke(ui_method(ui_klass(o), name, argc), o, args);
+}
+
+template <class T>
+T ui_unbox(void *o) {
+    ui_require(o != nullptr, "boxed value");
+    void *p = ui_fn<void *(*)(void *)>(g_boot.runtime.object_unbox)(o);
+    ui_require(p != nullptr, "boxed value");
+    T value{};
+    std::memcpy(&value, p, sizeof(value));
+    return value;
+}
+
+std::string ui_text(void *s) {
+    if (!s) return {};
+    const int n = ui_fn<int (*)(void *)>(ui_exp("string_length"))(s);
+    if (n <= 0 || n > 256) return {};
+    const uint16_t *chars = ui_fn<const uint16_t *(*)(void *)>(g_boot.runtime.string_chars)(s);
+    std::string out;
+    for (int i = 0; i < n; ++i) {
+        uint32_t c = chars[i];
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && chars[i + 1] >= 0xDC00 && chars[i + 1] < 0xE000) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (chars[++i] - 0xDC00);
+        } else if (c >= 0xD800 && c < 0xE000) {
+            c = '?';
+        }
+        if (c < 0x80) out += char(c);
+        else if (c < 0x800) {
+            out += char(0xC0 | (c >> 6));
+            out += char(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += char(0xE0 | (c >> 12));
+            out += char(0x80 | ((c >> 6) & 0x3F));
+            out += char(0x80 | (c & 0x3F));
+        } else {
+            out += char(0xF0 | (c >> 18));
+            out += char(0x80 | ((c >> 12) & 0x3F));
+            out += char(0x80 | ((c >> 6) & 0x3F));
+            out += char(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
+bool ui_alive(void *o) {
+    if (!o) return false;
+    static void *m = nullptr;
+    if (!m) m = ui_method(ui_cls("UnityEngine", "Object"), "op_Implicit", 1);
+    void *args[] = {o};
+    return ui_unbox<bool>(ui_invoke(m, nullptr, args));
+}
+
+void *ui_type_object(void *k) {
+    return ui_fn<void *(*)(void *)>(ui_exp("type_get_object"))(
+        ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(k));
+}
+
+UiRoot ui_find_active(void *k) {
+    static void *find = nullptr;
+    if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfType", 1);
+    void *args[] = {ui_type_object(k)};
+    return UiRoot(ui_invoke(find, nullptr, args));
+}
+
+size_t ui_array_length(void *a) {
+    return a ? ui_fn<size_t (*)(void *)>(ui_exp("array_length"))(a) : 0;
+}
+
+void *ui_element(void *a, size_t i) {
+    return reinterpret_cast<void **>(static_cast<char *>(a) + 32)[i];
+}
+
+int32_t ui_gui_state(void *gui) {
+    static void *f = nullptr;
+    if (!f) f = ui_field_info(ui_cls("Niantic.Holoholo.NUI", "GuiController"), "currentState");
+    return ui_read<int32_t>(gui, f);
+}
+
+UiRoot ui_screen(void *k, bool opening_too = false) {
+    static void *find = nullptr;
+    if (!find) find = ui_method(ui_cls("UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1);
+    void *args[] = {ui_type_object(k)};
+    UiRoot arr(ui_invoke(find, nullptr, args));
+    if (!arr) return UiRoot();
+    const size_t n = ui_array_length(arr.get());
+    for (size_t i = 0; i < n && i < 16; ++i) {
+        void *o = ui_element(arr.get(), i);
+        if (!o || !ui_alive(o)) continue;
+        const int32_t state = ui_gui_state(o);
+        if (state == 2 || (opening_too && state == 1)) return UiRoot(o);
+    }
+    return UiRoot();
+}
+
+UiRoot ui_live(void *k) {
+    UiRoot arr = ui_find_active(k);
+    if (!arr) return UiRoot();
+    const size_t n = ui_array_length(arr.get());
+    for (size_t i = 0; i < n && i < 16; ++i) {
+        void *o = ui_element(arr.get(), i);
+        if (o && ui_alive(o)) return UiRoot(o);
+    }
+    return UiRoot();
+}
+
+bool ui_parse_id_text(const std::string &text, int64_t &out) {
+    int64_t value = 0;
+    bool digits = false;
+    for (char c : text) {
+        if (c >= '0' && c <= '9') {
+            if (value > 1000000000LL) return false;
+            value = value * 10 + (c - '0');
+            digits = true;
+        } else if (digits) {
+            break;
+        } else if (c != ' ' && c != '\t' && c != '"') {
+            return false;
+        }
+    }
+    if (!digits) return false;
+    out = value;
+    return true;
+}
+
+bool ui_field_number(void *o, void *field, int64_t &out) {
+    if (!o || !field) return false;
+    void *type = ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(field);
+    const std::string type_name = ui_typename(type);
+    void *klass = ui_fn<void *(*)(void *)>(g_boot.meta.class_from_type)(type);
+    const bool is_value = klass && ui_fn<bool (*)(void *)>(g_boot.meta.class_is_valuetype)(klass);
+    if (!is_value) {
+        void *ptr = ui_read<void *>(o, field);
+        if (!ptr) return false;
+        if (type_name == "System.String") return ui_parse_id_text(ui_text(ptr), out);
+        return false;
+    }
+    int align = 0;
+    int size = ui_fn<int (*)(void *, int *)>(g_boot.meta.class_value_size)(klass, &align);
+    uint64_t raw = 0;
+    ui_fn<void (*)(void *, void *, void *)>(g_boot.runtime.field_get_value)(o, field, &raw);
+    if (size <= 4) out = static_cast<int64_t>(raw & 0xFFFFFFFFu);
+    else out = static_cast<int64_t>(raw);
+    return true;
+}
+
+bool ui_boxed_number(void *object, int64_t &out) {
+    if (!object) return false;
+    void *k = ui_klass(object);
+    const std::string name = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(k));
+    if (name == "System.String") return ui_parse_id_text(ui_text(object), out);
+    if (name == "System.Int32" || name == "System.UInt32") {
+        out = name == "System.Int32" ? int64_t(ui_unbox<int32_t>(object)) : int64_t(ui_unbox<uint32_t>(object));
+        return true;
+    }
+    if (name == "System.Int64" || name == "System.UInt64") {
+        out = name == "System.Int64" ? ui_unbox<int64_t>(object) : int64_t(ui_unbox<uint64_t>(object));
+        return true;
+    }
+    if (ui_fn<bool (*)(void *)>(g_boot.meta.class_is_enum)(k)) {
+        out = int64_t(ui_unbox<int32_t>(object));
+        return true;
+    }
+    return false;
+}
+
+bool ui_object_league_id(void *object, int64_t &out) {
+    if (!object) return false;
+    if (ui_boxed_number(object, out)) return true;
+    void *k = ui_klass(object);
+    const char *methods[] = {"get_LeagueId", "get_leagueId", "get_Id", "get_TemplateId", "get_LeagueTemplateId"};
+    for (const char *name : methods) {
+        try {
+            void *m = ui_method_or_null(k, name, 0);
+            if (!m) continue;
+            if (ui_boxed_number(ui_invoke(m, object), out)) return true;
+        } catch (const UiFailure &) {
+        }
+    }
+    try {
+        auto next = ui_fn<void *(*)(void *, void **)>(ui_exp("class_get_fields"));
+        auto field_name = ui_fn<const char *(*)(void *)>(ui_exp("field_get_name"));
+        void *iter = nullptr;
+        while (void *f = next(k, &iter)) {
+            const char *name = field_name(f);
+            if (!name) continue;
+            if (std::strcmp(name, "LeagueId") != 0 && std::strcmp(name, "leagueId") != 0 &&
+                std::strcmp(name, "Id") != 0 && std::strcmp(name, "id") != 0 &&
+                std::strcmp(name, "TemplateId") != 0 && std::strcmp(name, "templateId") != 0) {
+                continue;
+            }
+            if (ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(f) & 0x10) continue;
+            if (ui_field_number(object, f, out)) return true;
+        }
+    } catch (const UiFailure &) {
+    }
+    return false;
+}
+
+void ui_invoke_delegate(void *target, const char *what) {
+    ui_require(target != nullptr, what);
+    if (void *m = ui_method_or_null(ui_klass(target), "Invoke", 0)) {
+        ui_invoke(m, target);
+        return;
+    }
+    if (void *field = ui_find_field(ui_klass(target), "onClick")) {
+        if (void *event = ui_read<void *>(target, field)) {
+            if (void *m = ui_method_or_null(ui_klass(event), "Invoke", 0)) {
+                ui_invoke(m, event);
+                return;
+            }
+        }
+    }
+    throw UiFailure{what};
+}
+
+void ui_click_panel(void *panel) {
+    ui_require(panel != nullptr, "league panel");
+    void *field = ui_field_info(ui_klass(panel), "OnClick");
+    void *handler = ui_read<void *>(panel, field);
+    ui_invoke_delegate(handler, "OnClick");
+}
+
+std::string ui_panel_text(void *panel) {
+    if (!panel) return {};
+    void *field = ui_find_field(ui_klass(panel), "Text");
+    if (!field) return {};
+    void *text_object = ui_read<void *>(panel, field);
+    if (!text_object) return {};
+    try {
+        std::string value = ui_text(ui_call(text_object, "get_text"));
+        if (!value.empty()) return value;
+    } catch (const UiFailure &) {
+    }
+    try {
+        return ui_text(text_object);
+    } catch (const UiFailure &) {
+        return {};
+    }
+}
+
+bool ui_panel_future(void *panel) {
+    if (!panel) return true;
+    void *field = ui_find_field(ui_klass(panel), "FutureLeague");
+    if (!field) return false;
+    int64_t value = 0;
+    if (!ui_field_number(panel, field, value)) return false;
+    return value != 0;
+}
+
+bool ui_battle_present() {
+    try {
+        ui_ensure_boot();
+        return bool(ui_live(ui_cls("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController")));
+    } catch (const UiFailure &) {
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::string ui_setup_league(uint64_t now) {
+    UiRoot widget = ui_live(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget"));
+    if (!widget) {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        g_ui_league_clicks = 0;
+        g_ui_league_clicked = 0;
+        return {};
+    }
+    int64_t current = 0;
+    bool have_current = false;
+    if (void *field = ui_find_field(ui_klass(widget.get()), "leagueId")) {
+        have_current = ui_field_number(widget.get(), field, current);
+        if (!have_current) {
+            void *value = ui_read<void *>(widget.get(), field);
+            have_current = ui_object_league_id(value, current);
+        }
+    }
+    // Safe fallback: the configured league is already selected, continue to the party/queue button.
+    if (have_current && current == kGreatLeagueId) return {};
+
+    UiRoot panels = ui_find_active(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeaguePanel"));
+    void *first = nullptr;
+    void *target = nullptr;
+    if (panels) {
+        const size_t n = ui_array_length(panels.get());
+        for (size_t i = 0; i < n && i < 16; ++i) {
+            void *panel = ui_element(panels.get(), i);
+            if (!panel || !ui_alive(panel) || ui_panel_future(panel)) continue;
+            if (!first) first = panel;
+            std::string label = ui_panel_text(panel);
+            for (char &c : label) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (label.find("great") != std::string::npos) {
+                target = panel;
+                break;
+            }
+            int64_t id = 0;
+            if (void *field = ui_find_field(ui_klass(panel), "data")) {
+                void *data = ui_read<void *>(panel, field);
+                if (ui_object_league_id(data, id) && id == kGreatLeagueId) {
+                    target = panel;
+                    break;
+                }
+            }
+        }
+    }
+    bool can_click = true;
+    {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked > 8000) {
+            g_ui_league_clicks = 0;
+        }
+        if (g_ui_league_clicks >= 3) can_click = false;
+    }
+    if (!can_click) return "league_wait";
+    void *chosen = target ? target : first;
+    if (!chosen) return "league_no_panels";
+    ui_click_panel(chosen);
+    {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        ++g_ui_league_clicks;
+        g_ui_league_clicked = now;
+    }
+    return target ? "league_selected" : "league_fallback_selected";
+}
+
+// One navigation action per call; returns the current state name for throttled logs.
+std::string gbl_ui_step(uint64_t token, uint64_t now) {
+    (void)token;
+    {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        if (g_ui_last_action && now >= g_ui_last_action && now - g_ui_last_action < kUiActionMs) {
+            return g_ui_stage;
+        }
+        g_ui_last_action = now;
+    }
+    try {
+        ui_ensure_boot();
+        if (ui_battle_present()) return ui_set_stage("battle");
+
+        // Set-result screen left open after the last match.
+        if (UiRoot finish = ui_screen(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController"), true)) {
+            if (ui_gui_state(finish.get()) == 2) {
+                void *dismiss = ui_method_or_null(ui_klass(finish.get()), "Dismiss", 0);
+                if (dismiss) {
+                    ui_invoke(dismiss, finish.get());
+                    return ui_set_stage("results_dismiss");
+                }
+            }
+            return ui_set_stage("results_wait");
+        }
+
+        {
+            std::string league = ui_setup_league(now);
+            if (!league.empty()) return ui_set_stage(league);
+        }
+
+        // League already chosen: the battle party is submitted through its own button.
+        if (UiRoot party = ui_live(ui_cls("Niantic.Holoholo.Combat.PokemonPartyState", "CombatPokemonPartyWidget"))) {
+            bool can_click = true;
+            {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                if (g_ui_party_clicked && now >= g_ui_party_clicked && now - g_ui_party_clicked > 8000) {
+                    g_ui_party_clicks = 0;
+                }
+                if (g_ui_party_clicks >= 3) can_click = false;
+            }
+            if (!can_click) return ui_set_stage("party_wait");
+            ui_call(party.get(), "SubmitButtonPressed");
+            {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                ++g_ui_party_clicks;
+                g_ui_party_clicked = now;
+            }
+            return ui_set_stage("party_submitted");
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            g_ui_party_clicks = 0;
+            g_ui_party_clicked = 0;
+        }
+
+        // GBL battle entry / queue buttons.
+        if (UiRoot battle = ui_live(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "VsSeekerBattleWidget"))) {
+            bool visible = true;
+            try {
+                if (void *m = ui_method_or_null(ui_klass(battle.get()), "get_IsVisible", 0)) {
+                    visible = ui_unbox<bool>(ui_invoke(m, battle.get()));
+                }
+            } catch (const UiFailure &) {
+            }
+            if (visible) {
+                ui_call(battle.get(), "OnBattleButtonClick");
+                return ui_set_stage("battle_button");
+            }
+        }
+        if (UiRoot charging = ui_live(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "VsSeekerChargingWidget"))) {
+            bool visible = true;
+            try {
+                if (void *m = ui_method_or_null(ui_klass(charging.get()), "get_IsVisible", 0)) {
+                    visible = ui_unbox<bool>(ui_invoke(m, charging.get()));
+                }
+            } catch (const UiFailure &) {
+            }
+            if (visible) {
+                ui_call(charging.get(), "OnBattleNowButtonClicked");
+                return ui_set_stage("battle_now");
+            }
+        }
+
+        // Go Battle League entry screen/card from the Battle hub.
+        {
+            void *entry_cls = ui_cls("Niantic.Holoholo.Combat.VsSeeker", "GoBattleLeagueEntryGuiController");
+            UiRoot entry = ui_screen(entry_cls, true);
+            if (!entry) entry = ui_live(entry_cls);
+            if (entry) {
+                ui_call(entry.get(), "OnClick");
+                return ui_set_stage("gbl_entry_click");
+            }
+        }
+
+        // Battle hub opened but the GBL entry was not there yet: show its entry sequence.
+        if (UiRoot hub = ui_screen(ui_cls("Niantic.Holoholo.Combat.HubState", "CombatHubGuiController"), true)) {
+            int attempts = 0;
+            {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                attempts = ++g_ui_hub_attempts;
+            }
+            if (attempts <= 2) {
+                int32_t show = 1;
+                void *args[] = {&show};
+                ui_call(hub.get(), "ShowEntrySequence", 1, args);
+                return ui_set_stage("hub_entry_sequence");
+            }
+            if (attempts <= 4) {
+                int32_t open = 1;
+                void *args[] = {&open};
+                ui_call(hub.get(), "OpenBattleNowGui", 1, args);
+                return ui_set_stage("hub_battle_now");
+            }
+            return ui_set_stage("hub_wait");
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            g_ui_hub_attempts = 0;
+        }
+
+        // Map main menu: open it, then press the game's Battle hub button.
+        if (UiRoot menu = ui_screen(ui_cls("Niantic.Holoholo.Map.UI", "MainMenuGuiController"), true)) {
+            bool open = false;
+            if (void *m = ui_method_or_null(ui_klass(menu.get()), "get_MenuOpen", 0)) {
+                open = ui_unbox<bool>(ui_invoke(m, menu.get()));
+            }
+            if (!open) {
+                ui_call(menu.get(), "OpenMenu");
+                return ui_set_stage("open_menu");
+            }
+            ui_call(menu.get(), "ClickCombatHub");
+            return ui_set_stage("click_combat_hub");
+        }
+        return ui_set_stage("waiting_for_battle_ui");
+    } catch (const UiFailure &failure) {
+        return ui_set_stage(std::string("ui_error:") + failure.where);
+    } catch (...) {
+        return ui_set_stage("ui_error:unknown");
+    }
+}
+
 }  // namespace
 
 void set_action_callback(ActionCallback cb, void *user_data) {
@@ -201,8 +863,10 @@ void set_mode(Mode mode, uint64_t session_token) {
         if (mode == Mode::OFF || changed) {
             clear_match_locked();
             g_busy.store(false, std::memory_order_release);
+            clear_ui_stage_locked();
         }
         g_last_guard.clear();
+        g_last_guard_ms = 0;
         flags = busy_flags_locked();
     }
     const bool invalid = int(mode) != requested;
@@ -313,7 +977,9 @@ void reset_for_test() {
         g_shield_policy = true;
         g_last_telemetry = Telemetry{};
         clear_match_locked();
+        clear_ui_stage_locked();
         g_last_guard.clear();
+        g_last_guard_ms = 0;
     }
     g_busy.store(false, std::memory_order_release);
     g_in_callback.store(false, std::memory_order_release);
@@ -405,10 +1071,14 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (ev.kind == PGR_CBH_EV_BATTLE_ENDED) battle_ended_event = true;
         }
     }
-    const bool combat = telemetry.valid || telemetry.combat_active || combat_scope;
+    const bool ui_battle = (!telemetry.valid && !telemetry.combat_active && !combat_scope) ?
+                           ui_battle_present() : false;
+    const bool combat = telemetry.valid || telemetry.combat_active || combat_scope || ui_battle;
 
     Action action = Action::NONE;
     bool report = false;
+    bool awaiting_combat = false;
+    bool drive_ui = false;
     int completion_result = -1;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -420,23 +1090,29 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         MatchState &m = g_match;
         if (!m.active) {
             if (!combat || host_stopping || host_failed) {
-                const char *reason = host_stopping ? "guard:combat_host_stopping" :
-                                     host_failed ? "guard:combat_host_failed" :
-                                     "guard:awaiting_CombatStateV2_or_ICombatChallengeService_telemetry";
-                log_guard_locked(reason, active_mode, token);
+                awaiting_combat = true;
+                if (host_stopping) {
+                    log_guard_locked("guard:combat_host_stopping", active_mode, token);
+                } else if (host_failed) {
+                    log_guard_locked("guard:combat_host_failed", active_mode, token);
+                } else {
+                    drive_ui = true;
+                }
                 g_busy.store(false, std::memory_order_release);
-                return;
+            } else {
+                if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
+                    log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
+                    g_last_guard.clear();
+                    g_last_guard_ms = 0;
+                }
+                m = MatchState{};
+                m.active = true;
+                m.started = now;
+                m.last_combat = now;
+                g_busy.store(true, std::memory_order_release);
             }
-            if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
-                log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
-                g_last_guard.clear();
-            }
-            m = MatchState{};
-            m.active = true;
-            m.started = now;
-            m.last_combat = now;
-            g_busy.store(true, std::memory_order_release);
         }
+        if (!awaiting_combat) {
         if (combat) m.last_combat = now;
 
         const bool timed_out = m.started && now >= m.started && now - m.started >= kWatchdogMs;
@@ -485,6 +1161,19 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 ++m.quit_attempts;
             } else if (action == Action::CLAIM_REWARD) m.last_claim = now;
         }
+        }
+    }
+    if (awaiting_combat) {
+        if (drive_ui) {
+            const std::string stage = gbl_ui_step(token, now);
+            const std::string reason =
+                "guard:awaiting_CombatStateV2_or_ICombatChallengeService_telemetry:" + stage;
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (g_mode == active_mode && g_token == token) {
+                log_guard_locked(reason.c_str(), active_mode, token);
+            }
+        }
+        return;
     }
     if (report) report_result(completion_result);
     if (action != Action::NONE) {

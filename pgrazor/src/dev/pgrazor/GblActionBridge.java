@@ -46,22 +46,12 @@ public final class GblActionBridge {
     public static final int ACTION_NONE = 0, ACTION_TAP_FAST = 1, ACTION_CHARGE_1 = 2, ACTION_CHARGE_2 = 3,
         ACTION_SHIELD_YES = 4, ACTION_SHIELD_NO = 5, ACTION_QUIT_MATCH = 6, ACTION_CLAIM_REWARD = 7;
 
+    // Fixed internal tap zones for ordinary screen input; not persisted or user configurable.
     private static final int COORD_FAST = 0, COORD_CHARGE_1 = 1, COORD_CHARGE_2 = 2, COORD_SHIELD_YES = 3,
         COORD_SHIELD_NO = 4, COORD_BATTLE_MENU = 5, COORD_QUIT = 6, COORD_REWARD_DISMISS = 7;
-    private static final String[] COORD_KEYS = {
-        "fast", "charge1", "charge2", "shieldYes", "shieldNo", "battleMenu", "quit", "rewardDismiss"
-    };
-    private static final String[] COORD_LABELS = {
-        "Fast attack", "Charged attack 1", "Charged attack 2", "Shield: yes", "Shield: no",
-        "Battle menu (forfeit)", "Quit match", "Claim reward / dismiss"
-    };
     private static final double[][] DEFAULT_COORDS = {
         {0.50, 0.82}, {0.35, 0.78}, {0.65, 0.78}, {0.65, 0.70},
         {0.35, 0.70}, {0.92, 0.10}, {0.50, 0.78}, {0.50, 0.86}
-    };
-    private static final String[] ACTION_LABELS = {
-        "Fast attack", "Charged attack 1", "Charged attack 2", "Shield: yes", "Shield: no",
-        "Forfeit match", "Claim reward / dismiss"
     };
 
     /** Optional overlay/accessibility tap dispatcher. Coordinates are normalized 0..1. */
@@ -225,14 +215,6 @@ public final class GblActionBridge {
         }
     }
 
-    private static void previewAction(Activity activity, int actionCode) {
-        if (!(actionCode >= ACTION_TAP_FAST && actionCode <= ACTION_CLAIM_REWARD)) return;
-        if (ACTION_LABELS == null || actionCode - 1 >= ACTION_LABELS.length) return;
-        enqueue(actionCode);
-        String label = ACTION_LABELS[actionCode - 1];
-        Toast.makeText(activity, "Test sent: " + (label == null ? "action" : label), Toast.LENGTH_SHORT).show();
-    }
-
     private static long freshToken() {
         synchronized (LOCK) {
             if (nextToken == Long.MAX_VALUE) nextToken = 1;
@@ -278,15 +260,6 @@ public final class GblActionBridge {
             shieldPolicy = p.getBoolean("shieldPolicy", true);
             customDay6Set5 = p.getBoolean("customDay6Set5", false);
             day6Set5Wins = clamp(p.getInt("day6Set5Wins", 0), 0, 5);
-            if (COORD_KEYS != null && coords != null && DEFAULT_COORDS != null) {
-                int count = Math.min(COORD_KEYS.length, Math.min(coords.length, DEFAULT_COORDS.length));
-                for (int i = 0; i < count; i++) {
-                    if (COORD_KEYS[i] == null || coords[i] == null || coords[i].length < 2) continue;
-                    if (DEFAULT_COORDS[i] == null || DEFAULT_COORDS[i].length < 2) continue;
-                    coords[i][0] = clamp((float) p.getFloat("x_" + COORD_KEYS[i], (float) DEFAULT_COORDS[i][0]), 0.0, 1.0);
-                    coords[i][1] = clamp((float) p.getFloat("y_" + COORD_KEYS[i], (float) DEFAULT_COORDS[i][1]), 0.0, 1.0);
-                }
-            }
         }
         prefsLoaded = true;
     }
@@ -299,14 +272,6 @@ public final class GblActionBridge {
             editor.putInt("mode", selectedMode).putInt("day", selectedDay).putInt("set", selectedSet)
                 .putBoolean("shieldPolicy", shieldPolicy).putBoolean("customDay6Set5", customDay6Set5)
                 .putInt("day6Set5Wins", day6Set5Wins);
-            if (COORD_KEYS != null && coords != null) {
-                int count = Math.min(COORD_KEYS.length, coords.length);
-                for (int i = 0; i < count; i++) {
-                    if (COORD_KEYS[i] == null || coords[i] == null || coords[i].length < 2) continue;
-                    editor.putFloat("x_" + COORD_KEYS[i], (float) coords[i][0])
-                        .putFloat("y_" + COORD_KEYS[i], (float) coords[i][1]);
-                }
-            }
         }
         editor.apply();
     }
@@ -361,8 +326,9 @@ public final class GblActionBridge {
         body.setPadding(pad, pad, pad, pad);
 
         TextView explanation = new TextView(ui);
-        explanation.setText("Auto PvP reads the live VNext battle state and sends ordinary taps: fast attack, "
-            + "charged attacks, Protect Shields, forfeit on tank matches, and reward dismiss on results. "
+        explanation.setText("Auto PvP opens the Battle hub, selects Great League, and starts the match through "
+            + "the game's own buttons. Inside a battle it reads the live VNext state and sends ordinary taps: "
+            + "fast attack, charged attacks, Protect Shields, forfeit on tank matches, and reward dismiss on results. "
             + "SCHEDULED follows the 6-day / 5-set GBL tanking plan and saves progress per account and day. "
             + "It never spoofs a win or calls a game RPC.");
         body.addView(explanation);
@@ -413,8 +379,6 @@ public final class GblActionBridge {
 
         Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
         Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
-        Button coordinates = new Button(ui); coordinates.setAllCaps(false);
-        coordinates.setText("Calibrate / test coordinates"); body.addView(coordinates);
 
         synchronized (LOCK) {
             modeGroup.check(selectedMode + 1);
@@ -457,7 +421,6 @@ public final class GblActionBridge {
             d6Wins.setEnabled(!active && scheduled && customD6.isChecked());
             start.setEnabled(!active && selectedMode != MODE_OFF);
             stop.setEnabled(active);
-            coordinates.setEnabled(!active);
             status.setText(statusText());
         };
         update[0] = refreshControls;
@@ -571,8 +534,6 @@ public final class GblActionBridge {
             refreshControls.run();
         });
 
-        coordinates.setOnClickListener(v -> showCoordinatesDialog(activity, refreshControls));
-
         DialogLifecycle.bind(activity, dialog, () -> handler.removeCallbacks(refresh));
         dialog.setOnShowListener(d -> {
             Theme.style(body);
@@ -633,113 +594,4 @@ public final class GblActionBridge {
         }
     }
 
-    private static void showCoordinatesDialog(Activity activity, Runnable onChange) {
-        Context ui = Theme.wrap(activity);
-        LinearLayout body = new LinearLayout(ui);
-        body.setOrientation(LinearLayout.VERTICAL);
-        int pad = Theme.dp(ui, 16);
-        body.setPadding(pad, pad, pad, pad);
-        TextView help = new TextView(ui);
-        help.setText("Normalized screen coordinates (0.0 to 1.0). Taps use su input tap, or the direct "
-            + "input fallback; an accessibility/overlay TapSink is used when installed. Test sends the "
-            + "selected action without starting a set.");
-        body.addView(help);
-
-        if (COORD_KEYS == null || coords == null) return;
-        EditText[] xs = new EditText[COORD_KEYS.length];
-        EditText[] ys = new EditText[COORD_KEYS.length];
-        if (xs == null || ys == null) return;
-        for (int i = 0; i < COORD_KEYS.length; i++) {
-            if (xs.length <= i || ys.length <= i) break;
-            double cx = coords[i] != null && coords[i].length >= 2 ? coords[i][0] : 0.5;
-            double cy = coords[i] != null && coords[i].length >= 2 ? coords[i][1] : 0.5;
-            TextView label = new TextView(ui);
-            String labelText = COORD_LABELS != null && i < COORD_LABELS.length ? COORD_LABELS[i] : COORD_KEYS[i];
-            label.setText(labelText + "  (x, y)");
-            body.addView(label);
-            LinearLayout row = new LinearLayout(ui);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            xs[i] = coordinateField(ui, "", cx);
-            ys[i] = coordinateField(ui, "", cy);
-            row.addView(xs[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(ys[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            body.addView(row);
-        }
-        TextView testLabel = new TextView(ui); testLabel.setText("Test action"); body.addView(testLabel);
-        Spinner actionSpinner = new Spinner(ui);
-        actionSpinner.setAdapter(new ArrayAdapter<>(ui, android.R.layout.simple_spinner_dropdown_item,
-            ACTION_LABELS == null ? new String[0] : ACTION_LABELS));
-        body.addView(actionSpinner);
-        Button test = new Button(ui);
-        test.setAllCaps(false);
-        test.setText("Save coordinates");
-        body.addView(test);
-
-        ScrollView scroll = new ScrollView(ui);
-        scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("GBL tap coordinates").setView(scroll)
-            .setNegativeButton("Close", null).create();
-        test.setOnClickListener(v -> {
-            synchronized (LOCK) {
-                if (xs != null && ys != null && coords != null) {
-                    int count = Math.min(xs.length, Math.min(ys.length, coords.length));
-                    for (int i = 0; i < count; i++) {
-                        if (xs[i] == null || ys[i] == null || coords[i] == null || coords[i].length < 2) continue;
-                        coords[i][0] = parseCoordinate(xs[i], coords[i][0]);
-                        coords[i][1] = parseCoordinate(ys[i], coords[i][1]);
-                    }
-                }
-            }
-            savePrefs(activity);
-            if (onChange != null) onChange.run();
-            Toast.makeText(activity, "Coordinates saved.", Toast.LENGTH_SHORT).show();
-        });
-        Button sendTest = new Button(ui);
-        sendTest.setAllCaps(false);
-        sendTest.setText("Test selected action");
-        body.addView(sendTest);
-        sendTest.setOnClickListener(v -> {
-            synchronized (LOCK) {
-                if (xs != null && ys != null && coords != null) {
-                    int count = Math.min(xs.length, Math.min(ys.length, coords.length));
-                    for (int i = 0; i < count; i++) {
-                        if (xs[i] == null || ys[i] == null || coords[i] == null || coords[i].length < 2) continue;
-                        coords[i][0] = parseCoordinate(xs[i], coords[i][0]);
-                        coords[i][1] = parseCoordinate(ys[i], coords[i][1]);
-                    }
-                }
-            }
-            savePrefs(activity);
-            if (onChange != null) onChange.run();
-            int index = actionSpinner.getSelectedItemPosition();
-            previewAction(activity, index + 1);
-        });
-        DialogLifecycle.bind(activity, dialog, null);
-        dialog.setOnShowListener(d -> {
-            Theme.style(body);
-            Theme.chrome(dialog);
-            Theme.card(dialog);
-        });
-        dialog.show();
-    }
-
-    private static EditText coordinateField(Context ui, String hint, double value) {
-        EditText field = new EditText(ui);
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        field.setHint(hint);
-        field.setText(String.format(Locale.US, "%.3f", value));
-        return field;
-    }
-
-    private static double parseCoordinate(EditText field, double fallback) {
-        try {
-            double value = Double.parseDouble(field.getText().toString().trim());
-            if (!Double.isFinite(value) || value < 0 || value > 1) throw new NumberFormatException();
-            return value;
-        } catch (NumberFormatException invalid) {
-            field.setError("Enter a number from 0.0 to 1.0");
-            return fallback;
-        }
-    }
 }

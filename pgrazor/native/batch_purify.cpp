@@ -270,6 +270,7 @@ void *shadow_getter_of(void *pokemon_class,uintptr_t preferred){
  }catch(const Failure&){return nullptr;}
 }
 void open_env(){
+ static bool diagnostics_logged=false;
  if(env.open&&env.bag&&env.player)return;
  env=Env{};
  env.bag=resolve("Niantic.Holoholo","IPokemonBag");env.player=resolve("Niantic.Holoholo","IPlayerService");
@@ -312,8 +313,13 @@ void open_env(){
   }
   if(!keep)env.shadow_getter=nullptr;
  }
- __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Shadow lookup ready (getter=%p field=%p shadow_offset=0x%zx rva=0x%llx)",
-     env.shadow_getter,env.shadow_field,kPokemonShadowOffset,static_cast<unsigned long long>(rva));
+ if(!diagnostics_logged){
+  diagnostics_logged=true;
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify",
+      "Shadow lookup ready (getter=%p getter_resolved=%d field=%p field_resolved=%d shadow_offset=0x%zx rva=0x%llx module_base=%p module_size=0x%llx)",
+      env.shadow_getter,env.shadow_getter?1:0,env.shadow_field,env.shadow_field?1:0,kPokemonShadowOffset,
+      static_cast<unsigned long long>(rva),boot.module_base,static_cast<unsigned long long>(boot.module_size));
+ }
  try{cls("Holoholo.Rpc","ShadowAttributesProto");}catch(const Failure &e){
   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","ShadowAttributesProto class name lookup skipped: %s",e.where);
  }
@@ -328,6 +334,17 @@ struct Rules {bool skip_high_iv=true,skip_pvp=true,skip_costume=true;uint64_t ta
 bool has_tag(Root &p,uint64_t tag_id){
  Root tags=reference(p.get(),"pokemonTagIds_","Niantic.Protobuf.Collections.RepeatedField");int n=count(tags,1000);
  for(int i=0;i<n;i++){Root v=item(tags,i);if(boxed<uint64_t>(v.get(),"System.UInt64")==tag_id)return true;}return false;
+}
+bool valid_shadow_pointer(const void *pointer){
+ const uintptr_t value=reinterpret_cast<uintptr_t>(pointer);
+ // User-space LP64 heap pointer, 8-byte aligned (il2cpp object header) and not inside libil2cpp's mapping.
+ constexpr uintptr_t kMinUserAddress=0x10000;
+ constexpr uintptr_t kMaxUserAddress=0x0000800000000000ULL;
+ if(value<kMinUserAddress||value>=kMaxUserAddress||(value&7u)!=0)return false;
+ const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
+ const uint64_t size=boot.module_size;
+ if(base&&size&&value>=base&&static_cast<uint64_t>(value-base)<size)return false;
+ return true;
 }
 Root shadow_attributes(void *pokemon){
  if(!pokemon)return {};
@@ -351,6 +368,10 @@ Root shadow_attributes(void *pokemon){
  // Verified 0.441.2 fallback: PokemonProto.shadow_ at +0x118, read only for a non-null PokemonProto.
  void *raw=nullptr;memcpy(&raw,static_cast<const char*>(pokemon)+kPokemonShadowOffset,sizeof(raw));
  if(!raw)return {};
+ if(!valid_shadow_pointer(raw)){
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Ignoring invalid shadow_ pointer %p at +0x%zx",raw,kPokemonShadowOffset);
+  return {};
+ }
  return Root(raw);
 }
 struct GatherSkip {bool shadow_null=false,filtered=false;};
