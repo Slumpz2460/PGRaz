@@ -25,3 +25,22 @@ int pgr_smart_battle_pick_charge(void *const *displays,const bool *ready,int cou
 int pgr_smart_battle_shield(void *const *displays,int count,int shields_left,int battle);
 // A dodge cue: 1 dodge, 0 keep attacking, -1 cannot be worked out (dodge, as before).
 int pgr_smart_battle_dodge(void *const *displays,int count,int battle);
+
+// Read-only VNext BattleState telemetry for Auto PvP / Batch GBL. It never changes the
+// battle, options or party; it only snapshots the live state and the kPvp tactic choices.
+struct PgrGblTelemetry {
+    uint32_t version;
+    uint32_t size;
+    int valid;
+    int combat_active;
+    int hp, max_hp, energy, shields;
+    int foe_hp, foe_max_hp, foe_energy, foe_shields;
+    int incoming_charged_id;
+    int charge_choice;   // -2 unknown, -1 tap fast, 0 charge 1, 1 charge 2
+    int shield_choice;   // -1 unknown, 0 keep shield, 1 use shield
+};
+
+// Installs the read-only VNext observers if needed (without enabling Smart battling) and
+// prepares field/tables so telemetry can be read while Auto PvP is active. Unity thread only.
+void pgr_smart_battle_prepare(uint64_t tid, const PgrSharedMetadataOutput *metadata);
+int pgr_smart_battle_telemetry(PgrGblTelemetry *out);

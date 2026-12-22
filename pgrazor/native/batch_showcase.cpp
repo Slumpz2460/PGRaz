@@ -2,6 +2,7 @@
 #include "batch_showcase_policy.h"
 #include "batch_evolution.h"
 #include "batch_purify.h"
+#include "batch_gbl.h"
 #include "evolve_transfer.h"
 #include "game_bindings.h"
 #include "scene_cache.h"
@@ -736,7 +737,7 @@ void pgr_showcase_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
   if(ses.canceled&&active()){finish("stopped","Auto Showcase Enter stopped");return;}
   if(!p.ok)return;
   // Yield to the other inventory automations; they own the Unity thread's pacing while they run.
-  if(pgr_evolve_transfer_busy()||pgr_evolution_busy()||pgr_purify_busy())return;
+  if(pgr_evolve_transfer_busy()||pgr_evolution_busy()||pgr_purify_busy()||pgr_gbl_busy())return;
   if(p.cfg.token!=ses.token){begin(p);return;}
   if(!active())return;
   if(ses.phase=="scanning"){

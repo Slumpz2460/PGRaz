@@ -854,6 +854,28 @@ std::string side_json(const SideInfo &s){
                            s.dex,s.side.hp,s.side.max_hp,s.side.energy,s.side.shields,s.side.attack,s.side.defense,s.side.fast.type,s.side.fast.power,s.charged[0],s.charged[1]);
  return b;
 }
+// The active VNext BattlePokemonState as a Side: live HP/energy/shields plus the BattlePokemonProto
+// stats and moves. Read-only, and nil when the state does not carry a battle proto.
+bool side_from_state(void *st,SideInfo &out){
+ if(!st||!vf.pstate||klass(st)!=vf.pstate)return false;
+ out.pokemon=nullptr;out.state=st;out.legacy=false;
+ pgr_tactics::Side &s=out.side;
+ s.hp=at<int32_t>(st,vf.hp);s.max_hp=at<int32_t>(st,vf.max_hp);s.energy=at<int32_t>(st,vf.energy);s.shields=-1;
+ void *actor=at<void*>(st,vf.actor);
+ if(actor&&klass(actor)==vf.actor_k){void *n=invoke(vf.shields_left,actor);if(n&&klass(n)==vf.int32_k)s.shields=unbox<int32_t>(n);}
+ void *bp=at<void*>(st,vf.battle_proto);
+ if(bp&&klass(bp)==vf.bp){
+  void *display=at<void*>(bp,vf.bp_display);
+  out.dex=at<int32_t>(bp,vf.bp_dex);
+  const Species *sp=species_of(out.dex,display?at<int32_t>(display,display_form):0);
+  if(sp){
+   out.species=sp;s.type[0]=sp->type[0];s.type[1]=sp->type[1];s.attack=(sp->attack+15)*0.7;s.defense=(sp->defense+15)*0.7;s.known=true;
+   if(display&&at<int32_t>(display,display_align)==1){s.attack*=1.2;s.defense/=1.2;}
+  }
+  int fast=0;battle_moves(bp,fast,out.charged);if(fast)s.fast=move_of(fast);
+ }
+ return s.hp>0||s.max_hp>0||s.known;
+}
 }  // namespace
 
 bool pgr_smart_battle_enabled(){return enabled.load(std::memory_order_acquire)&&!fill_only.load(std::memory_order_acquire);}
@@ -970,3 +992,52 @@ void pgr_smart_battle_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata)
  catch(...){press=Press{};status("error","Smart battling paused: native failure");}
 }
 void pgr_smart_battle_stop(uint64_t){enabled.store(false,std::memory_order_release);press=Press{};}
+
+void pgr_smart_battle_prepare(uint64_t tid,const PgrSharedMetadataOutput *metadata){
+ if(!tid||tid!=uint64_t(gettid()))return;
+ const uint64_t prior=owner.load(std::memory_order_acquire);if(prior&&prior!=tid)return;
+ try{
+  if(!initialized){auto api=static_cast<const PgrBootApi*>(pgrazor_runtime_bootstrap_api(1));boot.version=1;boot.size=sizeof(boot);require(api&&api->snapshot(&boot)==0,"Runtime unavailable");initialized=true;}
+  owner.store(tid,std::memory_order_release);md=metadata;
+  if(!pf.k)load_proto_fields();
+  if(!vf.display){void *display=cls("Niantic.Holoholo.VNext","ChargeAttackDisplayVNext");load_vnext_fields(display);}
+  if(!hooks_tried){hooks_tried=true;install();}
+ }catch(const Failure&){}
+ catch(...){}
+}
+
+int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
+ if(!out||out->version!=1||out->size!=sizeof(PgrGblTelemetry))return -1;
+ out->valid=0;out->combat_active=0;out->charge_choice=-2;out->shield_choice=-1;
+ if(!initialized||!vf.display||!vf.pstate||!tables_ready())return 0;
+ try{
+  void *ui=vnext_ui.get();if(!ui)return 0;
+  void *state=battle_state_of(ui);if(!state)return 0;
+  void *sk=klass(state);
+  void *received=fn<void*(*)(void*,const char*)>(boot.meta.class_get_field_from_name)(sk,"HasReceivedStateForBattle");
+  if(received&&!at<bool>(state,field_offset(received)))return 0;
+  void *actor=call(state,"get_LocalActor");if(!actor)return 0;
+  const uint64_t active_id=active_pokemon_of(actor);if(!active_id)return 0;
+  void *list=at<void*>(state,off(sk,"PokemonList"));if(!list)return 0;
+  SideInfo me,foe;
+  if(!side_from_state(state_for(list,active_id),me))return 0;
+  void *opponents=at<void*>(state,off(sk,"ActiveOpponents"));
+  void *foe_actor=opponents?dict_first(opponents):nullptr;
+  uint64_t foe_id=foe_actor?active_pokemon_of(foe_actor):0;
+  if(foe_id)side_from_state(state_for(list,foe_id),foe);
+  if(!foe.side.known){Foe ff;if(vnext_foe(state,ff,foe_id)){foe.side.type[0]=ff.type[0];foe.side.type[1]=ff.type[1];foe.side.attack=ff.attack;foe.side.defense=ff.defense;foe.side.known=true;}}
+  if(!foe.side.known)return 0;
+  out->valid=1;out->combat_active=1;
+  out->hp=me.side.hp;out->max_hp=me.side.max_hp;out->energy=me.side.energy;out->shields=me.side.shields;
+  out->foe_hp=foe.side.hp;out->foe_max_hp=foe.side.max_hp;out->foe_energy=foe.side.energy;out->foe_shields=foe.side.shields;
+  const int incoming=incoming_charged_id(foe);out->incoming_charged_id=incoming;
+  pgr_tactics::Option options[2];
+  for(int i=0;i<2;++i){options[i].move=move_of(me.charged[i]);options[i].ready=options[i].move.known&&me.side.energy>=options[i].move.energy;}
+  const pgr_tactics::Choice charge=pgr_tactics::choose_charge(pgr_tactics::kPvp,options,2,me.side,foe.side);
+  out->charge_choice=charge.index;
+  if(incoming>0){const pgr_tactics::Move move=move_of(incoming);const pgr_tactics::ShieldChoice shield=pgr_tactics::choose_shield(me.side,foe.side,move,me.side.shields);out->shield_choice=shield.use;}
+  return 0;
+ }catch(const Failure&){}
+ catch(...){}
+ return 0;
+}

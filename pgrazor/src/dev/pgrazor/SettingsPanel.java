@@ -1033,6 +1033,7 @@ final class SettingsPanel {
         launch(tasks, "Mass Evolve", () -> BatchEvolutionSettings.show(activity));
         launch(tasks, "Mass Purify", () -> BatchPurifySettings.show(activity));
         travel(tasks, "Auto Showcase Enter", () -> BatchShowcaseSettings.show(activity));
+        launch(tasks, "Auto PvP / Batch GBL", () -> GblActionBridge.show(activity));
         LinearLayout research = group(page, "Field research");
         launch(research, "Research", () -> ResearchSettings.show(activity));
     }

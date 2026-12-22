@@ -51,6 +51,7 @@ static std::unordered_map<int, int> g_grunt_types;
 #include "batch_evolution.h"
 #include "batch_purify.h"
 #include "batch_showcase.h"
+#include "batch_gbl.h"
 #include "evolve_transfer.h"
 #include "heal.h"
 #include "auto_boost.h"
@@ -2938,6 +2939,8 @@ static int api_tick(uint64_t proven_tid) {
   PGR_LAP(lap,"purify");
     pgr_showcase_tick(os_tid, &g_md);
   PGR_LAP(lap,"showcase");
+    pgr_gbl_tick(os_tid, &g_md);
+  PGR_LAP(lap,"gbl");
   }else if(gym_only&&pgr_auto_gym_deploy_window()){
     // Auto Gym waits on the map while Gym automation places its defender.
     pgr_gym_tick(os_tid, &g_md);

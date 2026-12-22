@@ -12,6 +12,7 @@
 #include "pgrazor_native_api.h"
 #include "pgrazor_internal.h"
 #include "runtime_transport_jni.h"
+#include "gbl_jni.h"
 #include "runtime_bootstrap.h"
 #include "runtime_host.h"
 
@@ -96,5 +97,6 @@ jint JNI_OnLoad(JavaVM *vm, void *) {
 
     env->DeleteLocalRef(clazz);
     if(pgrazor_register_runtime_transport(env)!=0)return JNI_ERR;
+    if(pgrazor_register_gbl_jni(vm,env)!=0)return JNI_ERR;
     return JNI_VERSION_1_6;
 }

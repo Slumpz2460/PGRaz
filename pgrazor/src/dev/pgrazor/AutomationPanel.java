@@ -75,10 +75,12 @@ public final class AutomationPanel {
             Trade.running(), () -> TradeDialog.show(activity));
         task(ui, group, holder, recolor, "auto-evolve.png", false, "Mass Evolve", "Evolves a tagged group of Pokémon",
             BatchEvolutionSettings.enabled(), () -> BatchEvolutionSettings.show(activity));
-        task(ui, group, holder, recolor, "auto-evolve.png", false, "Mass Purify", "Purifies Shadow Pokémon, optionally by tag",
+        task(ui, group, holder, recolor, "ic_tab_purify.png", false, "Mass Purify", "Purifies Shadow Pokémon, optionally by tag",
             BatchPurifySettings.enabled(), () -> BatchPurifySettings.show(activity));
         task(ui, group, holder, recolor, "auto-showcase.png", false, "Auto Showcase Enter*", "Enters your best Pokémon into PokéStop Showcases, optionally across timezones",
             BatchShowcaseSettings.enabled(), () -> BatchShowcaseSettings.show(activity));
+        task(ui, group, holder, recolor, "ic_tab_gbl.png", false, "Auto PvP / Batch GBL", "Plays or tanks GBL matches on the 6-day schedule",
+            GblActionBridge.running(), () -> GblActionBridge.show(activity));
         flush(ui, body, group);
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
         AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("Automation").setView(scroll)

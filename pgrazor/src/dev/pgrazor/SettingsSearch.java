@@ -180,6 +180,7 @@ final class SettingsSearch {
         put(DESCRIPTIONS, "Storage list IV display", "Show IV details in the Pokémon storage list.");
         put(DESCRIPTIONS, "Mass Evolve", "Evolve many Pokémon in one run.");
         put(DESCRIPTIONS, "Mass Purify", "Purify many Shadow Pokémon in one run.");
+        put(DESCRIPTIONS, "Auto PvP / Batch GBL", "Automate Great League battles: play to win, tank for forfeits, or follow the 6-day 5-set schedule with saved progress.");
         put(DESCRIPTIONS, "Auto Showcase Enter", "Enter your best Pokémon into PokéStop Showcases: at most 5 at once, up to 50 attempts a day, optionally hopping timezones from Auckland and Sydney.");
         put(DESCRIPTIONS, "Export owned Pokemon", "Export owned Pokémon to JSON and PvPoke CSV.");
         put(DESCRIPTIONS, "Autopilot button", "Show the Autopilot button and status on the map.");
