@@ -16,7 +16,7 @@ import java.util.Locale;
  */
 final class GblOverlay extends LinearLayout {
     private final Activity activity;
-    private final TextView title, close, score, autoValue, shieldValue, tankValue, pauseValue;
+    private final TextView title, close, score, leagues, autoValue, shieldValue, tankValue, pauseValue;
     private final LinearLayout autoRow, shieldRow, tankRow, pauseRow;
     private final List<TextView> bodyLabels = new ArrayList<>();
 
@@ -51,6 +51,11 @@ final class GblOverlay extends LinearLayout {
         score.setTypeface(Theme.mono());
         score.setPadding(0, SettingsUi.dp(activity, 2), 0, SettingsUi.dp(activity, 4));
         addView(score);
+
+        leagues = SettingsUi.text(activity, "", (int) Theme.TYPE_MICRO, Theme.muted());
+        leagues.setMaxLines(2);
+        leagues.setPadding(0, 0, 0, SettingsUi.dp(activity, 4));
+        addView(leagues);
 
         autoRow = toggleRow("Auto-battle", () -> {
             GblActionBridge.setAutoBattle(!GblActionBridge.running());
@@ -102,6 +107,8 @@ final class GblOverlay extends LinearLayout {
         int[] winsLosses = GblActionBridge.winsLosses();
         String scoreText = String.format(Locale.US, "W %d  ·  L %d", winsLosses[0], winsLosses[1]);
         if (!scoreText.contentEquals(score.getText())) score.setText(scoreText);
+        String leagueText = GblActionBridge.leagueSummary();
+        if (!leagueText.contentEquals(leagues.getText())) leagues.setText(leagueText);
 
         boolean running = GblActionBridge.running();
         boolean paused = GblActionBridge.paused();
@@ -136,6 +143,7 @@ final class GblOverlay extends LinearLayout {
         close.setTextColor(Theme.muted());
         close.setBackground(SettingsUi.pressable(activity));
         score.setTextColor(Theme.ink());
+        leagues.setTextColor(Theme.muted());
         for (TextView label : bodyLabels) label.setTextColor(Theme.ink());
         for (LinearLayout row : new LinearLayout[]{autoRow, shieldRow, tankRow, pauseRow}) {
             row.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, Theme.raised(), 8)));

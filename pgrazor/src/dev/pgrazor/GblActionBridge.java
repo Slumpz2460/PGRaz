@@ -215,6 +215,19 @@ public final class GblActionBridge {
         }
     }
 
+    /** Detected active leagues and rules from the live league panel, for HUD/status text. */
+    public static String leagueSummary() {
+        ensureRegistered();
+        try {
+            String text = nativeGetGblStatusJson();
+            if (text != null) {
+                JSONObject o = new JSONObject(text);
+                return o.optString("leagueSummary", "");
+            }
+        } catch (Throwable ignored) { }
+        return "";
+    }
+
     /** Session wins/losses from the native batch status. Returns {wins, losses}. */
     public static int[] winsLosses() {
         ensureRegistered();
@@ -760,9 +773,11 @@ public final class GblActionBridge {
                 int completed = o.optInt("completedSets", 0);
                 String phase = o.optString("phase", running() ? "running" : "idle");
                 String message = o.optString("message", "");
+                String leagues = o.optString("leagueSummary", "");
                 return String.format(Locale.US,
-                    "%s: %s\nActive set %d/5  |  W/L: %d/%d (caps %d/%d)  |  Completed sets: %d\nSession token: %d",
-                    phase, message, Math.min(5, matchIndex + 1), wins, losses, winCap, lossCap, completed, activeToken);
+                    "%s: %s\nActive set %d/5  |  W/L: %d/%d (caps %d/%d)  |  Completed sets: %d\nLeagues: %s\nSession token: %d",
+                    phase, message, Math.min(5, matchIndex + 1), wins, losses, winCap, lossCap, completed,
+                    leagues.isEmpty() ? "detecting..." : leagues, activeToken);
             } catch (Throwable ignored) { }
         }
         synchronized (LOCK) {

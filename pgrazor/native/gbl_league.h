@@ -1,0 +1,274 @@
+#pragma once
+// Dynamic GBL league discovery, eligibility filtering and team ranking.
+// Pure logic with no managed calls: gbl_autopvp.cpp reads live CombatLeague metadata, fills
+// LeagueInfo/TeamCandidate and asks this header what to pick. Nothing here hardcodes seasonal
+// league names, dates, CP caps or cup type allowlists; those come from live metadata first and
+// fall back to label substring / CP-cap parsing only when a field is unavailable.
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "pvp_rank.h"
+
+namespace pgr_gbl_league {
+
+constexpr int kTypeCount = 18;  // HoloPokemonType 1..18
+
+inline std::string lower(std::string text) {
+    for (char &c : text) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+inline uint32_t type_bit(int type) {
+    return type >= 1 && type <= kTypeCount ? (uint32_t(1) << (type - 1)) : 0u;
+}
+
+struct LeagueInfo {
+    std::string label;
+    int64_t league_id = 0;
+    int cp_cap = 0;                  // 0 = no CP cap (Master-style)
+    bool mega_allowed = false;       // Mega Evolutions legal in this league (Mega editions)
+    uint32_t allowed_mask = 0;       // 0 = all types allowed
+    uint32_t banned_mask = 0;        // species/types banned
+    bool unique_species = false;
+    bool locked = false;
+    bool interactable = true;
+    bool future = false;
+    bool rules_from_metadata = false;
+    int priority = 0;
+};
+
+// Parses a CP cap written in a label or rule text, for example "1500 CP" or "CP 2500".
+// Returns 0 when no plausible cap is present.
+inline int parse_cp_cap(const std::string &text) {
+    const std::string s = lower(text);
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(s[i]))) continue;
+        size_t j = i;
+        while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j]))) ++j;
+        if (j - i > 6) { i = j; continue; }
+        const int value = std::atoi(s.substr(i, j - i).c_str());
+        if (value < 10 || value > 100000) { i = j; continue; }
+        const size_t before = i >= 3 ? i - 3 : 0;
+        const std::string prefix = s.substr(before, i - before);
+        const std::string suffix = j < s.size() ? s.substr(j, std::min<size_t>(4, s.size() - j)) : std::string();
+        const bool cp_before = prefix.find("cp") != std::string::npos;
+        const bool cp_after = suffix.find("cp") != std::string::npos;
+        if (cp_before || cp_after) return value;
+        // A bare four-digit value in a league label is treated as a CP cap only at 500..5000.
+        if (value >= 500 && value <= 5000) return value;
+        i = j;
+    }
+    return 0;
+}
+
+// Fills metadata-independent fallback rules from the live display label. Called only after the
+// live league metadata fields were read, so a real metadata value always wins.
+inline void parse_label_fallback(LeagueInfo &info) {
+    const std::string s = lower(info.label);
+    if (s.empty()) return;
+    if (!info.rules_from_metadata) {
+        if (info.cp_cap <= 0) {
+            const int parsed = parse_cp_cap(info.label);
+            if (parsed > 0) info.cp_cap = parsed;
+            else if (s.find("master") != std::string::npos) info.cp_cap = 0;
+            else if (s.find("ultra") != std::string::npos) info.cp_cap = 2500;
+            else if (s.find("great") != std::string::npos) info.cp_cap = 1500;
+        }
+        if (s.find("mega") != std::string::npos) info.mega_allowed = true;
+    }
+    // Cup type allow/ban hints are only a fallback: type words in the label name the cup.
+    if (info.allowed_mask == 0 && info.banned_mask == 0) {
+        static const char *const kTypeNames[kTypeCount] = {
+            "normal", "fighting", "flying", "poison", "ground", "rock", "bug", "ghost", "steel",
+            "fire", "water", "grass", "electric", "psychic", "ice", "dragon", "dark", "fairy"};
+        const bool cup = s.find("cup") != std::string::npos;
+        if (cup) {
+            uint32_t named = 0;
+            for (int i = 0; i < kTypeCount; ++i) {
+                if (s.find(std::string(kTypeNames[i]) + " cup") != std::string::npos ||
+                    s.find(std::string("cup: ") + kTypeNames[i]) != std::string::npos ||
+                    s.find(std::string("(") + kTypeNames[i]) != std::string::npos) {
+                    named |= type_bit(i + 1);
+                }
+            }
+            if (named) info.allowed_mask = named;
+        }
+    }
+}
+
+// Auto-pick priority across the currently open leagues. Higher is preferred. It is derived from
+// the live rule tier (no-cap Master > Ultra > Great), with any other open cup still selectable.
+inline int league_priority(const LeagueInfo &info) {
+    const std::string s = lower(info.label);
+    int tier = 0;
+    if (info.cp_cap <= 0 && s.find("master") != std::string::npos) tier = 30;
+    else if (s.find("master") != std::string::npos) tier = 30;
+    else if (s.find("ultra") != std::string::npos) tier = 20;
+    else if (s.find("great") != std::string::npos) tier = 10;
+    else if (info.cp_cap <= 0) tier = 25;  // uncapped live league/cup
+    else if (info.cp_cap >= 2500) tier = 18;
+    else if (info.cp_cap >= 1500) tier = 9;
+    else tier = 8;
+    if (info.mega_allowed) tier += 1;
+    return tier;
+}
+
+inline void finalize(LeagueInfo &info) {
+    parse_label_fallback(info);
+    info.priority = league_priority(info);
+}
+
+// The best open league index, or -1 when none is unlocked and interactable.
+inline int pick_league(const LeagueInfo *leagues, int count) {
+    if (!leagues || count <= 0) return -1;
+    int best = -1;
+    for (int i = 0; i < count; ++i) {
+        const LeagueInfo &l = leagues[i];
+        if (l.locked || l.future || !l.interactable) continue;
+        if (best < 0 || l.priority > leagues[best].priority ||
+            (l.priority == leagues[best].priority &&
+             (l.cp_cap > leagues[best].cp_cap ||
+              (l.cp_cap == leagues[best].cp_cap && l.label < leagues[best].label)))) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+// Short rule summary for logs and the GBL status/HUD JSON.
+inline std::string rules_text(const LeagueInfo &info) {
+    std::string out = info.label.empty() ? "League" : info.label;
+    out += "(";
+    out += info.cp_cap > 0 ? std::to_string(info.cp_cap) : std::string("no-cap");
+    if (info.mega_allowed) out += ",mega";
+    if (info.allowed_mask || info.banned_mask) {
+        out += ",allowed=0x";
+        static const char *hex = "0123456789abcdef";
+        char buf[9]{};
+        for (int i = 7; i >= 0; --i) {
+            buf[7 - i] = hex[(info.allowed_mask >> (i * 4)) & 0xF];
+        }
+        buf[8] = 0;
+        out += buf;
+        out += ",banned=0x";
+        char bbuf[9]{};
+        for (int i = 7; i >= 0; --i) {
+            bbuf[7 - i] = hex[(info.banned_mask >> (i * 4)) & 0xF];
+        }
+        bbuf[8] = 0;
+        out += bbuf;
+    }
+    if (info.unique_species) out += ",species-dedup";
+    out += ")";
+    return out;
+}
+
+inline std::string leagues_summary(const LeagueInfo *leagues, int count, int selected) {
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+        if (!out.empty()) out += "; ";
+        if (i == selected) out += "*";
+        out += rules_text(leagues[i]);
+        if (leagues[i].locked) out += "[locked]";
+        if (!leagues[i].interactable) out += "[disabled]";
+        if (leagues[i].future) out += "[future]";
+    }
+    return out;
+}
+
+// PGRazor PvP meta rank position for a species in a league (0 when unranked).
+inline int pvp_species_position(int species_index, bool shadow, int league) {
+    const pgr_pvp::Keep rank = pgr_pvp::species_rank(species_index, shadow, league);
+    return rank.league >= 0 ? rank.rank : 0;
+}
+
+// IV stat-product rank for the species in a league (0 when it cannot fit the cap).
+inline int pvp_iv_position(int species_index, int league, int attack, int defense, int stamina) {
+    return pgr_pvp::rank(species_index, league, attack, defense, stamina);
+}
+
+struct TeamCandidate {
+    int species = 0;
+    int dex_id = 0;
+    bool shadow = false;
+    bool mega_evolved = false;
+    bool mega_capable = false;
+    int cp = 0;
+    int type[2] = {0, 0};
+    int species_rank = 0;  // PvPoke meta position (1 = best, 0 = unranked)
+    int iv_rank = 0;       // IV stat-product rank 1..4096 (0 = unknown)
+    double pvp_score = 0;  // optional pre-computed PvP viability score
+};
+
+// Fills the PGRazor PvP meta position and IV rank on a candidate before scoring.
+inline void fill_pvp_ranks(TeamCandidate &c, bool shadow, int league, int attack, int defense,
+                           int stamina) {
+    c.species_rank = pvp_species_position(c.species, shadow, league);
+    c.iv_rank = pvp_iv_position(c.species, league, attack, defense, stamina);
+}
+
+// Dynamic league eligibility: CP cap, Mega-form eligibility in Mega editions, and the active
+// league's type allow/ban lists. Returns false and an optional reason when not legal.
+inline bool eligible(const TeamCandidate &c, const LeagueInfo &league, const char **why = nullptr) {
+    auto reject = [&](const char *reason) {
+        if (why) *why = reason;
+        return false;
+    };
+    if (league.banned_mask && ((type_bit(c.type[0]) | type_bit(c.type[1])) & league.banned_mask))
+        return reject("banned type");
+    if (league.allowed_mask) {
+        const uint32_t bits = type_bit(c.type[0]) | type_bit(c.type[1]);
+        if ((bits & league.allowed_mask) == 0) return reject("type not allowed in cup");
+    }
+    // Mega-Evolved Pokemon are exempt from the CP cap only in leagues that allow Mega Evolution
+    // (Mega editions); every other league still applies the cap.
+    const bool mega_exempt = league.mega_allowed && c.mega_evolved;
+    if (league.cp_cap > 0 && c.cp > league.cp_cap && !mega_exempt)
+        return reject("over CP cap");
+    if (why) *why = nullptr;
+    return true;
+}
+
+// Candidate weight: PGRazor PvP meta viability (pvp_rank / pvp_data) is weighted ahead of raw
+// IV rank, so a well-ranked meta species beats a rank-1 IV on a weak species.
+inline double candidate_score(const TeamCandidate &c, const LeagueInfo &league) {
+    if (!eligible(c, league)) return 0.0;
+    double meta = 0.0;
+    if (c.species_rank > 0) meta = 1000.0 / (c.species_rank + 10.0);
+    if (c.pvp_score > 0.0) meta += c.pvp_score * 25.0;
+    double iv = 0.0;
+    if (c.iv_rank > 0) iv = 200.0 / (c.iv_rank + 10.0);
+    double cp_bonus = 0.0;
+    if (league.cp_cap > 0 && c.cp > 0) {
+        cp_bonus = 0.05 * c.cp / double(league.cp_cap);
+    }
+    // Meta range is about 0..909, IV range is capped near 18: meta always wins ties.
+    return meta * 10.0 + iv + cp_bonus;
+}
+
+// Fills out[] with candidate indexes sorted by score (best first), filtered by league rules.
+inline int rank_team(const TeamCandidate *candidates, int count, const LeagueInfo &league, int *out,
+                     int out_cap) {
+    if (!candidates || count <= 0 || !out || out_cap <= 0) return 0;
+    std::vector<std::pair<double, int>> scored;
+    scored.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        const double score = candidate_score(candidates[i], league);
+        if (score > 0.0) scored.emplace_back(score, i);
+    }
+    std::stable_sort(scored.begin(), scored.end(),
+                     [](const std::pair<double, int> &a, const std::pair<double, int> &b) {
+                         if (a.first != b.first) return a.first > b.first;
+                         return a.second < b.second;
+                     });
+    const int n = std::min<int>(out_cap, int(scored.size()));
+    for (int i = 0; i < n; ++i) out[i] = scored[size_t(i)].second;
+    return n;
+}
+
+}  // namespace pgr_gbl_league

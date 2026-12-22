@@ -3,6 +3,7 @@
 #include "batch_evolution.h"
 #include "evolve_transfer.h"
 #include "pvp_keep.h"
+#include "pvp_rank.h"
 #include "scene_cache.h"
 #include "shared_metadata.h"
 #include "runtime_bootstrap.h"
@@ -155,7 +156,18 @@ struct Env {
  bool open=false;
 };
 Env env;
-std::set<uint64_t> uncertain;
+// Unconfirmed purify ids -> time they were sent. Entries expire so a timed-out run never hides a
+// Shadow Pokemon from future bag-wide scans; scan also re-verifies each against live Shadow state.
+std::map<uint64_t,uint64_t> uncertain;
+constexpr uint64_t kUncertainMs=60000;
+void mark_uncertain(uint64_t id){uncertain[id]=clock_ms();}
+void clear_uncertain(uint64_t id){uncertain.erase(id);}
+bool uncertain_active(uint64_t id){
+ auto it=uncertain.find(id);if(it==uncertain.end())return false;
+ const uint64_t now=clock_ms();
+ if(now>=it->second&&now-it->second<kUncertainMs)return true;
+ uncertain.erase(it);return false;
+}
 
 bool read_cost_box(void *box,int64_t &out){
  if(!box)return false;
@@ -358,9 +370,10 @@ void open_env(){
   }
   if(keep){
    getter_entry=native_entry(env.shadow_getter);
-   if(preferred&&getter_entry&&getter_entry!=preferred){
-    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow entry 0x%llx differs from profile 0x%llx; keeping getter with shadow_ field/offset fallbacks",
-        static_cast<unsigned long long>(getter_entry),static_cast<unsigned long long>(preferred));
+   if(preferred&&getter_entry!=preferred){
+    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow RVA mismatch entry=0x%llx expected=0x%llx (actual==base+rva check failed, non-fatal); clearing getter and using shadow_ field/offset fallback at +0x%zx",
+        static_cast<unsigned long long>(getter_entry),static_cast<unsigned long long>(preferred),kPokemonShadowOffset);
+    keep=false;
    }
   }
   if(!keep)env.shadow_getter=nullptr;
@@ -462,7 +475,8 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
   if(skip){skip->wrong_type=true;skip->wrong_type_name=actual;skip->filtered=true;}
   f.shadow=false;return f;
  }
- f.id=field<uint64_t>(p.get(),"id_","System.UInt64");f.uncertain=uncertain.count(f.id)!=0;
+ f.id=field<uint64_t>(p.get(),"id_","System.UInt64");f.uncertain=uncertain_active(f.id);
+ f.species=field<int>(p.get(),"pokemonId_","System.Int32");
  f.tagged=!rules.tag_id||has_tag(p,rules.tag_id);
  f.is_egg=field<bool>(p.get(),"isEgg_","System.Boolean");f.favorite=field<bool>(p.get(),"favorite_","System.Boolean");
  f.unavailable=field<bool>(p.get(),"isBad_","System.Boolean");f.component=field<bool>(p.get(),"isComponent_","System.Boolean");
@@ -521,7 +535,7 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
  }
  if(rules.skip_pvp){
   f.pvp_keep=true;  // unavailable PvP data counts as protected
-  if(pgr_pvp_keep){char text[96]{};int species=field<int>(p.get(),"pokemonId_","System.Int32");f.pvp_keep=pgr_pvp_keep(p.get(),f.attack,f.defense,f.stamina,species,owner,text,sizeof(text))!=0;}
+  if(pgr_pvp_keep){char text[96]{};f.pvp_keep=pgr_pvp_keep(p.get(),f.attack,f.defense,f.stamina,f.species,owner,text,sizeof(text))!=0;}
  }
  return f;
 }
@@ -574,6 +588,33 @@ bool purified_now(uint64_t id){
  Root p=pokemon(id);if(!p)return false;
  return !boxed<bool>(call(p.get(),"get_IsShadowPokemon"),"System.Boolean");
 }
+// Species name lookup for the bag-wide purifiable preview: bundled PvPoke table first (game names),
+// then #<dexId> when the species is unnamed or unknown.
+std::string species_name_for_dex(int dex){
+ if(dex<=0)return "#0";
+ const int n=pgr_pvp::species_count();
+ for(int i=0;i<n;++i){
+  if(pgr_pvp::species_dex(i)==dex&&pgr_pvp::species_base(i)){
+   const char *name=pgr_pvp::species_name(i);if(name&&*name)return name;
+  }
+ }
+ for(int i=0;i<n;++i){
+  if(pgr_pvp::species_dex(i)==dex){
+   const char *name=pgr_pvp::species_name(i);if(name&&*name)return name;
+  }
+ }
+ return "#"+std::to_string(dex);
+}
+// Expire timed-out unconfirmed ids and re-verify the rest against live Shadow state on scan.
+void refresh_uncertain(){
+ const uint64_t now=clock_ms();
+ for(auto it=uncertain.begin();it!=uncertain.end();){
+  bool keep=now>=it->second&&now-it->second<kUncertainMs;
+  if(keep){try{if(purified_now(it->first))keep=false;}catch(const Failure&){}}
+  if(!keep){it=uncertain.erase(it);continue;}
+  ++it;
+ }
+}
 
 // ---------- Mass Purify ----------
 struct Batch {
@@ -583,16 +624,60 @@ struct Batch {
  Root rows,hold,promise;int total_rows=0,scan_index=0,index=0,skipped=0,shadow_null_skipped=0,filtered_skipped=0,completed=0;
  int64_t dust_cost=0,candy_cost=0;pgr_purify::Budget budget;
  std::vector<Facts> candidates;std::set<uint64_t> seen;std::vector<std::string> details;
+ struct NameSummary {int count=0;int64_t dust=0,candy=0;};
+ std::map<std::string,NameSummary> purifiable_by_name;
+ std::map<std::string,std::string> skipped_by_name;
  Facts sending;bool pending=false,canceled=false;
 };
 Batch batch;
+std::string batch_preview_text(){
+ std::string out="Purifiable: ";
+ if(batch.purifiable_by_name.empty())out+="none";
+ bool first=true;
+ for(const auto &kv:batch.purifiable_by_name){
+  if(!first)out+=", ";first=false;
+  out+=kv.first+" x"+std::to_string(kv.second.count)+" (dust "+std::to_string(kv.second.dust)
+     +", candy "+std::to_string(kv.second.candy)+")";
+ }
+ if(!batch.skipped_by_name.empty()){
+  out+="; Skipped: ";first=true;
+  for(const auto &kv:batch.skipped_by_name){
+   if(!first)out+=", ";first=false;
+   out+=kv.first+" ("+kv.second+")";
+  }
+ }
+ return out;
+}
+std::string batch_preview_names_json(){
+ std::string out="[";
+ bool first=true;
+ for(const auto &kv:batch.purifiable_by_name){
+  if(!first)out+=",";first=false;
+  out+="\""+escape(kv.first)+"\"";
+ }
+ return out+"]";
+}
 void publish(const std::string &phase,const std::string &message){
  batch.phase=phase;batch.last_event=clock_ms();
  std::string j="{\"kind\":\"batch-purify\",\"token\":"+std::to_string(batch.token)+",\"phase\":\""+phase+"\",\"message\":\""+escape(message)+"\",\"total\":"+std::to_string(batch.candidates.size())
   +",\"completed\":"+std::to_string(batch.completed)+",\"skipped\":"+std::to_string(batch.skipped)
   +",\"shadowNullSkipped\":"+std::to_string(batch.shadow_null_skipped)+",\"filteredSkipped\":"+std::to_string(batch.filtered_skipped)
   +",\"elapsedMs\":"+std::to_string(batch.started?clock_ms()-batch.started:0)
-  +",\"dustCost\":"+std::to_string(batch.dust_cost)+",\"candyCost\":"+std::to_string(batch.candy_cost)+"}";
+  +",\"dustCost\":"+std::to_string(batch.dust_cost)+",\"candyCost\":"+std::to_string(batch.candy_cost)
+  +",\"purifiable\":[";
+ bool first=true;
+ for(const auto &kv:batch.purifiable_by_name){
+  if(!first)j+=",";first=false;
+  j+="{\"name\":\""+escape(kv.first)+"\",\"count\":"+std::to_string(kv.second.count)
+    +",\"dustCost\":"+std::to_string(kv.second.dust)+",\"candyCost\":"+std::to_string(kv.second.candy)+"}";
+ }
+ j+="],\"skipReasons\":[";
+ first=true;
+ for(const auto &kv:batch.skipped_by_name){
+  if(!first)j+=",";first=false;
+  j+="{\"name\":\""+escape(kv.first)+"\",\"reason\":\""+escape(kv.second)+"\"}";
+ }
+ j+="]}";
  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","%s",j.c_str());emit("batch-purify",j);
 }
 bool active(){return batch.phase=="scanning"||batch.phase=="ready"||batch.phase=="running";}
@@ -618,51 +703,70 @@ void prepare(const pgr_purify::BatchConfig &cmd){
  }else{
   Root all(call(env.bag.get(),"get_AllPokemon"));require(bool(all),"Pokemon storage list unavailable");
   void *k=klass(all.get());const int n=boxed<int>(invoke(method(k,"get_Count",0),all.get()),"System.Int32");require(n>=0&&n<=30000,"Pokemon storage size");
-  void *pk=cls("Holoholo.Rpc","PokemonProto");
+  void *pk=pokemon_proto_class();require(pk,"PokemonProto class not found");
   batch.hold=Root(fn<void*(*)(void*,uintptr_t)>(exp("array_new"))(pk,uintptr_t(n)));require(bool(batch.hold),"storage copy");
   int zero=0;void *args[]={batch.hold.get(),&zero};invoke(method(k,"CopyTo",2),all.get(),args);batch.total_rows=n;
  }
  publish("scanning","Checking Shadow Pokemon, Stardust and candy");
 }
 Root row_at(int i){
- if(batch.rules.tag_id)return item(batch.rows,i);
- void *p=nullptr;memcpy(&p,static_cast<char*>(batch.hold.get())+0x20+size_t(i)*8,sizeof(p));
- return Root(p);
+ Root row;
+ if(batch.rules.tag_id){row=item(batch.rows,i);}
+ else{
+  void *p=nullptr;memcpy(&p,static_cast<char*>(batch.hold.get())+0x20+size_t(i)*8,sizeof(p));
+  row=Root(p);
+ }
+ if(!row.get())return row;
+ if(!object_is_class(row.get(),"Holoholo.Rpc.PokemonProto",pokemon_proto_class())){
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: expected Holoholo.Rpc.PokemonProto in %s row, got %s",
+      i,batch.rules.tag_id?"tagged":"untagged",object_type_name(row.get()).c_str());
+  return Root();
+ }
+ return row;
 }
 void scan(){
+ if(batch.scan_index==0)refresh_uncertain();
  const int64_t dust=dust_stock();
  int end=std::min(batch.scan_index+kScanStep,batch.total_rows);
- for(;batch.scan_index<end&&int(batch.candidates.size())<batch.cfg.max_purify;++batch.scan_index){
+ for(;batch.scan_index<end;++batch.scan_index){
   if(batch.rules.tag_id&&count(batch.rows,25000)!=batch.total_rows)throw Failure{"tag changed while scanning; preview again"};
   Root row=row_at(batch.scan_index);
   if(!row){++batch.filtered_skipped;++batch.skipped;
-   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: null entry (not PokemonProto)",batch.scan_index);continue;}
-  if(!object_is_class(row.get(),"Holoholo.Rpc.PokemonProto",pokemon_proto_class())){
-   std::string actual=object_type_name(row.get());++batch.filtered_skipped;++batch.skipped;
-   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: expected Holoholo.Rpc.PokemonProto, got %s",batch.scan_index,actual.c_str());continue;
-  }
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: null or non-PokemonProto entry",batch.scan_index);continue;}
   GatherSkip skip;Facts f=gather(row,batch.rules,&skip);
+  const std::string name=species_name_for_dex(f.species);
   if(skip.wrong_type||skip.shadow_null||skip.filtered){
    if(skip.shadow_null)++batch.shadow_null_skipped;else ++batch.filtered_skipped;
    ++batch.skipped;
    const char *why=skip.wrong_type?"not PokemonProto":skip.shadow_null?"shadow_ is null":skip.shadow_wrong_type?"shadow_ is not ShadowAttributesProto":"filtered";
-   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu %s",(unsigned long long)f.id,why);continue;
+   if(batch.skipped_by_name.find(name)==batch.skipped_by_name.end())batch.skipped_by_name[name]=why;
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu name=%s %s",(unsigned long long)f.id,name.c_str(),why);continue;
   }
-  if(!f.shadow&&!batch.rules.tag_id)continue;  // an untagged scan only considers Shadow Pokemon
+  if(!f.shadow&&!batch.rules.tag_id){
+   // Untagged bag-wide scan: not a Shadow Pokemon, remember the name for the skip list.
+   if(batch.skipped_by_name.find(name)==batch.skipped_by_name.end())batch.skipped_by_name[name]="Not a Shadow Pokemon";
+   continue;
+  }
   const char *why=verdict(f,batch.rules);
   if(!why&&!batch.seen.insert(f.id).second)why="Duplicate tag entry";
+  if(!why&&int(batch.candidates.size())>=batch.cfg.max_purify)why="Above preview limit";
   if(!why&&!batch.budget.reserve(f,dust,candy_stock(f.family),batch.cfg.min_dust,batch.cfg.min_candy))why="Stardust or candy would fall below the reserve";
   if(why){
-   ++batch.filtered_skipped;++batch.skipped;std::string label="#"+std::to_string(f.family);
-   if(batch.details.size()<12)batch.details.push_back(label+": "+why);
-   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu %s",(unsigned long long)f.id,why);continue;
+   ++batch.filtered_skipped;++batch.skipped;
+   if(batch.skipped_by_name.find(name)==batch.skipped_by_name.end())batch.skipped_by_name[name]=why;
+   if(batch.details.size()<24)batch.details.push_back(name+": "+why);
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu name=%s %s",(unsigned long long)f.id,name.c_str(),why);continue;
   }
   batch.candidates.push_back(f);batch.dust_cost+=f.dust_cost;batch.candy_cost+=f.candy_cost;
+  Batch::NameSummary &summary=batch.purifiable_by_name[name];
+  ++summary.count;summary.dust+=f.dust_cost;summary.candy+=f.candy_cost;
  }
- if(batch.scan_index>=batch.total_rows||int(batch.candidates.size())>=batch.cfg.max_purify){
+ if(batch.scan_index>=batch.total_rows){
   batch.rows.reset();batch.hold.reset();
-  std::string summary=batch.candidates.empty()?"No eligible Shadow Pokemon with available resources":"Preview ready; each Pokemon will be purified once";
-  for(const auto &d:batch.details)summary+="; Skipped "+d;
+  std::string summary=batch_preview_text();
+  const std::string names=batch_preview_names_json();
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","BagScan purifiable=%s candidates=%d skipped=%d shadowNull=%d details=%s",
+      names.c_str(),int(batch.candidates.size()),batch.skipped,batch.shadow_null_skipped,summary.c_str());
   publish("ready",summary);
  }else if(clock_ms()>batch.last_event+1000)publish("scanning","Checking Shadow Pokemon, Stardust and candy");
 }
@@ -691,20 +795,20 @@ void start_request(){
  pgr_purify::Budget one;
  if(!one.reserve(fresh,dust_stock(),candy_stock(fresh.family),batch.cfg.min_dust,batch.cfg.min_candy)){++batch.filtered_skipped;++batch.skipped;publish("running","Skipped: Stardust or candy would fall below the reserve");return;}
  if(!authorized(permission()))return;
- batch.sending=fresh;batch.since=clock_ms();batch.next=batch.since+kPaceMs;uncertain.insert(fresh.id);
+ batch.sending=fresh;batch.since=clock_ms();batch.next=batch.since+kPaceMs;mark_uncertain(fresh.id);
  batch.promise=send_purify(current);batch.pending=true;publish("running","Purifying Shadow Pokemon");
 }
 void poll_request(){
- if(promise_failed(batch.promise)){uncertain.erase(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.skipped;publish("error","Purify declined by the game; batch stopped");return;}
+ if(promise_failed(batch.promise)){clear_uncertain(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.skipped;publish("error","Purify declined by the game; batch stopped");return;}
  const int purify_status=purify_promise_status(batch.promise);
  if(purify_status==kPurifyErrorPokemonNotShadow){
   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","PurifyPokemonOutProto status=%d ErrorPokemonNotShadow; non-fatal skip id=%llu",
       purify_status,(unsigned long long)batch.sending.id);
-  uncertain.erase(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.skipped;
+  clear_uncertain(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.skipped;
   publish("running","Skipped: game reports Pokemon is not Shadow");return;
  }
  if(purified_now(batch.sending.id)){
-  uncertain.erase(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.completed;
+  clear_uncertain(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.completed;
   publish(batch.canceled?"stopped":"running",batch.canceled?"Stopped after the in-flight purify":"Purify confirmed in inventory");return;
  }
  require(clock_ms()<batch.since+kConfirmMs,"purify not confirmed; inspect Pokemon before retrying");
@@ -725,14 +829,14 @@ void auto_tick(const Permission &p){
  if(!p.auto_ok){if(!autop.pending)auto_reset();autop.faulted=autop.faulted&&p.autop.allowed;return;}
  if(autop.faulted){if(now<autop.next)return;autop.faulted=false;}
  if(autop.pending){
-  if(promise_failed(autop.promise)){uncertain.erase(autop.id);auto_reset();autop.next=now+kAutoFaultMs;auto_status("error","Auto-purify declined by the game; retrying later");return;}
+  if(promise_failed(autop.promise)){clear_uncertain(autop.id);auto_reset();autop.next=now+kAutoFaultMs;auto_status("error","Auto-purify declined by the game; retrying later");return;}
   const int purify_status=purify_promise_status(autop.promise);
   if(purify_status==kPurifyErrorPokemonNotShadow){
    __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","PurifyPokemonOutProto status=%d ErrorPokemonNotShadow; non-fatal auto skip id=%llu",
        purify_status,(unsigned long long)autop.id);
-   uncertain.erase(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Skipped: game reports Pokemon is not Shadow");return;
+   clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Skipped: game reports Pokemon is not Shadow");return;
   }
-  if(purified_now(autop.id)){uncertain.erase(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Purified a Shadow Pokemon");return;}
+  if(purified_now(autop.id)){clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Purified a Shadow Pokemon");return;}
   require(now<autop.since+kConfirmMs,"auto-purify not confirmed; inspect Pokemon");return;
  }
  if(now<autop.next||pgr_evolve_transfer_busy()||pgr_evolution_busy())return;
@@ -742,7 +846,7 @@ void auto_tick(const Permission &p){
  if(!autop.hold){
   Root all(call(env.bag.get(),"get_AllPokemon"));require(bool(all),"Pokemon storage list unavailable");
   void *k=klass(all.get());const int n=boxed<int>(invoke(method(k,"get_Count",0),all.get()),"System.Int32");require(n>=0&&n<=30000,"Pokemon storage size");
-  autop.hold=Root(fn<void*(*)(void*,uintptr_t)>(exp("array_new"))(cls("Holoholo.Rpc","PokemonProto"),uintptr_t(n)));require(bool(autop.hold),"storage copy");
+  autop.hold=Root(fn<void*(*)(void*,uintptr_t)>(exp("array_new"))(pokemon_proto_class(),uintptr_t(n)));require(bool(autop.hold),"storage copy");
   int zero=0;void *args[]={autop.hold.get(),&zero};invoke(method(k,"CopyTo",2),all.get(),args);autop.total=n;autop.index=0;
  }
  const int64_t dust=dust_stock();
@@ -763,7 +867,7 @@ void auto_tick(const Permission &p){
   if(!f.shadow||verdict(f,rules))continue;
   pgr_purify::Budget one;if(!one.reserve(f,dust,candy_stock(f.family),p.autop.min_dust,p.autop.min_candy))continue;
   if(!permission().auto_ok)return;
-  autop.id=f.id;autop.since=now;uncertain.insert(f.id);
+  autop.id=f.id;autop.since=now;mark_uncertain(f.id);
   autop.promise=send_purify(row);autop.pending=true;auto_status("running","Auto-purifying a Shadow Pokemon");return;
  }
  if(autop.index>=autop.total){auto_reset();autop.next=now+kAutoIdleMs;auto_status("idle","No eligible Shadow Pokemon to purify");}

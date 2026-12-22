@@ -1030,6 +1030,30 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
   out->valid=1;out->combat_active=1;
   out->hp=me.side.hp;out->max_hp=me.side.max_hp;out->energy=me.side.energy;out->shields=me.side.shields;
   out->foe_hp=foe.side.hp;out->foe_max_hp=foe.side.max_hp;out->foe_energy=foe.side.energy;out->foe_shields=foe.side.shields;
+  out->foe_type[0]=foe.side.type[0];out->foe_type[1]=foe.side.type[1];
+  out->active_type[0]=me.side.type[0];out->active_type[1]=me.side.type[1];
+  out->active_attack=me.side.attack;out->active_defense=me.side.defense;
+  out->active_fast_type=me.side.fast.type;out->active_fast_power=int(me.side.fast.power);
+  out->active_fast_energy=int(me.side.fast.energy);out->active_fast_ms=int(me.side.fast.seconds*1000+0.5);
+  for(int i=0;i<2;++i){const Move m=move_of(me.charged[i]);out->active_charge_type[i]=m.type;
+   out->active_charge_power[i]=int(m.power);out->active_charge_energy[i]=int(m.energy);out->active_charge_ms[i]=int(m.seconds*1000+0.5);}
+  // Surviving bench from the local actor's Roster map, for smart type-based switching.
+  if(void *roster=at<void*>(actor,off(klass(actor),"Roster"))){
+   each_entry(roster,[&](uint64_t id,void *pokemon_state){
+    if(id==active_id||out->bench_count>=PGR_GBL_BENCH_MAX||!pokemon_state)return;
+    SideInfo b;if(!side_from_state(pokemon_state,b)||b.side.hp<=0||b.side.max_hp<=0)return;
+    const int slot=out->bench_count++;
+    out->bench_index[slot]=slot;out->bench_id[slot]=id;
+    out->bench_hp[slot]=b.side.hp;out->bench_max_hp[slot]=b.side.max_hp;
+    out->bench_type[slot][0]=b.side.type[0];out->bench_type[slot][1]=b.side.type[1];
+    out->bench_attack[slot]=b.side.attack;out->bench_defense[slot]=b.side.defense;
+    out->bench_fast_type[slot]=b.side.fast.type;out->bench_fast_power[slot]=int(b.side.fast.power);
+    out->bench_fast_energy[slot]=int(b.side.fast.energy);out->bench_fast_ms[slot]=int(b.side.fast.seconds*1000+0.5);
+    const Move c=move_of(b.charged[0]);out->bench_charge_type[slot]=c.type;
+    out->bench_charge_power[slot]=int(c.power);out->bench_charge_energy[slot]=int(c.energy);
+    out->bench_charge_ms[slot]=int(c.seconds*1000+0.5);
+   });
+  }
   const int incoming=incoming_charged_id(foe);out->incoming_charged_id=incoming;
   pgr_tactics::Option options[2];
   for(int i=0;i<2;++i){options[i].move=move_of(me.charged[i]);options[i].ready=options[i].move.known&&me.side.energy>=options[i].move.energy;}

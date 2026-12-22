@@ -90,6 +90,7 @@ inline bool parse_auto(const char *data,size_t size,AutoConfig &out) {
 struct Facts {
     uint64_t id=0;
     int family=0,attack=-1,defense=-1,stamina=-1;
+    int species=0;
     int64_t dust_cost=-1,candy_cost=-1;
     bool is_egg=false,shadow=false,purified=false,favorite=false,unavailable=false,component=false,fused=false,
          training=false,escrow=false,deployed=false,buddy=false,costume=false,pvp_keep=false,tagged=true,uncertain=false;

@@ -16,6 +16,13 @@
 #include <time.h>
 #include <unistd.h>
 
+// Weak fallbacks keep focused host tests (which stub pgr_gbl) linkable; the strong
+// definitions live in gbl_autopvp.cpp in the full core.
+namespace pgr_gbl {
+__attribute__((weak)) const char *league_summary() { return ""; }
+__attribute__((weak)) const char *league_json() { return ""; }
+}  // namespace pgr_gbl
+
 namespace {
 
 constexpr const char *kStateFile = "pgrazor-gbl-state.json";
@@ -446,6 +453,10 @@ std::string pgr_gbl_status_json() {
     out += ",\"winCap\":" + std::to_string(plan.valid ? plan.win_cap : 0);
     out += ",\"lossCap\":" + std::to_string(plan.valid ? plan.loss_cap : 0);
     out += ",\"completedSets\":" + std::to_string(g_progress.completed_sets);
+    const char *leagues = pgr_gbl::league_json();
+    out += ",\"leagues\":";
+    out += (leagues && *leagues) ? leagues : "{}";
+    out += ",\"leagueSummary\":\"" + escape_json(pgr_gbl::league_summary()) + "\"";
     out += ",\"active\":";
     out += g_active ? "true" : "false";
     out += "}";

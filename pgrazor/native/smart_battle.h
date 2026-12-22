@@ -28,6 +28,7 @@ int pgr_smart_battle_dodge(void *const *displays,int count,int battle);
 
 // Read-only VNext BattleState telemetry for Auto PvP / Batch GBL. It never changes the
 // battle, options or party; it only snapshots the live state and the kPvp tactic choices.
+enum { PGR_GBL_BENCH_MAX = 5 };
 struct PgrGblTelemetry {
     uint32_t version;
     uint32_t size;
@@ -38,6 +39,22 @@ struct PgrGblTelemetry {
     int incoming_charged_id;
     int charge_choice;   // -2 unknown, -1 tap fast, 0 charge 1, 1 charge 2
     int shield_choice;   // -1 unknown, 0 keep shield, 1 use shield
+    // Smart switching inputs: live typings, active fast/charged moves and surviving bench.
+    int foe_type[2];
+    int active_type[2];
+    double active_attack, active_defense;
+    int active_fast_type, active_fast_power, active_fast_energy, active_fast_ms;
+    int active_charge_type[2], active_charge_power[2], active_charge_energy[2], active_charge_ms[2];
+    int bench_count;
+    int bench_index[PGR_GBL_BENCH_MAX];
+    uint64_t bench_id[PGR_GBL_BENCH_MAX];
+    int bench_hp[PGR_GBL_BENCH_MAX], bench_max_hp[PGR_GBL_BENCH_MAX];
+    int bench_type[PGR_GBL_BENCH_MAX][2];
+    double bench_attack[PGR_GBL_BENCH_MAX], bench_defense[PGR_GBL_BENCH_MAX];
+    int bench_fast_type[PGR_GBL_BENCH_MAX], bench_fast_power[PGR_GBL_BENCH_MAX];
+    int bench_fast_energy[PGR_GBL_BENCH_MAX], bench_fast_ms[PGR_GBL_BENCH_MAX];
+    int bench_charge_type[PGR_GBL_BENCH_MAX], bench_charge_power[PGR_GBL_BENCH_MAX];
+    int bench_charge_energy[PGR_GBL_BENCH_MAX], bench_charge_ms[PGR_GBL_BENCH_MAX];
 };
 
 // Installs the read-only VNext observers if needed (without enabling Smart battling) and
