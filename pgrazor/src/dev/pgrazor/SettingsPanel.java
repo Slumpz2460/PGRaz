@@ -812,6 +812,8 @@ final class SettingsPanel {
 
         LinearLayout tools = group(page, "Tools");
         launch(tools, "Mass Evolve", () -> BatchEvolutionSettings.show(activity));
+        launch(tools, "Mass Purify", () -> BatchPurifySettings.show(activity));
+        travel(tools, "Auto Showcase Enter", () -> BatchShowcaseSettings.show(activity));
         launch(tools, "Export owned Pokemon", () -> PokemonDumpSettings.request(activity));
         bulkTransferSwitch = switchRow(tools, "Bulk transfer any Pokémon"); bulkTransferSwitch.setChecked(Control.bulkTransferSpecials());
         bulkTransferSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.bulkTransferSpecials())return; Control.setBulkTransferSpecials(checked); host.refresh(); });
@@ -1029,6 +1031,8 @@ final class SettingsPanel {
         launch(tasks, "Friends", () -> FriendsDialog.show(activity));
         launch(tasks, "Trade", () -> TradeDialog.show(activity));
         launch(tasks, "Mass Evolve", () -> BatchEvolutionSettings.show(activity));
+        launch(tasks, "Mass Purify", () -> BatchPurifySettings.show(activity));
+        travel(tasks, "Auto Showcase Enter", () -> BatchShowcaseSettings.show(activity));
         LinearLayout research = group(page, "Field research");
         launch(research, "Research", () -> ResearchSettings.show(activity));
     }

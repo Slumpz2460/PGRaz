@@ -671,6 +671,55 @@
         "purpose": "erik name"
       }
     },
+    "batch_purify_cpp": {
+      "pokemon_get_shadow_rva": {
+        "kind": "rva",
+        "value": "188056796",
+        "purpose": "PokemonProto.get_Shadow method address (0xB3584DC, 0.441.2)"
+      }
+    },
+    "batch_showcase_cpp": {
+      "get_all_pokestops_rva": {
+        "kind": "rva",
+        "value": "179502344",
+        "purpose": "ContestService.GetAllPokestopsWithContests method address (0xAB2FD08, 0.441.2)"
+      },
+      "get_nearest_pokestops_rva": {
+        "kind": "rva",
+        "value": "179527700",
+        "purpose": "ContestService.GetNearestPokestopsWithContests method address (0xAB36014, 0.441.2)"
+      },
+      "select_best_pokemon_rva": {
+        "kind": "rva",
+        "value": "179516436",
+        "purpose": "ContestService.SelectBestEligiblePokemonInInventory method address (0xAB33414, 0.441.2)"
+      },
+      "fits_focuses_rva": {
+        "kind": "rva",
+        "value": "179504752",
+        "purpose": "ContestService.PokemonFitsContestFocusesV2 method address (0xAB30670, 0.441.2)"
+      },
+      "enter_pokemon_rva": {
+        "kind": "rva",
+        "value": "179517832",
+        "purpose": "ContestService.EnterPokemonInContest method address (0xAB33988, 0.441.2)"
+      },
+      "entry_limit_rva": {
+        "kind": "rva",
+        "value": "179491400",
+        "purpose": "ContestService.get_HasReachedPlayerEntryLimit method address (0xAB2D248, 0.441.2)"
+      },
+      "determine_active_rva": {
+        "kind": "rva",
+        "value": "179503876",
+        "purpose": "ContestUtils.DetermineActiveContest method address (0xAB30304, 0.441.2)"
+      },
+      "fort_id_from_contest_rva": {
+        "kind": "rva",
+        "value": "179500800",
+        "purpose": "ContestUtils.GetFortIdFromContestId method address (0xAB2F700, 0.441.2)"
+      }
+    },
     "buddy_emotion_cpp": {
       "ejbd_name": {
         "kind": "name",

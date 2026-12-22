@@ -179,6 +179,8 @@ final class SettingsSearch {
         put(DESCRIPTIONS, "Pokémon stats IV display", "Show IV details on the Pokémon stats screen.");
         put(DESCRIPTIONS, "Storage list IV display", "Show IV details in the Pokémon storage list.");
         put(DESCRIPTIONS, "Mass Evolve", "Evolve many Pokémon in one run.");
+        put(DESCRIPTIONS, "Mass Purify", "Purify many Shadow Pokémon in one run.");
+        put(DESCRIPTIONS, "Auto Showcase Enter", "Enter your best Pokémon into PokéStop Showcases: at most 5 at once, up to 50 attempts a day, optionally hopping timezones from Auckland and Sydney.");
         put(DESCRIPTIONS, "Export owned Pokemon", "Export owned Pokémon to JSON and PvPoke CSV.");
         put(DESCRIPTIONS, "Autopilot button", "Show the Autopilot button and status on the map.");
         put(DESCRIPTIONS, "Autopilot status", "Show the status pill under the Autopilot button. When off, it still shows while Autopilot is paused.");
@@ -280,6 +282,7 @@ final class SettingsSearch {
         put(SYNONYMS, "Coordinates & speed", "lat lon latitude longitude kmh walking speed");
         put(SYNONYMS, "World map", "map place search pin route");
         put(SYNONYMS, "Auto Rocket", "team go rocket grunt leader shadow invasion battle");
+        put(SYNONYMS, "Auto Showcase Enter", "showcase contest pokestop enter entry timezone auckland sydney new zealand teleport");
         put(SYNONYMS, "Auto Max", "max battle dynamax gigantamax power spot powerspot max particles mp station");
         put(SYNONYMS, "Auto Gym", "gym battle attack defender place team coins");
         put(SYNONYMS, "EZ Button Dailies", "daily tasks easy free box buddy hearts streak incense adventure");
