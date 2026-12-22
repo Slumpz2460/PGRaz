@@ -132,6 +132,10 @@ public final class GblActionBridge {
     }
 
     public static void reset() {
+        final long token;
+        final int mode, day, set;
+        synchronized (LOCK) { token = activeToken; mode = activeMode; day = selectedDay; set = selectedSet; }
+        logEntry("Stop", mode, day, set, token, "reset");
         ensureRegistered();
         try { nativeStopGblBatch(); } catch (Throwable ignored) { }
         synchronized (LOCK) {
@@ -326,6 +330,26 @@ public final class GblActionBridge {
         }
     }
 
+    private static void logEntry(String op, int mode, int day, int set, long token, String reason) {
+        boolean runtimeEnabled = false;
+        boolean foregroundGate = false;
+        try {
+            runtimeEnabled = Control.engine != null && Control.engine.enabled;
+            foregroundGate = Control.connected() && (Control.spoofing() || Control.active());
+        } catch (Throwable ignored) { }
+        int busyFlags = 0;
+        synchronized (LOCK) {
+            if (activeToken != 0) busyFlags |= 1;
+            if (registered) busyFlags |= 2;
+            if (prefsLoaded) busyFlags |= 4;
+        }
+        Log.i(TAG, op + " mode=" + mode + "(" + modeName(mode) + ") day=" + day + " set=" + set
+            + " sessionToken=" + token + " runtimeEnabled=" + runtimeEnabled
+            + " foregroundGate=" + foregroundGate + " busyFlags=0x" + Integer.toHexString(busyFlags)
+            + " guardReason=" + (reason == null ? "none" : reason)
+            + " CombatStateV2=n/a ICombatChallengeService=n/a");
+    }
+
     public static void show(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         ensureRegistered();
@@ -448,7 +472,18 @@ public final class GblActionBridge {
         };
 
         RadioGroup.OnCheckedChangeListener modeListener = (group, id) -> {
-            synchronized (LOCK) { if (!running()) selectedMode = id - 1; }
+            final int nextMode = id - 1;
+            final int day, set;
+            final long token;
+            final boolean changed;
+            synchronized (LOCK) {
+                changed = !running() && nextMode >= 0 && nextMode <= 3 && nextMode != selectedMode;
+                if (!running()) selectedMode = nextMode;
+                day = selectedDay;
+                set = selectedSet;
+                token = activeToken;
+            }
+            if (changed) logEntry("ModeChange", nextMode, day, set, token, "ui_mode_selection");
             refreshControls.run();
         };
         modeGroup.setOnCheckedChangeListener(modeListener);
@@ -483,9 +518,13 @@ public final class GblActionBridge {
                 try { day6Set5Wins = clamp(Integer.parseInt(d6Wins.getText().toString().trim()), 0, 5); }
                 catch (NumberFormatException ignored) { day6Set5Wins = 0; }
             }
-            if (selectedMode == MODE_OFF) return;
+            if (selectedMode == MODE_OFF) {
+                logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:mode_off");
+                return;
+            }
             Application app = Control.application();
             if (app == null) {
+                logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:game_context_unavailable");
                 Toast.makeText(activity, "Game context unavailable.", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -497,25 +536,37 @@ public final class GblActionBridge {
                 + ";day6_set5_wins=" + (customDay6Set5 ? day6Set5Wins : 0)
                 + ";day6_set5_losses=" + (customDay6Set5 ? 5 - day6Set5Wins : 5);
             final long token = freshToken();
+            logEntry("Start", selectedMode, selectedDay, selectedSet, token, "entry");
             boolean ok = false;
             try {
                 ok = nativeStartGblBatch(app.getFilesDir().getAbsolutePath(), account, dayKey,
                     selectedDay, selectedSet, selectedMode, token, options);
             } catch (Throwable failure) {
                 Log.w(TAG, "Start failed: " + failure);
+                logEntry("Start", selectedMode, selectedDay, selectedSet, token,
+                    "native_start_exception:" + failure.getClass().getSimpleName());
             }
             if (ok) {
                 synchronized (LOCK) { activeToken = token; activeMode = selectedMode; }
+                logEntry("Start", selectedMode, selectedDay, selectedSet, token, "started");
                 savePrefs(activity);
             } else {
+                logEntry("Start", selectedMode, selectedDay, selectedSet, token, "native_start_rejected");
                 Toast.makeText(activity, "Could not start Batch GBL.", Toast.LENGTH_SHORT).show();
             }
             refreshControls.run();
         });
 
         stop.setOnClickListener(v -> {
+            final long token;
+            final int mode, day, set;
+            synchronized (LOCK) { token = activeToken; mode = activeMode; day = selectedDay; set = selectedSet; }
+            logEntry("Stop", mode, day, set, token, "ui_stop");
             ensureRegistered();
-            try { nativeStopGblBatch(); } catch (Throwable failure) { Log.w(TAG, "Stop failed: " + failure); }
+            try { nativeStopGblBatch(); } catch (Throwable failure) {
+                Log.w(TAG, "Stop failed: " + failure);
+                logEntry("Stop", mode, day, set, token, "native_stop_exception:" + failure.getClass().getSimpleName());
+            }
             synchronized (LOCK) { activeToken = 0; activeMode = 0; }
             refreshControls.run();
         });
@@ -539,12 +590,19 @@ public final class GblActionBridge {
             if (text == null) return;
             JSONObject object = new JSONObject(text);
             boolean active = object.optBoolean("active", false);
+            long staleToken = 0;
+            int staleMode = 0, day = 0, set = 0;
             synchronized (LOCK) {
-                if (!active) {
+                if (!active && activeToken != 0) {
+                    staleToken = activeToken;
+                    staleMode = activeMode;
+                    day = selectedDay;
+                    set = selectedSet;
                     activeToken = 0;
                     activeMode = 0;
                 }
             }
+            if (staleToken != 0) logEntry("Stop", staleMode, day, set, staleToken, "native_status_inactive");
         } catch (Throwable ignored) { }
     }
 

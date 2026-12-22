@@ -5,6 +5,7 @@
 
 #include <android/log.h>
 #include <atomic>
+#include <cstdio>
 #include <mutex>
 #include <string>
 
@@ -42,6 +43,48 @@ void log_error(const char *message) {
 
 void log_info(const char *message) {
     __android_log_print(ANDROID_LOG_INFO, kTag, "%s", message ? message : "");
+}
+
+int json_int(const std::string &json, const char *key, int fallback) {
+    const std::string needle = std::string("\"") + key + "\":";
+    size_t at = json.find(needle);
+    if (at == std::string::npos) return fallback;
+    at += needle.size();
+    while (at < json.size() && (json[at] == ' ' || json[at] == '\t')) ++at;
+    bool negative = false;
+    if (at < json.size() && json[at] == '-') { negative = true; ++at; }
+    int value = 0;
+    bool digits = false;
+    while (at < json.size() && json[at] >= '0' && json[at] <= '9' && value < 1000000) {
+        value = value * 10 + (json[at] - '0');
+        ++at;
+        digits = true;
+    }
+    if (!digits) return fallback;
+    return negative ? -value : value;
+}
+
+void gbl_status_day_set(int &day, int &set) {
+    const std::string status = pgr_gbl_status_json();
+    day = json_int(status, "day", 0);
+    set = json_int(status, "set", 0);
+}
+
+void log_gbl_entry(const char *op, int mode, int day, int set, uint64_t session_token,
+                   const char *guard_reason, unsigned busy_flags = 0,
+                   const char *runtime_enabled = "unknown",
+                   const char *foreground_gate = "unknown") {
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "op=%s mode=%d day=%d set=%d sessionToken=%llu runtimeEnabled=%s "
+                  "foregroundGate=%s busyFlags=0x%x guardReason=%s CombatStateV2=n/a "
+                  "ICombatChallengeService=n/a",
+                  op ? op : "GBL", mode, day, set,
+                  static_cast<unsigned long long>(session_token),
+                  runtime_enabled ? runtime_enabled : "unknown",
+                  foreground_gate ? foreground_gate : "unknown",
+                  busy_flags, guard_reason ? guard_reason : "none");
+    log_info(line);
 }
 
 // C++ ActionCallback trampoline. Token is checked before any JNI work. No bridge
@@ -152,41 +195,84 @@ jint JNICALL native_set_gbl_bridge(JNIEnv *env, jclass, jobject bridge) {
 }
 
 void JNICALL native_set_gbl_mode(JNIEnv *, jclass, jint mode, jlong session_token) {
+    const int requested = int(mode);
+    int day = 0, set = 0;
+    gbl_status_day_set(day, set);
+    log_gbl_entry("ModeChange", requested, day, set, uint64_t(session_token), "entry");
     if (mode < 0 || mode > 3) mode = 0;
     g_mode.store(int(mode), std::memory_order_release);
     g_token.store(uint64_t(session_token), std::memory_order_release);
     pgr_gbl::set_mode(static_cast<pgr_gbl::Mode>(mode), uint64_t(session_token));
+    if (requested < 0 || requested > 3)
+        log_gbl_entry("ModeChange", int(mode), day, set, uint64_t(session_token),
+                      "early_return:invalid_mode_coerced_to_0");
+    else
+        log_gbl_entry("ModeChange", int(mode), day, set, uint64_t(session_token), "mode_applied",
+                      mode == 0 ? 0u : 1u);
 }
 
 jboolean JNICALL native_start_gbl_batch(JNIEnv *env, jclass, jstring data_dir,
                                         jstring account_id, jstring day_key,
                                         jint start_day, jint start_set, jint mode,
                                         jlong session_token, jstring options) {
-    if (!env) return JNI_FALSE;
+    log_gbl_entry("Start", int(mode), int(start_day), int(start_set), uint64_t(session_token),
+                  "entry");
+    if (!env) {
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "early_return:null_jni_env");
+        return JNI_FALSE;
+    }
     clear_pending(env);
     const std::string dir = jstring_utf(env, data_dir);
     const std::string account = jstring_utf(env, account_id);
     const std::string day = jstring_utf(env, day_key);
     const std::string opts = jstring_utf(env, options);
-    if (session_token <= 0) return JNI_FALSE;
-    if (mode < 0 || mode > 3) return JNI_FALSE;
-    if (start_day < 1 || start_day > 6 || start_set < 1 || start_set > 5) return JNI_FALSE;
-    if (dir.empty()) return JNI_FALSE;
+    if (session_token <= 0) {
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "early_return:invalid_sessionToken");
+        return JNI_FALSE;
+    }
+    if (mode < 0 || mode > 3) {
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "early_return:invalid_mode");
+        return JNI_FALSE;
+    }
+    if (start_day < 1 || start_day > 6 || start_set < 1 || start_set > 5) {
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "early_return:invalid_day_or_set");
+        return JNI_FALSE;
+    }
+    if (dir.empty()) {
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "early_return:empty_data_dir");
+        return JNI_FALSE;
+    }
     const bool ok = pgr_gbl_start(dir, account, day, int(start_day), int(start_set),
                                   int(mode), uint64_t(session_token), opts);
     clear_pending(env);
     if (ok) {
         g_mode.store(int(mode), std::memory_order_release);
         g_token.store(uint64_t(session_token), std::memory_order_release);
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "started", 1u);
+    } else {
+        log_gbl_entry("Start", int(mode), int(start_day), int(start_set),
+                      uint64_t(session_token), "pgr_gbl_start_rejected");
     }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 void JNICALL native_stop_gbl_batch(JNIEnv *env, jclass) {
+    int day = 0, set = 0;
+    gbl_status_day_set(day, set);
+    const uint64_t token = g_token.load(std::memory_order_acquire);
+    log_gbl_entry("Stop", 0, day, set, token, "entry",
+                  token ? 1u : 0u);
     pgr_gbl_stop();
     g_mode.store(0, std::memory_order_release);
     g_token.store(0, std::memory_order_release);
-    clear_pending(env);
+    if (env) clear_pending(env);
+    log_gbl_entry("Stop", 0, day, set, token, "stopped");
 }
 
 jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {

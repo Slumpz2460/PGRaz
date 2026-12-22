@@ -5,11 +5,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <time.h>
 #include <utility>
 #include <vector>
+
+// Weak reference keeps focused host tests linkable without liblog. The game
+// core links liblog, so the production symbol resolves normally.
+extern "C" int __android_log_print(int, const char *, const char *, ...)
+    __attribute__((weak, format(printf, 3, 4)));
 
 // Optional strong symbol supplied by batch_gbl.cpp. The weak reference keeps this
 // translation unit usable in focused host tests without the full batch engine.
@@ -66,6 +73,52 @@ Telemetry g_last_telemetry{};
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_in_callback{false};
 std::vector<std::pair<Action, uint64_t>> g_matches_ended;
+std::string g_last_guard;
+
+const char *mode_name(Mode mode) {
+    switch (mode) {
+        case Mode::AUTO_WIN: return "AUTO_WIN";
+        case Mode::AUTO_LOSS: return "AUTO_LOSS";
+        case Mode::SCHEDULED: return "SCHEDULED";
+        default: return "OFF";
+    }
+}
+
+unsigned busy_flags_locked() {
+    unsigned flags = 0;
+    if (g_busy.load(std::memory_order_acquire)) flags |= 1u;
+    if (g_in_callback.load(std::memory_order_acquire)) flags |= 2u;
+    if (g_match.active) flags |= 4u;
+    if (g_match.ended) flags |= 8u;
+    if (g_mode != Mode::OFF) flags |= 16u;
+    if (g_token != 0) flags |= 32u;
+    return flags;
+}
+
+void log_entry(const char *op, Mode mode, uint64_t token, const char *guard_reason,
+               unsigned busy_flags, int day = 0, int set = 0,
+               const char *runtime_enabled = "unknown",
+               const char *foreground_gate = "unknown") {
+    if (!__android_log_print) return;
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "op=%s mode=%d(%s) day=%d set=%d sessionToken=%llu runtimeEnabled=%s "
+                  "foregroundGate=%s busyFlags=0x%x guardReason=%s CombatStateV2=n/a "
+                  "ICombatChallengeService=n/a",
+                  op ? op : "GBL", int(mode), mode_name(mode), day, set,
+                  static_cast<unsigned long long>(token),
+                  runtime_enabled ? runtime_enabled : "unknown",
+                  foreground_gate ? foreground_gate : "unknown", busy_flags,
+                  guard_reason ? guard_reason : "none");
+    __android_log_print(4, "PGRazorGBL", "%s", line);
+}
+
+void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
+    const std::string key = std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + reason;
+    if (g_last_guard == key) return;
+    g_last_guard = key;
+    log_entry("Guard", mode, token, reason, busy_flags_locked());
+}
 
 void clear_match_locked() {
     g_match = MatchState{};
@@ -133,18 +186,31 @@ void set_action_callback(ActionCallback cb, void *user_data) {
 }
 
 void set_mode(Mode mode, uint64_t session_token) {
+    const int requested = int(mode);
     if (mode != Mode::OFF && mode != Mode::AUTO_WIN && mode != Mode::AUTO_LOSS &&
         mode != Mode::SCHEDULED) {
         mode = Mode::OFF;
     }
-    std::lock_guard<std::mutex> lock(g_mu);
-    const bool changed = g_mode != mode || g_token != session_token;
-    g_mode = mode;
-    g_token = session_token;
-    if (mode == Mode::OFF || changed) {
-        clear_match_locked();
-        g_busy.store(false, std::memory_order_release);
+    bool changed = false;
+    unsigned flags = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        changed = g_mode != mode || g_token != session_token;
+        g_mode = mode;
+        g_token = session_token;
+        if (mode == Mode::OFF || changed) {
+            clear_match_locked();
+            g_busy.store(false, std::memory_order_release);
+        }
+        g_last_guard.clear();
+        flags = busy_flags_locked();
     }
+    const bool invalid = int(mode) != requested;
+    const char *op = mode == Mode::OFF ? "Stop" : "ModeChange";
+    const char *reason = invalid ? "early_return:invalid_mode_coerced" :
+                         mode == Mode::OFF ? "stop_mode_off" :
+                         changed ? "start_or_mode_change" : "mode_unchanged";
+    log_entry(op, mode, session_token, reason, flags, 0, 0, "n/a", "n/a");
 }
 
 Mode mode() {
@@ -185,13 +251,31 @@ bool deliver_action(Action action, uint64_t session_token) {
     if (action == Action::NONE) return false;
     ActionCallback cb = nullptr;
     void *user_data = nullptr;
+    bool rejected = false;
+    Mode current_mode = Mode::OFF;
+    unsigned flags = 0;
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        if (session_token == 0 || g_token != session_token || g_mode == Mode::OFF) return false;
-        cb = g_callback;
-        user_data = g_callback_user;
+        current_mode = g_mode;
+        if (session_token == 0 || g_token != session_token || g_mode == Mode::OFF) {
+            rejected = true;
+            flags = busy_flags_locked();
+        } else {
+            cb = g_callback;
+            user_data = g_callback_user;
+            flags = busy_flags_locked();
+        }
     }
-    if (!cb) return false;
+    if (rejected) {
+        log_entry("Action", current_mode, session_token,
+                  "early_return:stale_token_or_mode_off", flags);
+        return false;
+    }
+    if (!cb) {
+        log_entry("Action", current_mode, session_token,
+                  "early_return:callback_missing", flags);
+        return false;
+    }
     g_in_callback.store(true, std::memory_order_release);
     g_busy.store(true, std::memory_order_release);
     cb(action, session_token, user_data);
@@ -229,6 +313,7 @@ void reset_for_test() {
         g_shield_policy = true;
         g_last_telemetry = Telemetry{};
         clear_match_locked();
+        g_last_guard.clear();
     }
     g_busy.store(false, std::memory_order_release);
     g_in_callback.store(false, std::memory_order_release);
@@ -237,9 +322,19 @@ void reset_for_test() {
 
 void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     (void)metadata;
-    if (!tid) return;
+    if (!tid) {
+        Mode m; uint64_t t; unsigned f;
+        { std::lock_guard<std::mutex> lock(g_mu); m = g_mode; t = g_token; f = busy_flags_locked(); }
+        log_entry("Guard", m, t, "early_return:null_owner_tid", f);
+        return;
+    }
     const uint64_t now = clock_ms();
-    if (!now) return;
+    if (!now) {
+        Mode m; uint64_t t; unsigned f;
+        { std::lock_guard<std::mutex> lock(g_mu); m = g_mode; t = g_token; f = busy_flags_locked(); }
+        log_entry("Guard", m, t, "early_return:clock_unavailable", f);
+        return;
+    }
 
     Mode active_mode;
     uint64_t token;
@@ -253,9 +348,13 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         if (active_mode == Mode::OFF || token == 0) {
             g_match.active = false;
             g_busy.store(false, std::memory_order_release);
+            log_guard_locked("early_return:mode_off_or_zero_sessionToken", active_mode, token);
             return;
         }
-        if (g_match.last_tick && now >= g_match.last_tick && now - g_match.last_tick < kTickMinMs) return;
+        if (g_match.last_tick && now >= g_match.last_tick && now - g_match.last_tick < kTickMinMs) {
+            log_guard_locked("early_return:tick_throttle", active_mode, token);
+            return;
+        }
         g_match.last_tick = now;
     }
 
@@ -313,13 +412,24 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     int completion_result = -1;
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_mode == Mode::OFF || g_token != token) return;
+        if (g_mode == Mode::OFF || g_token != token) {
+            log_guard_locked("early_return:session_changed", active_mode, token);
+            return;
+        }
         g_last_telemetry = telemetry;
         MatchState &m = g_match;
         if (!m.active) {
             if (!combat || host_stopping || host_failed) {
+                const char *reason = host_stopping ? "guard:combat_host_stopping" :
+                                     host_failed ? "guard:combat_host_failed" :
+                                     "guard:awaiting_CombatStateV2_or_ICombatChallengeService_telemetry";
+                log_guard_locked(reason, active_mode, token);
                 g_busy.store(false, std::memory_order_release);
                 return;
+            }
+            if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
+                log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
+                g_last_guard.clear();
             }
             m = MatchState{};
             m.active = true;
