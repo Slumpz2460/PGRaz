@@ -665,6 +665,52 @@ bool ui_battle_present() {
     }
 }
 
+// A manual leave/back/quit prompt (any open GUI whose name says quit, leave, surrender,
+// abandon, confirm or pause) pauses auto taps so the user can leave the battle cleanly.
+bool ui_manual_leave_prompt() {
+    static uint64_t checked_at = 0;
+    static bool cached = false;
+    const uint64_t now = clock_ms();
+    if (checked_at && now >= checked_at && now - checked_at < 400) return cached;
+    checked_at = now;
+    cached = false;
+    try {
+        ui_ensure_boot();
+        static void *gui = nullptr;
+        if (!gui) gui = ui_cls("Niantic.Holoholo.NUI", "GuiController");
+        if (!gui) return false;
+        static void *find = nullptr;
+        if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfTypeAll", 1);
+        void *args[] = {ui_type_object(gui)};
+        UiRoot arr(ui_invoke(find, nullptr, args));
+        if (!arr) return false;
+        const size_t n = ui_array_length(arr.get());
+        for (size_t i = 0; i < n && i < 64; ++i) {
+            void *o = ui_element(arr.get(), i);
+            if (!o || !ui_alive(o)) continue;
+            int32_t state = 0;
+            try {
+                state = ui_gui_state(o);
+            } catch (...) {
+                continue;
+            }
+            if (state != 2) continue;
+            std::string name = ui_typename(
+                ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(ui_klass(o)));
+            for (char &c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (name.find("quit") != std::string::npos || name.find("leave") != std::string::npos ||
+                name.find("surrender") != std::string::npos || name.find("abandon") != std::string::npos ||
+                name.find("confirm") != std::string::npos || name.find("pause") != std::string::npos) {
+                cached = true;
+                break;
+            }
+        }
+    } catch (...) {
+        cached = false;
+    }
+    return cached;
+}
+
 std::string ui_setup_league(uint64_t now) {
     UiRoot widget = ui_live(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget"));
     if (!widget) {
@@ -1128,6 +1174,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     const bool ui_battle = (!telemetry.valid && !telemetry.combat_active && !combat_scope) ?
                            ui_battle_present() : false;
     const bool combat = telemetry.valid || telemetry.combat_active || combat_scope || ui_battle;
+    const bool manual_leave_prompt = combat && ui_manual_leave_prompt();
 
     Action action = Action::NONE;
     bool report = false;
@@ -1198,6 +1245,13 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         } else if (m.active) {
             const bool want_win = active_mode == Mode::AUTO_WIN ||
                                   (active_mode == Mode::SCHEDULED && scheduled_win);
+            if (manual_leave_prompt) {
+                // Yield immediately while the user backs out or opens the quit prompt.
+                m.last_tap = now;
+                m.last_charge = now;
+                m.last_shield = now;
+                log_guard_locked("guard:manual_leave_prompt", active_mode, token);
+            } else {
             if (action == Action::NONE) {
                 uint64_t cooldown = 0;
                 action = choose_action(telemetry, want_win, shield_policy, m, now, cooldown);
@@ -1213,6 +1267,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 m.last_quit = now;
                 ++m.quit_attempts;
             } else if (action == Action::CLAIM_REWARD) m.last_claim = now;
+            }
         }
         }
     }

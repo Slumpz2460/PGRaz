@@ -77,6 +77,9 @@ public final class QuickMenu {
     private final ScrollView viewport;
     private TextView headerMark, headerTitle, headerCaption, headerClose;
     private LinearLayout hudOptionsPanel;
+    private LinearLayout hudOptionsToggle;
+    private TextView hudOptionsArrow;
+    private boolean hudOptionsExpanded;
     private Switch allOverlaysSwitch;
     private TextView walkLabel, autoThrowLabel, autoThrowValue, mapTapLabel, mapTapValue;
     private TextView shinyOnlyLabel, shinyOnlyValue, autoTransferLabel, autoTransferValue;
@@ -151,6 +154,7 @@ public final class QuickMenu {
         hudStatsValue = addValueBadge(hudRow);
         row(SETTINGS, "Settings", true, listener::onSettings, 0);
         hudOptionsPanel = createHudOptionsPanel();
+        hudOptionsToggle = createHudOptionsToggle();
         arrange();
         viewport=new ScrollView(activity);viewport.setFillViewport(false);
         viewport.addView(card,new ScrollView.LayoutParams(-1,-2));
@@ -161,6 +165,49 @@ public final class QuickMenu {
         parent.addView(root, new FrameLayout.LayoutParams(-1, -1));
         root.setVisibility(View.GONE);
         applyTheme();
+    }
+
+    private LinearLayout createHudOptionsToggle() {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(36));
+        row.setPadding(dp(14), dp(2), dp(8), dp(2));
+        row.setClickable(true);
+        row.setFocusable(true);
+        TextView label = SettingsUi.text(activity, "HUD options", (int) Theme.TYPE_META, Theme.muted());
+        label.setTypeface(Theme.medium());
+        label.setLetterSpacing(0.05f);
+        hudOptionLabels.add(label);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+        hudOptionsArrow = SettingsUi.text(activity, "⌄", (int) Theme.TYPE_BODY, Theme.accent());
+        hudOptionsArrow.setGravity(Gravity.CENTER);
+        row.addView(hudOptionsArrow, new LinearLayout.LayoutParams(dp(28), dp(32)));
+        row.setOnClickListener(v -> {
+            hudOptionsExpanded = !hudOptionsExpanded;
+            if (hudOptionsExpanded && hudOptionsPanel.getParent() == null) {
+                int index = card.indexOfChild(hudOptionsToggle);
+                if (index >= 0) card.addView(hudOptionsPanel, index + 1);
+            } else if (!hudOptionsExpanded && hudOptionsPanel.getParent() != null) {
+                card.removeView(hudOptionsPanel);
+            }
+            updateHudExpander();
+            if (isShowing()) card.post(this::position);
+        });
+        row.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, Theme.raised(), 10)));
+        updateHudExpander();
+        return row;
+    }
+
+    private void updateHudExpander() {
+        if (hudOptionsArrow != null) hudOptionsArrow.setText(hudOptionsExpanded ? "⌃" : "⌄");
+        if (hudOptionsToggle != null) {
+            hudOptionsToggle.setContentDescription("HUD options, "
+                + (hudOptionsExpanded ? "expanded" : "collapsed"));
+        }
+        if (hudOptionsPanel != null) {
+            hudOptionsPanel.setVisibility(hudOptionsExpanded ? View.VISIBLE : View.GONE);
+        }
     }
 
     private LinearLayout createHudOptionsPanel() {
@@ -427,7 +474,11 @@ public final class QuickMenu {
             if(category==expandedCategory){
                 for(int id:categoryItems.get(category)){
                     card.addView(rows.get(id));
-                    if(id==HUD_ENTRY_ID&&rows.get(id).getVisibility()==View.VISIBLE)card.addView(hudOptionsPanel);
+                    if(id==HUD_ENTRY_ID&&rows.get(id).getVisibility()==View.VISIBLE){
+                        updateHudExpander();
+                        card.addView(hudOptionsToggle);
+                        if(hudOptionsExpanded)card.addView(hudOptionsPanel);
+                    }
                 }
             }
         }
@@ -466,8 +517,10 @@ public final class QuickMenu {
         if(hidden!=appliedHidden){
             appliedHidden=hidden;
             for(int i=0;i<rows.size();i++)rows.get(i).setVisibility((hidden&visibilityBits.get(i))==0?View.VISIBLE:View.GONE);
+            boolean hudRowVisible = rows.get(HUD_ENTRY_ID).getVisibility() == View.VISIBLE;
+            if (hudOptionsToggle.getParent() != null) hudOptionsToggle.setVisibility(hudRowVisible ? View.VISIBLE : View.GONE);
             if (hudOptionsPanel.getParent() != null) {
-                hudOptionsPanel.setVisibility(rows.get(HUD_ENTRY_ID).getVisibility()==View.VISIBLE?View.VISIBLE:View.GONE);
+                hudOptionsPanel.setVisibility(hudRowVisible && hudOptionsExpanded ? View.VISIBLE : View.GONE);
             }
             refreshCategoryHeaders();
             if(isShowing())card.post(this::position);
@@ -533,6 +586,10 @@ public final class QuickMenu {
         refreshCategoryHeaders();
         for (TextView label : hudOptionLabels) label.setTextColor(hudOptionHeadings.contains(label)
             ? Theme.accent() : Theme.ink());
+        if (hudOptionsToggle != null) {
+            hudOptionsToggle.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, Theme.raised(), 10)));
+        }
+        updateHudExpander();
         hudOptionsPanel.setBackground(SettingsUi.shape(activity, Theme.raised(), 10, Theme.border()));
         applyScale(Control.uiScalePercent()/100f);
         updateHudOptions();
