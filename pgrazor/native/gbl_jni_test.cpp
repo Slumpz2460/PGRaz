@@ -87,6 +87,7 @@ extern "C" int __android_log_print(int, const char *, const char *, ...) { retur
 namespace pgr_gbl {
 bool token_current(uint64_t token) { return stub_mode_on && token == stub_token; }
 void set_mode(Mode, uint64_t) {}
+void set_shield_policy(bool) {}
 void set_action_callback(ActionCallback, void *) {}
 }  // namespace pgr_gbl
 

@@ -29,10 +29,6 @@ namespace {
 
 using namespace pgr_shared_meta;
 
-// Optional Auto PvP owner keeps the shared Rocket combat/minigame leaves active in GBL.
-extern "C" bool pgr_autopvp_busy() __attribute__((weak));
-bool gbl_auto_battle_active() { return pgr_autopvp_busy && pgr_autopvp_busy(); }
-
 template <typename T>
 const T *api_table(const void *p) {
     return static_cast<const T *>(p);
@@ -525,6 +521,13 @@ void emit_gym_cooldown(uint64_t tid) {
     transport_text_action(17, "Gym battle");
 }
 
+// GBL Auto PvP runs in the shared VNext combat UI, so its charged-move and minigame hooks
+// are gated the same way as a Rocket battle while an Auto PvP session is busy.
+extern "C" bool pgr_autopvp_busy(void) __attribute__((weak));
+bool gbl_auto_battle_active() {
+    return pgr_autopvp_busy != nullptr && pgr_autopvp_busy();
+}
+
 // Recompute and push Rocket Minigame policy (matches rocketMinigame.js:54).
 void sync_minigame_policy(uint64_t now) {
     const uint32_t caps = g_capabilities.load(std::memory_order_acquire);
@@ -558,8 +561,8 @@ void sync_minigame_policy(uint64_t now) {
         }
     }
 
-    // A Team Leader training battle (EZ Button Dailies) and an Auto PvP GBL match
-    // get the same VNext / minigame aid through the shared Rocket leaves.
+    // A Team Leader training battle (EZ Button Dailies) gets the same charged-attack help,
+    // and an active GBL Auto PvP session reuses the same VNext charged / minigame hooks.
     if (pgr_dailies_training_battle() || gbl_auto_battle_active()) scope_active = true;
     const bool mini_allowed = active_ok && !combat_failed && scope_active &&
                               ((rocket_mask & 2u) != 0) && (rem_ms > 0);
@@ -1444,8 +1447,7 @@ void refresh_leaf_gates(){
  if((caps&PGR_CBH_CAP_ROCKET_COMBAT)&&g_rocket_combat){g_rocket_combat->update(g_opts.rocket_mask,rocket,owner);pgr_rocket_combat_sample_v1 sample{};
   if(g_rocket_combat->sample(&sample)==0){rocket_active=sample.scope_active!=0;rocket_failed=sample.failed!=0;}else rocket_failed=true;}
  if((caps&PGR_CBH_CAP_BATTLES)&&g_battles)g_battles->update(g_opts.battle_mask,battle,rocket_active?1:0,owner);
- // The charged-attack minigame collector also helps in a Team Leader training battle (EZ Button Dailies)
- // and in Auto PvP GBL matches.
+ // The charged-attack minigame collector also helps in a Team Leader training battle (EZ Button Dailies).
  if((caps&PGR_CBH_CAP_ROCKET_MINIGAME)&&g_rocket_mini){bool on=active&&rocket&&!rocket_failed&&(rocket_active||pgr_dailies_training_battle()||gbl_auto_battle_active())&&(g_opts.rocket_mask&2);g_rocket_mini->update(on?1:0,on?int64_t(rocket):0);g_mini_active.store(on?1:0);}
 }
 int api_revoke();

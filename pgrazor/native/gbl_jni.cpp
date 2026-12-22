@@ -284,6 +284,11 @@ jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {
     return out;
 }
 
+void JNICALL native_set_gbl_shield_policy(JNIEnv *env, jclass, jboolean enabled) {
+    if (env) clear_pending(env);
+    pgr_gbl::set_shield_policy(enabled == JNI_TRUE);
+}
+
 const JNINativeMethod kMethods[] = {
     {const_cast<char *>("nativeSetGblBridge"), const_cast<char *>("(Ldev/pgrazor/GblActionBridge;)V"),
      reinterpret_cast<void *>(&native_set_gbl_bridge)},
@@ -296,6 +301,8 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void *>(&native_stop_gbl_batch)},
     {const_cast<char *>("nativeGetGblStatusJson"), const_cast<char *>("()Ljava/lang/String;"),
      reinterpret_cast<void *>(&native_get_gbl_status_json)},
+    {const_cast<char *>("nativeSetGblShieldPolicy"), const_cast<char *>("(Z)V"),
+     reinterpret_cast<void *>(&native_set_gbl_shield_policy)},
 };
 
 }  // namespace

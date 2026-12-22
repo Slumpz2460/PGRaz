@@ -52,8 +52,8 @@ public final class GblActionBridge {
     private static final int COORD_FAST = 0, COORD_CHARGE_1 = 1, COORD_CHARGE_2 = 2, COORD_SHIELD_YES = 3,
         COORD_SHIELD_NO = 4, COORD_BATTLE_MENU = 5, COORD_QUIT = 6, COORD_REWARD_DISMISS = 7;
     private static final double[][] DEFAULT_COORDS = {
-        {0.50, 0.82}, {0.35, 0.78}, {0.65, 0.78}, {0.65, 0.70},
-        {0.35, 0.70}, {0.92, 0.10}, {0.50, 0.78}, {0.50, 0.86}
+        {0.50, 0.86}, {0.32, 0.84}, {0.68, 0.84}, {0.68, 0.76},
+        {0.32, 0.76}, {0.93, 0.10}, {0.50, 0.80}, {0.50, 0.88}
     };
 
     /** Optional overlay/accessibility tap dispatcher. Coordinates are normalized 0..1. */
@@ -79,9 +79,9 @@ public final class GblActionBridge {
     private static int selectedMode = MODE_SCHEDULED;
     private static int selectedDay = 1, selectedSet = 1;
     private static boolean shieldPolicy = true, customDay6Set5 = false;
+    private static int day6Set5Wins = 0;
     private static boolean overlayEnabled = true;
     private static volatile boolean paused;
-    private static int day6Set5Wins = 0;
 
     private GblActionBridge() {
         if (coords == null || DEFAULT_COORDS == null) return;
@@ -101,6 +101,7 @@ public final class GblActionBridge {
                                                       long sessionToken, String options);
     private static native void nativeStopGblBatch();
     private static native String nativeGetGblStatusJson();
+    private static native void nativeSetGblShieldPolicy(boolean enabled);
 
     /** Binds this singleton to the native callback trampoline. Safe to call repeatedly. */
     public static void ensureRegistered() {
@@ -178,6 +179,8 @@ public final class GblActionBridge {
         loadPrefs(app);
         synchronized (LOCK) { shieldPolicy = enabled; }
         savePrefs(app);
+        ensureRegistered();
+        try { nativeSetGblShieldPolicy(enabled); } catch (Throwable ignored) { }
     }
 
     public static boolean tanking() {
@@ -342,11 +345,47 @@ public final class GblActionBridge {
         }
         Application app = Control.application();
         if (app == null) return;
+        int[] point = mapTap(app, x, y);
+        runInputTap(point[0], point[1]);
+    }
+
+    /** Maps normalized game coordinates into the safe content area, with aspect/Y-offset scaling. */
+    private static int[] mapTap(Application app, double x, double y) {
         int width = app.getResources().getDisplayMetrics().widthPixels;
         int height = app.getResources().getDisplayMetrics().heightPixels;
-        int px = Math.max(0, Math.min(width - 1, (int) Math.round(x * width)));
-        int py = Math.max(0, Math.min(height - 1, (int) Math.round(y * height)));
-        runInputTap(px, py);
+        int left = 0, top = 0, contentW = width, contentH = height;
+        try {
+            android.view.WindowManager wm =
+                (android.view.WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null && android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowMetrics metrics = wm.getCurrentWindowMetrics();
+                android.graphics.Rect bounds = metrics.getBounds();
+                width = bounds.width();
+                height = bounds.height();
+                android.graphics.Insets bars = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                left = bars.left;
+                top = bars.top;
+                contentW = Math.max(1, width - bars.left - bars.right);
+                contentH = Math.max(1, height - bars.top - bars.bottom);
+            } else if (wm != null) {
+                android.util.DisplayMetrics real = new android.util.DisplayMetrics();
+                wm.getDefaultDisplay().getRealMetrics(real);
+                width = real.widthPixels;
+                height = real.heightPixels;
+                contentW = width;
+                contentH = height;
+            }
+        } catch (Throwable ignored) { }
+        double ny = y;
+        double aspect = (double) contentH / Math.max(1, contentW);
+        if (y > 0.6) {
+            double extra = Math.max(0.0, aspect - (16.0 / 9.0));
+            ny = Math.min(0.98, y + extra * 0.18);
+        }
+        int px = Math.max(0, Math.min(width - 1, (int) Math.round(left + x * contentW)));
+        int py = Math.max(0, Math.min(height - 1, (int) Math.round(top + ny * contentH)));
+        return new int[]{px, py};
     }
 
     /** Shell input fallback. Runs only on the daemon input executor, never the UI thread. */
@@ -438,7 +477,8 @@ public final class GblActionBridge {
         synchronized (LOCK) {
             editor.putInt("mode", selectedMode).putInt("day", selectedDay).putInt("set", selectedSet)
                 .putBoolean("shieldPolicy", shieldPolicy).putBoolean("customDay6Set5", customDay6Set5)
-                .putInt("day6Set5Wins", day6Set5Wins).putBoolean("overlay_enabled", overlayEnabled);
+                .putInt("day6Set5Wins", day6Set5Wins)
+                .putBoolean("overlay_enabled", overlayEnabled);
         }
         editor.apply();
     }
@@ -661,54 +701,13 @@ public final class GblActionBridge {
                 logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:mode_off");
                 return;
             }
-            Application app = Control.application();
-            if (app == null) {
-                logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:game_context_unavailable");
-                Toast.makeText(activity, "Game context unavailable.", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            ensureRegistered();
-            String account = AccountProfiles.currentId();
-            if (account == null || account.isEmpty()) account = "local";
-            String dayKey = String.valueOf(BatchShowcasePolicy.dayKey(System.currentTimeMillis(), TimeZone.getDefault()));
-            String options = "shield=" + (shieldPolicy ? 1 : 0)
-                + ";day6_set5_wins=" + (customDay6Set5 ? day6Set5Wins : 0)
-                + ";day6_set5_losses=" + (customDay6Set5 ? 5 - day6Set5Wins : 5);
-            final long token = freshToken();
-            logEntry("Start", selectedMode, selectedDay, selectedSet, token, "entry");
-            boolean ok = false;
-            try {
-                ok = nativeStartGblBatch(app.getFilesDir().getAbsolutePath(), account, dayKey,
-                    selectedDay, selectedSet, selectedMode, token, options);
-            } catch (Throwable failure) {
-                Log.w(TAG, "Start failed: " + failure);
-                logEntry("Start", selectedMode, selectedDay, selectedSet, token,
-                    "native_start_exception:" + failure.getClass().getSimpleName());
-            }
-            if (ok) {
-                synchronized (LOCK) { activeToken = token; activeMode = selectedMode; }
-                paused = false;
-                logEntry("Start", selectedMode, selectedDay, selectedSet, token, "started");
-                savePrefs(activity);
-            } else {
-                logEntry("Start", selectedMode, selectedDay, selectedSet, token, "native_start_rejected");
-                Toast.makeText(activity, "Could not start Batch GBL.", Toast.LENGTH_SHORT).show();
-            }
+            boolean ok = startSession(activity);
+            if (!ok) Toast.makeText(activity, "Could not start Batch GBL.", Toast.LENGTH_SHORT).show();
             refreshControls.run();
         });
 
         stop.setOnClickListener(v -> {
-            final long token;
-            final int mode, day, set;
-            synchronized (LOCK) { token = activeToken; mode = activeMode; day = selectedDay; set = selectedSet; }
-            logEntry("Stop", mode, day, set, token, "ui_stop");
-            ensureRegistered();
-            try { nativeStopGblBatch(); } catch (Throwable failure) {
-                Log.w(TAG, "Stop failed: " + failure);
-                logEntry("Stop", mode, day, set, token, "native_stop_exception:" + failure.getClass().getSimpleName());
-            }
-            synchronized (LOCK) { activeToken = 0; activeMode = 0; }
-            paused = false;
+            stopSession();
             refreshControls.run();
         });
 

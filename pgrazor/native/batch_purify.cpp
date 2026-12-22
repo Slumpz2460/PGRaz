@@ -408,29 +408,44 @@ bool valid_shadow_pointer(const void *pointer){
  if(base&&size&&value>=base&&static_cast<uint64_t>(value-base)<size)return false;
  return true;
 }
-Root shadow_attributes(void *pokemon){
+struct ShadowProbe {
+ bool getter_null=false,getter_failed=false;
+ bool field_tried=false,field_null=false,field_failed=false;
+ bool offset_null=false,offset_rejected=false;
+ void *offset_raw=nullptr;
+};
+Root shadow_attributes(void *pokemon,ShadowProbe *probe=nullptr){
  if(!pokemon)return {};
  if(env.shadow_getter){
   void *method=env.shadow_getter;
   auto get_virtual=reinterpret_cast<void*(*)(void*,void*)>(dlsym(boot.handle,"il2cpp_object_get_virtual_method"));
   if(get_virtual){void *resolved=get_virtual(pokemon,method);if(resolved)method=resolved;}
-  try{Root shadow(invoke(method,pokemon));if(shadow)return shadow;}
-  catch(const Failure &e){
-   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow failed: %s; using shadow_ field",e.where);
+  try{
+   Root shadow(invoke(method,pokemon));
+   if(shadow)return shadow;
+   if(probe)probe->getter_null=true;
+  }catch(const Failure &e){
+   if(probe)probe->getter_failed=true;
+   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow failed: %s; using shadow_ field/offset fallback",e.where);
   }
  }
  if(env.shadow_field){
+  if(probe)probe->field_tried=true;
   try{
    void *raw=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(pokemon,env.shadow_field,&raw);
    if(raw)return Root(raw);
+   if(probe)probe->field_null=true;
   }catch(const Failure &e){
+   if(probe)probe->field_failed=true;
    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.shadow_ field read failed: %s; using offset",e.where);
   }
  }
  // Verified 0.441.2 fallback: PokemonProto.shadow_ at +0x118, read only for a non-null PokemonProto.
  void *raw=nullptr;memcpy(&raw,static_cast<const char*>(pokemon)+kPokemonShadowOffset,sizeof(raw));
- if(!raw)return {};
+ if(probe)probe->offset_raw=raw;
+ if(!raw){if(probe)probe->offset_null=true;return {};}
  if(!valid_shadow_pointer(raw)){
+  if(probe)probe->offset_rejected=true;
   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Ignoring invalid shadow_ pointer %p at +0x%zx",raw,kPokemonShadowOffset);
   return {};
  }
@@ -458,8 +473,23 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
  f.shadow=boxed<bool>(call(p.get(),"get_IsShadowPokemon"),"System.Boolean");
  if(!f.shadow||f.is_egg||!f.id)return f;
  if(!p.get()){if(skip)skip->filtered=true;f.shadow=false;return f;}
- Root shadow=shadow_attributes(p.get());
+ ShadowProbe probe;
+ Root shadow=shadow_attributes(p.get(),&probe);
  if(!shadow){
+  static uint64_t last_miss_ms=0;
+  const uint64_t now=clock_ms();
+  if(!last_miss_ms||now<last_miss_ms||now-last_miss_ms>=3000){
+   last_miss_ms=now;
+   std::string class_name="unknown";
+   try{class_name=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(klass(p.get())));}catch(const Failure&){}
+   const char *getter_state=!env.shadow_getter?"absent":probe.getter_failed?"error":probe.getter_null?"null":"returned";
+   const char *field_state=!env.shadow_field?"absent":probe.field_failed?"error":probe.field_null?"null":"returned";
+   const char *offset_state=probe.offset_rejected?"rejected":probe.offset_null?"null":"read";
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify",
+       "Shadow lookup miss id=%llu pokemon=%p class=%s getter=%s field=%s shadow_field=%p offset_0x%zx_raw=%p offset=%s",
+       (unsigned long long)f.id,p.get(),class_name.c_str(),getter_state,field_state,env.shadow_field,
+       kPokemonShadowOffset,probe.offset_raw,offset_state);
+  }
   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Skipping id=%llu: shadow_ is null",(unsigned long long)f.id);
   if(skip)skip->shadow_null=true;
   f.shadow=false;return f;

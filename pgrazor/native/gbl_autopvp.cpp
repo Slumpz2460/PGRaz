@@ -49,6 +49,7 @@ constexpr uint64_t kClaimCooldownMs = 900;
 constexpr uint64_t kEndGraceMs = 1400;
 constexpr uint64_t kWatchdogMs = 180000;
 constexpr uint64_t kGuardHeartbeatMs = 15000;
+constexpr uint64_t kTickThrottleLogMs = 5000;
 constexpr uint64_t kUiActionMs = 650;
 constexpr int64_t kGreatLeagueId = 1;
 
@@ -91,6 +92,7 @@ std::atomic<bool> g_in_callback{false};
 std::vector<std::pair<Action, uint64_t>> g_matches_ended;
 std::string g_last_guard;
 uint64_t g_last_guard_ms = 0;
+uint64_t g_last_tick_guard_ms = 0;
 std::map<std::string, uint64_t> g_guard_seen_ms;
 const PgrSharedMetadataOutput *g_metadata = nullptr;
 
@@ -132,8 +134,36 @@ void log_entry(const char *op, Mode mode, uint64_t token, const char *guard_reas
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
+std::string guard_key(const char *reason, Mode mode, uint64_t token) {
+    std::string text = reason ? reason : "none";
+    // Drop dynamic stage suffixes after ui_error: and after guard:<name> so stage
+    // oscillation cannot bypass the heartbeat throttle.
+    const std::string ui_error = "ui_error:";
+    size_t pos = text.find(ui_error);
+    if (pos != std::string::npos) {
+        if (pos > 0 && text[pos - 1] == ':') --pos;
+        text.erase(pos);
+    }
+    pos = text.find("guard:");
+    if (pos != std::string::npos) {
+        const size_t name = pos + 6;
+        const size_t end = text.find(':', name);
+        if (end != std::string::npos) text.erase(end);
+    }
+    if (text.empty()) text = "ui_error";
+    else if (text == "guard:") text = "guard";
+    return std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + text;
+}
+
+void clear_guard_state_locked() {
+    g_last_guard.clear();
+    g_last_guard_ms = 0;
+    g_last_tick_guard_ms = 0;
+    g_guard_seen_ms.clear();
+}
+
 void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
-    const std::string key = std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + reason;
+    const std::string key = guard_key(reason, mode, token);
     const uint64_t now = clock_ms();
     auto it = g_guard_seen_ms.find(key);
     if (it != g_guard_seen_ms.end() && it->second && now >= it->second &&
@@ -142,7 +172,7 @@ void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
     }
     if (g_guard_seen_ms.size() > 64) g_guard_seen_ms.clear();
     g_guard_seen_ms[key] = now;
-    g_last_guard = key;
+    g_last_guard = reason ? reason : "none";
     g_last_guard_ms = now;
     log_entry("Guard", mode, token, reason, busy_flags_locked());
 }
@@ -680,6 +710,52 @@ bool ui_battle_present() {
     }
 }
 
+// A manual leave/back/quit prompt (any open GUI whose name says quit, leave, surrender,
+// abandon, confirm or pause) pauses auto taps so the user can leave the battle cleanly.
+bool ui_manual_leave_prompt() {
+    static uint64_t checked_at = 0;
+    static bool cached = false;
+    const uint64_t now = clock_ms();
+    if (checked_at && now >= checked_at && now - checked_at < 400) return cached;
+    checked_at = now;
+    cached = false;
+    try {
+        ui_ensure_boot();
+        static void *gui = nullptr;
+        if (!gui) gui = ui_cls("Niantic.Holoholo.NUI", "GuiController");
+        if (!gui) return false;
+        static void *find = nullptr;
+        if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfTypeAll", 1);
+        void *args[] = {ui_type_object(gui)};
+        UiRoot arr(ui_invoke(find, nullptr, args));
+        if (!arr) return false;
+        const size_t n = ui_array_length(arr.get());
+        for (size_t i = 0; i < n && i < 64; ++i) {
+            void *o = ui_element(arr.get(), i);
+            if (!o || !ui_alive(o)) continue;
+            int32_t state = 0;
+            try {
+                state = ui_gui_state(o);
+            } catch (...) {
+                continue;
+            }
+            if (state != 2) continue;
+            std::string name = ui_typename(
+                ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(ui_klass(o)));
+            for (char &c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (name.find("quit") != std::string::npos || name.find("leave") != std::string::npos ||
+                name.find("surrender") != std::string::npos || name.find("abandon") != std::string::npos ||
+                name.find("confirm") != std::string::npos || name.find("pause") != std::string::npos) {
+                cached = true;
+                break;
+            }
+        }
+    } catch (...) {
+        cached = false;
+    }
+    return cached;
+}
+
 std::string ui_setup_league(uint64_t now) {
     UiRoot widget = ui_live(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget"));
     if (!widget) {
@@ -1066,10 +1142,27 @@ std::string gbl_ui_step(uint64_t token, uint64_t now) {
             if (!pass_stage.empty()) return ui_set_stage(pass_stage);
         }
 
-        // Set-result screen left open after the last match (missing class must not be fatal).
-        if (void *finish_cls = ui_cls_or_null("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController")) {
-            if (UiRoot finish = ui_screen(finish_cls, true)) {
-                if (ui_gui_state(finish.get()) == 2) {
+        // Set-result screen left open after the last match. Missing, inactive or throwing
+        // controllers must not poison the stage or block the league/queue steps below.
+        {
+            UiRoot finish;
+            try {
+                finish = ui_screen(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController"), true);
+            } catch (const UiFailure &) {
+                finish.reset();
+            } catch (...) {
+                finish.reset();
+            }
+            if (finish) {
+                int32_t state = 0;
+                try {
+                    state = ui_gui_state(finish.get());
+                } catch (const UiFailure &) {
+                    state = 0;
+                } catch (...) {
+                    state = 0;
+                }
+                if (state == 2) {
                     void *dismiss = ui_method_or_null(ui_klass(finish.get()), "Dismiss", 0);
                     if (dismiss) {
                         ui_invoke(dismiss, finish.get());
@@ -1226,9 +1319,7 @@ void set_mode(Mode mode, uint64_t session_token) {
             clear_ui_stage_locked();
             g_metadata = nullptr;
         }
-        g_last_guard.clear();
-        g_last_guard_ms = 0;
-        g_guard_seen_ms.clear();
+        clear_guard_state_locked();
         flags = busy_flags_locked();
     }
     const bool invalid = int(mode) != requested;
@@ -1340,9 +1431,7 @@ void reset_for_test() {
         g_last_telemetry = Telemetry{};
         clear_match_locked();
         clear_ui_stage_locked();
-        g_last_guard.clear();
-        g_last_guard_ms = 0;
-        g_guard_seen_ms.clear();
+        clear_guard_state_locked();
         g_metadata = nullptr;
     }
     g_busy.store(false, std::memory_order_release);
@@ -1381,7 +1470,11 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             return;
         }
         if (g_match.last_tick && now >= g_match.last_tick && now - g_match.last_tick < kTickMinMs) {
-            log_guard_locked("early_return:tick_throttle", active_mode, token);
+            if (!g_last_tick_guard_ms || now < g_last_tick_guard_ms ||
+                now - g_last_tick_guard_ms >= kTickThrottleLogMs) {
+                g_last_tick_guard_ms = now;
+                log_guard_locked("early_return:tick_throttle", active_mode, token);
+            }
             return;
         }
         g_match.last_tick = now;
@@ -1442,6 +1535,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     const bool ui_battle = (!telemetry.valid && !telemetry.combat_active && !combat_scope) ?
                            ui_battle_present() : false;
     const bool combat = telemetry.valid || telemetry.combat_active || combat_scope || ui_battle;
+    const bool manual_leave_prompt = combat && ui_manual_leave_prompt();
 
     Action action = Action::NONE;
     bool report = false;
@@ -1472,8 +1566,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             } else {
                 if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
                     log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
-                    g_last_guard.clear();
-                    g_last_guard_ms = 0;
+                    clear_guard_state_locked();
                 }
                 m = MatchState{};
                 m.active = true;
@@ -1515,6 +1608,13 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         } else if (m.active) {
             const bool want_win = active_mode == Mode::AUTO_WIN ||
                                   (active_mode == Mode::SCHEDULED && scheduled_win);
+            if (manual_leave_prompt) {
+                // Yield immediately while the user backs out or opens the quit prompt.
+                m.last_tap = now;
+                m.last_charge = now;
+                m.last_shield = now;
+                log_guard_locked("guard:manual_leave_prompt", active_mode, token);
+            } else {
             if (action == Action::NONE) {
                 uint64_t cooldown = 0;
                 action = choose_action(telemetry, want_win, shield_policy, m, now, cooldown);
@@ -1530,6 +1630,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 m.last_quit = now;
                 ++m.quit_attempts;
             } else if (action == Action::CLAIM_REWARD) m.last_claim = now;
+            }
         }
         }
     }
