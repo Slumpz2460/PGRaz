@@ -33,6 +33,7 @@ void sleep_ms(int ms) {
 }  // namespace
 
 void pgr_smart_battle_prepare(uint64_t, const PgrSharedMetadataOutput *) {}
+int pgr_smart_battle_pick_charge(void *const *, const bool *, int, int) { return -2; }
 int pgr_smart_battle_telemetry(PgrGblTelemetry *out) {
     if (!out || out->version != 1 || out->size != sizeof(PgrGblTelemetry)) return -1;
     *out = PgrGblTelemetry{};

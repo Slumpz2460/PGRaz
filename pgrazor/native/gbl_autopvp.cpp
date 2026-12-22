@@ -45,6 +45,9 @@ using namespace pgr_shared_meta;
 constexpr uint64_t kTickMinMs = 100;
 constexpr uint64_t kTapCooldownMs = 240;
 constexpr uint64_t kChargeCooldownMs = 900;
+constexpr uint64_t kChargeAttemptCooldownMs = 1500;  // dailies.cpp: re-check/pause window after a charged press
+constexpr uint64_t kChargeRecheckMs = 1500;
+constexpr uint64_t kFastTapPauseMs = 5000;
 constexpr uint64_t kShieldCooldownMs = 1600;
 constexpr uint64_t kQuitFirstDelayMs = 450;
 constexpr uint64_t kQuitRetryMinMs = 1800;
@@ -82,6 +85,8 @@ struct MatchState {
     uint64_t last_tick = 0;
     uint64_t last_tap = 0;
     uint64_t last_charge = 0;
+    uint64_t charge_ms = 0;       // last charged-move press (dailies.cpp charge_ms)
+    bool charge_check = false;    // 1500 ms re-check of the pressed display (dailies.cpp charge_check)
     uint64_t last_shield = 0;
     uint64_t last_switch = 0;
     uint64_t last_quit = 0;
@@ -252,9 +257,12 @@ void log_decision_locked(const char *decision, int energy, int shield_prompt, in
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
+void clear_pressed_charge();
+
 void clear_match_locked() {
     g_match = MatchState{};
     g_matches_ended.clear();
+    clear_pressed_charge();
 }
 
 void clear_ui_stage_locked();
@@ -287,6 +295,10 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
         }
         return Action::NONE;
     }
+    const bool charge_check_wait = m.charge_ms && now >= m.charge_ms &&
+                                   now - m.charge_ms < kChargeRecheckMs;
+    const bool fast_tap_pause = m.charge_ms && now >= m.charge_ms &&
+                                now - m.charge_ms < kFastTapPauseMs;
     if (t.valid) {
         // Shield prompt: the VNext observer reports an incoming charged move when
         // one is queued. One decision per incoming move, with a debounce.
@@ -297,14 +309,15 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
             return t.shield_choice > 0 ? Action::SHIELD_YES : Action::SHIELD_NO;
         }
         if (t.energy >= 0 && t.charge_choice >= 0 && t.charge_choice <= 1 &&
-            now - m.last_charge >= kChargeCooldownMs) {
+            !charge_check_wait && now - m.last_charge >= kChargeAttemptCooldownMs) {
             cooldown = kChargeCooldownMs;
             return t.charge_choice == 0 ? Action::CHARGE_1 : Action::CHARGE_2;
         }
     }
     // Tap the fast-attack zone when no charged move is selected (or the state is
-    // not readable yet but combat is active).
-    if (now - m.last_tap >= kTapCooldownMs) {
+    // not readable yet but combat is active). Never cut into the charged move
+    // minigame for 5000 ms after a press (same as dailies.cpp / Rocket).
+    if (!fast_tap_pause && now - m.last_tap >= kTapCooldownMs) {
         cooldown = kTapCooldownMs;
         return Action::TAP_FAST;
     }
@@ -413,6 +426,15 @@ struct UiRoot {
     }
     explicit operator bool() const { return get() != nullptr; }
 };
+
+// Rooted charged-attack display pressed last, guarded by its own mutex so set/clear from the
+// Unity owner tick and mode resets cannot free a handle that is in use.
+std::mutex g_pressed_mu;
+UiRoot g_pressed_charge;
+void clear_pressed_charge() {
+    std::lock_guard<std::mutex> lock(g_pressed_mu);
+    g_pressed_charge.reset();
+}
 
 void *ui_klass(void *o) {
     ui_require(o != nullptr, "null object");
@@ -731,22 +753,119 @@ void ui_click_panel(void *panel) {
     ui_invoke_delegate(handler, "OnClick");
 }
 
-std::string ui_panel_text(void *panel) {
-    if (!panel) return {};
-    void *field = ui_find_field(ui_klass(panel), "Text");
-    if (!field) return {};
-    void *text_object = ui_read<void *>(panel, field);
-    if (!text_object) return {};
+std::string ui_text_component_value(void *component) {
+    if (!component || !ui_alive(component)) return {};
     try {
-        std::string value = ui_text(ui_call(text_object, "get_text"));
-        if (!value.empty()) return value;
+        return ui_text(ui_call(component, "get_text"));
     } catch (const UiFailure &) {
+    } catch (...) {
     }
+    return {};
+}
+
+// Text of a component or any UnityEngine.UI.Text / TextMeshPro child, like dailies.cpp
+// component_text(). Game builds rename the panel fields, but the label text component stays.
+std::string ui_component_text(void *component) {
+    if (!component || !ui_alive(component)) return {};
+    std::string direct = ui_text_component_value(component);
+    if (!direct.empty()) return direct;
     try {
-        return ui_text(text_object);
+        void *go = ui_call(component, "get_gameObject");
+        void *target = go ? go : component;
+        static const char *text_classes[][2] = {
+            {"UnityEngine.UI", "Text"},
+            {"TMPro", "TMP_Text"},
+            {"TMPro", "TextMeshProUGUI"}};
+        for (const auto &pair : text_classes) {
+            void *k = ui_cls_or_null(pair[0], pair[1]);
+            if (!k) continue;
+            try {
+                UiRoot type(ui_type_object(k));
+                bool inactive = false;
+                void *args[] = {type.get(), &inactive};
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentInChildren", 2)) {
+                    std::string value = ui_text_component_value(ui_invoke(m, target, args));
+                    if (!value.empty()) return value;
+                }
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentInChildren", 1)) {
+                    std::string value = ui_text_component_value(ui_invoke(m, target, args));
+                    if (!value.empty()) return value;
+                }
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentsInChildren", 2)) {
+                    UiRoot arr(ui_invoke(m, target, args));
+                    if (arr) {
+                        const size_t n = ui_array_length(arr.get());
+                        for (size_t i = 0; i < n && i < 16; ++i) {
+                            std::string value = ui_text_component_value(ui_element(arr.get(), i));
+                            if (!value.empty()) return value;
+                        }
+                    }
+                }
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentsInChildren", 1)) {
+                    UiRoot arr(ui_invoke(m, target, args));
+                    if (arr) {
+                        const size_t n = ui_array_length(arr.get());
+                        for (size_t i = 0; i < n && i < 16; ++i) {
+                            std::string value = ui_text_component_value(ui_element(arr.get(), i));
+                            if (!value.empty()) return value;
+                        }
+                    }
+                }
+            } catch (const UiFailure &) {
+            } catch (...) {
+            }
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+std::string ui_text_field_or_component(void *object, void *field) {
+    if (!object || !field) return {};
+    try {
+        const std::string type =
+            ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(field));
+        void *value = ui_read<void *>(object, field);
+        if (!value) return {};
+        if (type == "System.String") return ui_text(value);
+        return ui_component_text(value);
     } catch (const UiFailure &) {
         return {};
+    } catch (...) {
+        return {};
     }
+}
+
+std::string ui_panel_text(void *panel) {
+    if (!panel) return {};
+    try {
+        const char *field_names[] = {"Text", "text", "Label", "label", "Title", "title",
+                                    "leagueName", "LeagueName", "displayName", "DisplayName",
+                                    "nameText", "NameText", "name", "Name"};
+        for (const char *name : field_names) {
+            void *field = ui_find_field(ui_klass(panel), name);
+            if (!field) continue;
+            std::string value = ui_text_field_or_component(panel, field);
+            if (!value.empty()) return value;
+        }
+        std::string component = ui_component_text(panel);
+        if (!component.empty()) return component;
+        if (void *data_field = ui_find_field(ui_klass(panel), "data")) {
+            void *data = ui_read<void *>(panel, data_field);
+            if (data) {
+                const char *data_names[] = {"displayName", "DisplayName", "name", "Name", "title", "Title"};
+                for (const char *name : data_names) {
+                    void *field = ui_find_field(ui_klass(data), name);
+                    if (!field) continue;
+                    std::string value = ui_text_field_or_component(data, field);
+                    if (!value.empty()) return value;
+                }
+            }
+        }
+    } catch (const UiFailure &) {
+    } catch (...) {
+    }
+    return {};
 }
 
 bool ui_panel_future(void *panel) {
@@ -816,18 +935,28 @@ bool ui_manual_leave_prompt() {
 }
 
 bool ui_object_active(void *o) {
-    if (!o) return false;
+    if (!o || !ui_alive(o)) return false;
     try {
-        if (void *m = ui_method_or_null(ui_klass(o), "get_activeInHierarchy", 0))
-            return ui_unbox<bool>(ui_invoke(m, o));
+        void *k = ui_klass(o);
+        void *go_cls = ui_cls_or_null("UnityEngine", "GameObject");
+        if (go_cls && ui_fn<bool (*)(void *, void *)>(g_boot.meta.class_is_assignable_from)(go_cls, k)) {
+            if (void *m = ui_method_or_null(k, "get_activeInHierarchy", 0))
+                return ui_unbox<bool>(ui_invoke(m, o));
+        }
+        if (void *go = ui_call(o, "get_gameObject")) {
+            if (void *m = ui_method_or_null(ui_klass(go), "get_activeInHierarchy", 0))
+                return ui_unbox<bool>(ui_invoke(m, go));
+        }
     } catch (const UiFailure &) {
+    } catch (...) {
     }
     try {
         if (void *m = ui_method_or_null(ui_klass(o), "get_activeSelf", 0))
             return ui_unbox<bool>(ui_invoke(m, o));
     } catch (const UiFailure &) {
     }
-    return true;
+    // Unknown component state must never look active (that would mark unlocked leagues locked).
+    return false;
 }
 
 bool ui_read_int_list(void *list, std::vector<int> &out) {
@@ -1133,11 +1262,11 @@ std::string ui_setup_league(uint64_t now) {
             pgr_gbl_league::LeagueInfo info;
             info.label = ui_panel_text(panel);
             if (info.label.empty()) {
-                const char *name_fields[] = {"displayName", "DisplayName", "name", "Name", "text", "Text"};
+                const char *name_fields[] = {"displayName", "DisplayName", "name", "Name", "title", "Title"};
                 for (const char *name : name_fields) {
                     void *f = ui_find_field(ui_klass(panel), name);
                     if (!f) continue;
-                    try { info.label = ui_text(ui_read<void *>(panel, f)); } catch (const UiFailure &) {}
+                    info.label = ui_text_field_or_component(panel, f);
                     if (!info.label.empty()) break;
                 }
             }
@@ -1803,6 +1932,50 @@ void *native_class(int idx) {
     return const_cast<void *>(g_metadata->opt_classes[idx]);
 }
 
+void set_pressed_charge(void *object) {
+    std::lock_guard<std::mutex> lock(g_pressed_mu);
+    g_pressed_charge.reset();
+    if (object) g_pressed_charge = UiRoot(object);
+}
+
+// dailies.cpp 1500 ms re-check: true when the pressed display is still alive and reports
+// IsCharged. still=false with true means the energy was spent (press accepted).
+bool pressed_charge_still(bool &still) {
+    still = false;
+    std::lock_guard<std::mutex> lock(g_pressed_mu);
+    void *object = g_pressed_charge.get();
+    if (!object || !ui_alive(object)) return false;
+    void *charged_m = native_handle(H_RK_VN_CHARGED_M);
+    if (!charged_m) return false;
+    try {
+        still = ui_unbox<bool>(ui_invoke(charged_m, object));
+        return true;
+    } catch (const UiFailure &) {
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool native_input_blocked() {
+    if (!native_metadata_ready()) return false;
+    void *blocked_m = native_handle(H_RK_VN_BLOCKED_M);
+    if (!blocked_m) return false;
+    void *gui_cls = native_class(OC_RVUI);
+    if (!gui_cls) gui_cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
+    if (!gui_cls) return false;
+    ui_ensure_boot();
+    UiRoot gui = ui_live(gui_cls);
+    if (!gui) return false;
+    try {
+        return ui_unbox<bool>(ui_invoke(blocked_m, gui.get()));
+    } catch (const UiFailure &) {
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
 NativeDispatch native_dispatch_fast(uint64_t &out_ms) {
     NativeDispatch r;
     r.path = "vnext";
@@ -1847,36 +2020,54 @@ NativeDispatch native_dispatch_charge(int wanted_charge, uint64_t &out_ms) {
     void *button_field = native_handle(H_RK_VN_BUTTON);
     void *interactable_m = native_handle(H_RK_INTERACTABLE_M);
     const size_t n = ui_array_length(buttons.get());
-    UiRoot ready_objs[8];
-    void *ready_ptrs[8] = {nullptr};
+    UiRoot all_objs[8];
+    void *all_ptrs[8] = {nullptr};
+    bool ready_flags[8] = {false};
+    int ready_index[8] = {-1};
+    int all_n = 0;
     int ready_n = 0;
-    for (size_t i = 0; i < n && i < 16 && ready_n < 8; ++i) {
+    for (size_t i = 0; i < n && i < 16 && all_n < 8; ++i) {
         void *o = ui_element(buttons.get(), i);
         if (!o || !ui_alive(o)) continue;
-        bool charged = true, visible = true;
+        bool charged = true, visible = true, can_press = true;
         try {
+            if (!ui_object_active(o)) continue;
             if (charged_m) charged = ui_unbox<bool>(ui_invoke(charged_m, o));
             if (visible_m && charged) visible = ui_unbox<bool>(ui_invoke(visible_m, o));
         } catch (const UiFailure &) { continue; }
-        if (!charged || !visible) continue;
-        if (button_field) {
+        can_press = charged && visible;
+        if (can_press && button_field) {
             void *button = ui_read<void *>(o, button_field);
-            if (!button || !ui_alive(button)) continue;
-            if (interactable_m) {
-                try { if (!ui_unbox<bool>(ui_invoke(interactable_m, button))) continue; }
-                catch (const UiFailure &) { continue; }
+            if (!button || !ui_alive(button)) can_press = false;
+            else if (interactable_m) {
+                try { can_press = ui_unbox<bool>(ui_invoke(interactable_m, button)); }
+                catch (const UiFailure &) { can_press = false; }
             }
         }
-        ready_objs[ready_n] = UiRoot(o);
-        ready_ptrs[ready_n] = ready_objs[ready_n].get();
-        if (ready_ptrs[ready_n]) ++ready_n;
+        all_objs[all_n] = UiRoot(o);
+        all_ptrs[all_n] = all_objs[all_n].get();
+        ready_flags[all_n] = can_press && all_ptrs[all_n] != nullptr;
+        if (ready_flags[all_n]) ready_index[ready_n++] = all_n;
+        ++all_n;
     }
     if (ready_n <= 0) { r.detail = "vnext-charge-not-ready"; return r; }
-    int pick = wanted_charge;
-    if (pick < 0 || pick >= ready_n) pick = 0;
-    void *target = ready_ptrs[pick];
+    // Same Smart charge selection as dailies.cpp / Rocket: pgr_smart_battle_pick_charge
+    // answers -2 when Smart battling/tables are unavailable, -1 to keep fast attacking,
+    // or a display index to press. Fall back to the telemetry choice on -2 only.
+    const int smart = pgr_smart_battle_pick_charge(all_ptrs, ready_flags, all_n, PGR_TACTICS_TRAINING);
+    if (smart == -1) { r.detail = "smart-charge-hold"; return r; }
+    int pick = -1;
+    if (smart >= 0 && smart < all_n && ready_flags[smart]) pick = smart;
+    if (pick < 0) {
+        int idx = wanted_charge;
+        if (idx < 0 || idx >= ready_n) idx = 0;
+        pick = ready_index[idx];
+    }
+    if (pick < 0 || pick >= all_n) { r.detail = "vnext-charge-target-missing"; return r; }
+    void *target = all_ptrs[pick];
     if (!target) { r.detail = "vnext-charge-target-missing"; return r; }
     ui_invoke(charge_method, target);
+    try { set_pressed_charge(target); } catch (...) {}
     r.ok = true;
     r.detail = pick == 0 ? "charge-1-ok" : "charge-2-ok";
     out_ms = clock_ms();
@@ -2677,6 +2868,40 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     const bool combat = telemetry.valid || telemetry.combat_active || combat_scope || ui_battle;
     const bool manual_leave_prompt = combat && ui_manual_leave_prompt();
 
+    bool input_blocked = false;
+    if (combat && !manual_leave_prompt) {
+        try { input_blocked = native_input_blocked(); } catch (...) { input_blocked = false; }
+    }
+    // dailies.cpp 1500 ms re-check: if the pressed charged display is still charged (energy
+    // not spent / input held), clear the 5000 ms fast-tap pause so it is tried again.
+    bool charge_check_due = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        charge_check_due = g_match.active && g_match.charge_check && g_match.charge_ms && now >= g_match.charge_ms &&
+                           now - g_match.charge_ms >= kChargeRecheckMs;
+    }
+    if (charge_check_due) {
+        bool still = false;
+        const bool evaluated = pressed_charge_still(still);
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (g_mode == active_mode && g_token == token && g_match.active) {
+                MatchState &m = g_match;
+                m.charge_check = false;
+                if (evaluated && still) m.charge_ms = now > kFastTapPauseMs ? now - kFastTapPauseMs : 0;
+                if (__android_log_print) {
+                    const char *detail = evaluated ? (still ? "still_charged_retry" : "energy_spent")
+                                                   : "display_unavailable";
+                    log_decision_locked("CHARGE_CHECK", telemetry.energy,
+                                        telemetry.incoming_charged_id > 0 ? 1 : 0, telemetry.shield_choice,
+                                        0, "charge_check", 0.0, telemetry.foe_type[0], telemetry.foe_type[1],
+                                        0, detail, active_mode, token);
+                }
+            }
+        }
+        clear_pressed_charge();
+    }
+
     Action action = Action::NONE;
     bool report = false;
     bool awaiting_combat = false;
@@ -2687,6 +2912,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     double swap_score = 0.0;
     uint64_t swap_cooldown_ms = 0;
     const char *swap_why = "";
+    std::string skip_why;
     int swap_foe0 = telemetry.foe_type[0], swap_foe1 = telemetry.foe_type[1];
     int completion_result = -1;
     {
@@ -2750,6 +2976,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (!combat && m.last_claim && now >= m.last_claim && now - m.last_claim >= kClaimCooldownMs) {
                 g_matches_ended.emplace_back(Action::CLAIM_REWARD, token);
                 m = MatchState{};
+                clear_pressed_charge();
                 g_busy.store(false, std::memory_order_release);
             }
         } else if (m.active) {
@@ -2760,6 +2987,9 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 m.last_tap = now;
                 m.last_charge = now;
                 m.last_shield = now;
+                m.charge_ms = 0;
+                m.charge_check = false;
+                clear_pressed_charge();
                 log_guard_locked("guard:manual_leave_prompt", active_mode, token);
             } else {
             bool swap_wait = false;
@@ -2789,6 +3019,21 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (!do_swap && !swap_wait && action == Action::NONE) {
                 uint64_t cooldown = 0;
                 action = choose_action(telemetry, want_win, shield_policy, m, now, cooldown);
+                if (action == Action::NONE && (telemetry.valid || telemetry.combat_active)) {
+                    if (m.charge_ms && now >= m.charge_ms && now - m.charge_ms < kFastTapPauseMs)
+                        skip_why = "fast_tap_pause_after_charge";
+                    else if (m.charge_ms && now >= m.charge_ms && now - m.charge_ms < kChargeRecheckMs)
+                        skip_why = "charge_check_wait";
+                    else if (want_win && telemetry.valid && telemetry.charge_choice == -1)
+                        skip_why = "charge_not_optimal_yet";
+                    else if (want_win && telemetry.valid && telemetry.energy >= 0 &&
+                             (telemetry.charge_choice == -2 || telemetry.charge_choice > 1))
+                        skip_why = "charge_unknown";
+                    else if (now - m.last_tap < kTapCooldownMs)
+                        skip_why = "tap_cooldown";
+                    else
+                        skip_why = "no_ready_input";
+                }
             }
             if (action == Action::TAP_FAST && want_win && telemetry.valid && telemetry.bench_count > 0 &&
                 now >= m.swap_fail_until) {
@@ -2883,15 +3128,19 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     action = Action::NONE;
                 }
             }
+            if (input_blocked && (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2)) {
+                skip_why = "input_blocked";
+                action = Action::NONE;
+            }
             if (do_swap) {
                 // Swap replaces the fast tap for this tick; charge/shield still take priority.
             }
             else if (action == Action::TAP_FAST) m.last_tap = now;
-            else if (action == Action::CHARGE_1 || action == Action::CHARGE_2) m.last_charge = now;
+            else if (action == Action::CHARGE_1 || action == Action::CHARGE_2) {
+                // last_charge / charge_ms / charge_check are armed only after the native press succeeds.
+            }
             else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
-                m.last_shield = now;
-                if (telemetry.valid && telemetry.incoming_charged_id > 0)
-                    m.last_incoming = telemetry.incoming_charged_id;
+                // Shield cooldown is armed after the native call so a missing prompt is retried.
             }
             else if (action == Action::QUIT_MATCH) {
                 m.last_quit = now;
@@ -2996,21 +3245,65 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         // smart-battle metadata handles that the working Rocket path uses. No shell
         // input / InputManager.injectInputEvent is needed.
         const NativeDispatch native = dispatch_native_combat(action, telemetry);
-        if (__android_log_print) {
+        {
             std::lock_guard<std::mutex> lock(g_mu);
             if (g_mode == active_mode && g_token == token) {
-                if (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2 ||
-                    action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
-                    log_action_locked(action_name(action), native.path.empty() ? "native" : native.path.c_str(),
-                                      native.detail.empty() ? "unknown" : native.detail.c_str(), active_mode, token);
+                MatchState &m = g_match;
+                if (action == Action::CHARGE_1 || action == Action::CHARGE_2) {
+                    if (native.ok) {
+                        m.last_charge = now;
+                        m.charge_ms = now;
+                        m.charge_check = true;
+                    } else if (native.detail == "vnext-charge-not-ready" ||
+                               native.detail == "vnext-charge-buttons-missing" ||
+                               native.detail == "vnext-charge-target-missing" ||
+                               native.detail == "smart-charge-hold" ||
+                               native.detail == "vnext-gesture-disabled") {
+                        const uint64_t retry_backoff = kChargeAttemptCooldownMs > kTapCooldownMs
+                                                           ? kChargeAttemptCooldownMs - kTapCooldownMs : 0;
+                        m.last_charge = now > retry_backoff ? now - retry_backoff : 0;
+                        m.charge_check = false;
+                        clear_pressed_charge();
+                    } else {
+                        m.last_charge = now;
+                        clear_pressed_charge();
+                    }
+                } else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
+                    const bool prompt_missing = native.detail == "shield-modal-missing" ||
+                                                native.detail == "shield-modal-closed";
+                    if (native.ok) {
+                        m.last_shield = now;
+                        if (telemetry.valid && telemetry.incoming_charged_id > 0)
+                            m.last_incoming = telemetry.incoming_charged_id;
+                    } else if (prompt_missing) {
+                        const uint64_t retry_backoff = kShieldCooldownMs > kTapCooldownMs
+                                                           ? kShieldCooldownMs - kTapCooldownMs : 0;
+                        m.last_shield = now > retry_backoff ? now - retry_backoff : 0;
+                    } else {
+                        m.last_shield = now;
+                    }
                 }
-                log_decision_locked(action_name(action), telemetry.energy,
-                                    telemetry.incoming_charged_id > 0 ? 1 : 0, telemetry.shield_choice,
-                                    switch_timer_ms, native.path.empty() ? "native" : native.path.c_str(),
-                                    swap_score, telemetry.foe_type[0], telemetry.foe_type[1],
-                                    swap_cooldown_ms,
-                                    (native.detail.empty() ? (swap_why ? swap_why : "unknown") : native.detail).c_str(),
-                                    active_mode, token);
+                if (__android_log_print) {
+                    const uint64_t since_charge = m.last_charge && now >= m.last_charge ? now - m.last_charge : UINT64_MAX;
+                    const uint64_t since_shield = m.last_shield && now >= m.last_shield ? now - m.last_shield : UINT64_MAX;
+                    const uint64_t lock_charge = since_charge < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_charge : 0;
+                    const uint64_t lock_shield = since_shield < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_shield : 0;
+                    uint64_t log_switch_timer = std::max(lock_charge, lock_shield);
+                    if (telemetry.switch_timer_ms > 0 && uint64_t(telemetry.switch_timer_ms) > log_switch_timer)
+                        log_switch_timer = uint64_t(telemetry.switch_timer_ms);
+                    if (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2 ||
+                        action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
+                        log_action_locked(action_name(action), native.path.empty() ? "native" : native.path.c_str(),
+                                          native.detail.empty() ? "unknown" : native.detail.c_str(), active_mode, token);
+                    }
+                    const std::string detail = !native.detail.empty() ? native.detail
+                        : (!skip_why.empty() ? skip_why : (swap_why ? swap_why : "unknown"));
+                    log_decision_locked(action_name(action), telemetry.energy,
+                                        telemetry.incoming_charged_id > 0 ? 1 : 0, telemetry.shield_choice,
+                                        log_switch_timer, native.path.empty() ? "native" : native.path.c_str(),
+                                        swap_score, telemetry.foe_type[0], telemetry.foe_type[1],
+                                        swap_cooldown_ms, detail.c_str(), active_mode, token);
+                }
             }
         }
         // deliver_action re-checks the token; a changed token drops this action.
@@ -3019,9 +3312,10 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         // Stay decision: still emit the throttled log with energy/shield/switch timer.
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_mode == active_mode && g_token == token) {
+            const std::string detail = !skip_why.empty() ? skip_why : (swap_why ? swap_why : "none");
             log_decision_locked("STAY", telemetry.energy, telemetry.incoming_charged_id > 0 ? 1 : 0,
                                 telemetry.shield_choice, switch_timer_ms, "wait", swap_score,
-                                swap_foe0, swap_foe1, swap_cooldown_ms, swap_why, active_mode, token);
+                                swap_foe0, swap_foe1, swap_cooldown_ms, detail.c_str(), active_mode, token);
         }
     }
 }

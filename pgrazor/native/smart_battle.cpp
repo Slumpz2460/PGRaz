@@ -399,7 +399,7 @@ void *hook_grunt(void *self,int character,const void *m){
 // ---- In battle -------------------------------------------------------------------------------
 using Start=void(*)(void*,const void*);
 std::atomic<Start> gym_start_original{nullptr},vnext_start_original{nullptr};
-Root gym_ui,vnext_ui;
+Root gym_ui,vnext_ui,observed_state;
 void hook_gym_start(void *self,const void *m){
  gym_start_original.load(std::memory_order_acquire)(self,m);
  if(self&&owner.load(std::memory_order_acquire)==uint64_t(gettid())){try{gym_ui=Root(self);}catch(...){}}
@@ -518,6 +518,85 @@ void step_gym(uint64_t now){
 void *battle_state_of(void *control){
  void *director=at<void*>(control,typed(klass(control),"IBattleDirector"));if(!director)return nullptr;
  return call(director,"get_CurrentState");
+}
+bool alive_obj(void *o){
+ if(!o)return false;
+ static void *m=nullptr;
+ try{if(!m)m=method(cls("UnityEngine","Object"),"op_Implicit",1);void *args[]={o};return unbox<bool>(invoke(m,nullptr,args));}
+ catch(...){return false;}
+}
+// GBL does not open the Rocket swap UI, so SwapUIVNext.Start never runs. Find the live
+// CombatVNextGuiController (same class dailies.cpp uses) and read its battle state instead.
+void *active_vnext_control(){
+ static void *gui_class=nullptr;
+ if(!gui_class){try{gui_class=cls("Niantic.Holoholo.Combat.UI","CombatVNextGuiController");}catch(...){return nullptr;}}
+ if(!gui_class)return nullptr;
+ try{
+  void *find=method(cls("UnityEngine","Object"),"FindObjectsOfType",1);
+  Root type=type_object(gui_class);void *args[]={type.get()};
+  Root arr(invoke(find,nullptr,args));if(!arr)return nullptr;
+  const size_t n=fn<size_t(*)(void*)>(exp("array_length"))(arr.get());
+  for(size_t i=0;i<n&&i<16;++i){
+   void *o=reinterpret_cast<void**>(static_cast<char*>(arr.get())+32)[i];
+   if(!o||!alive_obj(o))continue;
+   bool active=true;
+   try{void *go=call(o,"get_gameObject");if(go)active=unbox<bool>(call(go,"get_activeInHierarchy"));}catch(...){}
+   if(active)return o;
+  }
+ }catch(...){}
+ return nullptr;
+}
+// Fallback field scan for BattleDirector / BattleState references when the obfuscated
+// field name is not "IBattleDirector" on the live controller.
+void *state_from_fields(void *obj,int depth){
+ if(!obj||depth>2)return nullptr;
+ void *k=nullptr;try{k=klass(obj);}catch(...){return nullptr;}
+ void *(*next)(void*,void**)=nullptr;
+ try{next=fn<void*(*)(void*,void**)>(exp("class_get_fields"));}catch(...){return nullptr;}
+ void *iter=nullptr;
+ for(int i=0;i<128;++i){
+  void *f=nullptr;try{f=next(k,&iter);}catch(...){break;}
+  if(!f)break;
+  try{
+   if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
+   void *ft=fn<void*(*)(void*)>(boot.meta.field_get_type)(f);
+   const std::string tn=typename_of(ft);
+   const bool director=tn.find("BattleDirector")!=std::string::npos;
+   const bool state_type=tn.find("BattleState")!=std::string::npos;
+   if(!director&&!state_type)continue;
+   void *tc=nullptr;try{tc=fn<void*(*)(void*)>(boot.meta.class_from_type)(ft);}catch(...){}
+   if(tc&&fn<bool(*)(void*)>(boot.meta.class_is_valuetype)(tc))continue;
+   void *value=at<void*>(obj,field_offset(f));if(!value)continue;
+   if(state_type){
+    try{const std::string cn=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(klass(value)));
+     if(cn.find("BattleState")!=std::string::npos)return value;}catch(...){}
+   }
+   if(director){
+    try{void *state=call(value,"get_CurrentState");if(state)return state;}catch(...){}
+   }
+   try{void *state=battle_state_of(value);if(state)return state;}catch(...){}
+   if(depth<2){void *state=state_from_fields(value,depth+1);if(state)return state;}
+  }catch(const Failure&){}
+  catch(...){}
+ }
+ return nullptr;
+}
+// Prefers the SwapUIVNext control (Rocket), then the live CombatVNextGuiController (GBL),
+// then the last BattleState forwarded by CombatHost's shared VNext observer.
+void *resolve_vnext_state(){
+ void *ui=vnext_ui.get();
+ if(ui&&alive_obj(ui)){
+  try{void *state=battle_state_of(ui);if(state)return state;}catch(...){}
+  try{void *state=state_from_fields(ui,0);if(state)return state;}catch(...){}
+ }
+ if(void *found=active_vnext_control()){
+  try{Root gui(found);
+   void *state=battle_state_of(gui.get());if(state)return state;
+   state=state_from_fields(gui.get(),0);if(state)return state;
+  }catch(...){}
+ }
+ try{void *state=observed_state.get();if(state)return state;}catch(...){}
+ return nullptr;
 }
 void *dict_first(void *dict){void *found=nullptr;each_entry(dict,[&](uint64_t,void *v){if(!found)found=v;});return found;}
 void *state_for(void *dict,uint64_t id){void *found=nullptr;each_entry(dict,[&](uint64_t key,void *v){if(key==id)found=v;});return found;}
@@ -878,6 +957,16 @@ bool side_from_state(void *st,SideInfo &out){
 }
 }  // namespace
 
+// Weakly called by CombatHost's shared VNext observer (combat_host.cpp). Roots the live
+// BattleState so GBL telemetry works even before SwapUIVNext.Start has ever run.
+extern "C" void pgr_smart_battle_observe_state(void *battle_state) {
+ if (!battle_state || !boot.runtime.gchandle_new) return;
+ try {
+  if (observed_state.get() != battle_state) observed_state = Root(battle_state);
+ } catch (...) {
+ }
+}
+
 bool pgr_smart_battle_enabled(){return enabled.load(std::memory_order_acquire)&&!fill_only.load(std::memory_order_acquire);}
 
 int pgr_smart_battle_pick_prompt(void *const *buttons,int count){
@@ -1061,8 +1150,7 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
  out->switch_timer_ms=0;out->guaranteed_faint=0;
  if(!initialized||!vf.display||!vf.pstate||!tables_ready())return 0;
  try{
-  void *ui=vnext_ui.get();if(!ui)return 0;
-  void *state=battle_state_of(ui);if(!state)return 0;
+  void *state=resolve_vnext_state();if(!state)return 0;
   void *sk=klass(state);
   void *received=fn<void*(*)(void*,const char*)>(boot.meta.class_get_field_from_name)(sk,"HasReceivedStateForBattle");
   if(received&&!at<bool>(state,field_offset(received)))return 0;
