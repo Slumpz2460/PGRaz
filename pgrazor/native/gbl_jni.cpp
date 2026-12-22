@@ -17,16 +17,22 @@ jobject g_bridge = nullptr;
 std::atomic<uint64_t> g_token{0};
 std::atomic<int> g_mode{0};
 
+void clear_pending(JNIEnv *env) {
+    if (env && env->ExceptionCheck()) env->ExceptionClear();
+}
+
+// Every string argument may be null: null and JNI failures become an empty string.
 std::string jstring_utf(JNIEnv *env, jstring value) {
     if (!value || !env) return {};
+    clear_pending(env);
     const char *chars = env->GetStringUTFChars(value, nullptr);
     if (!chars) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
+        clear_pending(env);
         return {};
     }
     std::string out(chars);
     env->ReleaseStringUTFChars(value, chars);
-    if (env->ExceptionCheck()) env->ExceptionClear();
+    clear_pending(env);
     return out;
 }
 
@@ -115,12 +121,13 @@ void dispatch_trampoline(pgr_gbl::Action action, uint64_t session_token, void *)
 
 jint JNICALL native_set_gbl_bridge(JNIEnv *env, jclass, jobject bridge) {
     if (!env) return 0;
+    clear_pending(env);
     jobject old = nullptr;
     jobject global = nullptr;
     if (bridge) {
         global = env->NewGlobalRef(bridge);
         if (!global) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
+            clear_pending(env);
             log_error("NewGlobalRef failed for GblActionBridge");
             return 0;
         }
@@ -129,8 +136,8 @@ jint JNICALL native_set_gbl_bridge(JNIEnv *env, jclass, jobject bridge) {
         jmethodID method = local_class ? env->GetMethodID(local_class, "dispatchAction", "(IJ)V") : nullptr;
         if (local_class) env->DeleteLocalRef(local_class);
         if (!method) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            env->DeleteGlobalRef(global);
+            clear_pending(env);
+            if (global) env->DeleteGlobalRef(global);
             log_error("GblActionBridge.dispatchAction(IJ)V missing; bridge rejected");
             return 0;
         }
@@ -156,13 +163,18 @@ jboolean JNICALL native_start_gbl_batch(JNIEnv *env, jclass, jstring data_dir,
                                         jint start_day, jint start_set, jint mode,
                                         jlong session_token, jstring options) {
     if (!env) return JNI_FALSE;
+    clear_pending(env);
     const std::string dir = jstring_utf(env, data_dir);
     const std::string account = jstring_utf(env, account_id);
     const std::string day = jstring_utf(env, day_key);
     const std::string opts = jstring_utf(env, options);
     if (session_token <= 0) return JNI_FALSE;
+    if (mode < 0 || mode > 3) return JNI_FALSE;
+    if (start_day < 1 || start_day > 6 || start_set < 1 || start_set > 5) return JNI_FALSE;
+    if (dir.empty()) return JNI_FALSE;
     const bool ok = pgr_gbl_start(dir, account, day, int(start_day), int(start_set),
                                   int(mode), uint64_t(session_token), opts);
+    clear_pending(env);
     if (ok) {
         g_mode.store(int(mode), std::memory_order_release);
         g_token.store(uint64_t(session_token), std::memory_order_release);
@@ -170,17 +182,19 @@ jboolean JNICALL native_start_gbl_batch(JNIEnv *env, jclass, jstring data_dir,
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
-void JNICALL native_stop_gbl_batch(JNIEnv *, jclass) {
+void JNICALL native_stop_gbl_batch(JNIEnv *env, jclass) {
     pgr_gbl_stop();
     g_mode.store(0, std::memory_order_release);
     g_token.store(0, std::memory_order_release);
+    clear_pending(env);
 }
 
 jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {
     if (!env) return nullptr;
+    clear_pending(env);
     const std::string status = pgr_gbl_status_json();
     jstring out = env->NewStringUTF(status.c_str());
-    if (!out && env->ExceptionCheck()) env->ExceptionClear();
+    if (!out) clear_pending(env);
     return out;
 }
 

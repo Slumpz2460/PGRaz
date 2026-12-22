@@ -69,6 +69,8 @@ public final class GblActionBridge {
         boolean tap(float x, float y);
     }
 
+    // coords must be initialized before INSTANCE: the constructor fills coords.
+    private static final double[][] coords = new double[DEFAULT_COORDS == null ? 0 : DEFAULT_COORDS.length][2];
     private static final Object LOCK = new Object();
     private static final GblActionBridge INSTANCE = new GblActionBridge();
     private static final ExecutorService INPUT = Executors.newSingleThreadExecutor(task -> {
@@ -76,7 +78,6 @@ public final class GblActionBridge {
         thread.setDaemon(true);
         return thread;
     });
-    private static final double[][] coords = new double[DEFAULT_COORDS.length][2];
     private static volatile boolean registered;
     private static volatile boolean prefsLoaded;
     private static volatile TapSink tapSink;
@@ -89,7 +90,11 @@ public final class GblActionBridge {
     private static int day6Set5Wins = 0;
 
     private GblActionBridge() {
-        for (int i = 0; i < coords.length; i++) {
+        if (coords == null || DEFAULT_COORDS == null) return;
+        int count = Math.min(coords.length, DEFAULT_COORDS.length);
+        for (int i = 0; i < count; i++) {
+            if (coords[i] == null || coords[i].length < 2) continue;
+            if (DEFAULT_COORDS[i] == null || DEFAULT_COORDS[i].length < 2) continue;
             coords[i][0] = DEFAULT_COORDS[i][0];
             coords[i][1] = DEFAULT_COORDS[i][1];
         }
@@ -108,6 +113,7 @@ public final class GblActionBridge {
         if (registered) return;
         synchronized (LOCK) {
             if (registered) return;
+            if (INSTANCE == null) return;
             try {
                 nativeSetGblBridge(INSTANCE);
                 registered = true;
@@ -165,8 +171,10 @@ public final class GblActionBridge {
     }
 
     private static void tapCoordinate(int index) {
+        if (coords == null || index < 0 || index >= coords.length) return;
         final double x, y;
         synchronized (LOCK) {
+            if (coords[index] == null || coords[index].length < 2) return;
             x = coords[index][0];
             y = coords[index][1];
         }
@@ -215,8 +223,10 @@ public final class GblActionBridge {
 
     private static void previewAction(Activity activity, int actionCode) {
         if (!(actionCode >= ACTION_TAP_FAST && actionCode <= ACTION_CLAIM_REWARD)) return;
+        if (ACTION_LABELS == null || actionCode - 1 >= ACTION_LABELS.length) return;
         enqueue(actionCode);
-        Toast.makeText(activity, "Test sent: " + ACTION_LABELS[actionCode - 1], Toast.LENGTH_SHORT).show();
+        String label = ACTION_LABELS[actionCode - 1];
+        Toast.makeText(activity, "Test sent: " + (label == null ? "action" : label), Toast.LENGTH_SHORT).show();
     }
 
     private static long freshToken() {
@@ -264,9 +274,14 @@ public final class GblActionBridge {
             shieldPolicy = p.getBoolean("shieldPolicy", true);
             customDay6Set5 = p.getBoolean("customDay6Set5", false);
             day6Set5Wins = clamp(p.getInt("day6Set5Wins", 0), 0, 5);
-            for (int i = 0; i < COORD_KEYS.length; i++) {
-                coords[i][0] = clamp((float) p.getFloat("x_" + COORD_KEYS[i], (float) DEFAULT_COORDS[i][0]), 0.0, 1.0);
-                coords[i][1] = clamp((float) p.getFloat("y_" + COORD_KEYS[i], (float) DEFAULT_COORDS[i][1]), 0.0, 1.0);
+            if (COORD_KEYS != null && coords != null && DEFAULT_COORDS != null) {
+                int count = Math.min(COORD_KEYS.length, Math.min(coords.length, DEFAULT_COORDS.length));
+                for (int i = 0; i < count; i++) {
+                    if (COORD_KEYS[i] == null || coords[i] == null || coords[i].length < 2) continue;
+                    if (DEFAULT_COORDS[i] == null || DEFAULT_COORDS[i].length < 2) continue;
+                    coords[i][0] = clamp((float) p.getFloat("x_" + COORD_KEYS[i], (float) DEFAULT_COORDS[i][0]), 0.0, 1.0);
+                    coords[i][1] = clamp((float) p.getFloat("y_" + COORD_KEYS[i], (float) DEFAULT_COORDS[i][1]), 0.0, 1.0);
+                }
             }
         }
         prefsLoaded = true;
@@ -280,9 +295,13 @@ public final class GblActionBridge {
             editor.putInt("mode", selectedMode).putInt("day", selectedDay).putInt("set", selectedSet)
                 .putBoolean("shieldPolicy", shieldPolicy).putBoolean("customDay6Set5", customDay6Set5)
                 .putInt("day6Set5Wins", day6Set5Wins);
-            for (int i = 0; i < COORD_KEYS.length; i++) {
-                editor.putFloat("x_" + COORD_KEYS[i], (float) coords[i][0])
-                    .putFloat("y_" + COORD_KEYS[i], (float) coords[i][1]);
+            if (COORD_KEYS != null && coords != null) {
+                int count = Math.min(COORD_KEYS.length, coords.length);
+                for (int i = 0; i < count; i++) {
+                    if (COORD_KEYS[i] == null || coords[i] == null || coords[i].length < 2) continue;
+                    editor.putFloat("x_" + COORD_KEYS[i], (float) coords[i][0])
+                        .putFloat("y_" + COORD_KEYS[i], (float) coords[i][1]);
+                }
             }
         }
         editor.apply();
@@ -327,11 +346,13 @@ public final class GblActionBridge {
         TextView modeLabel = new TextView(ui); modeLabel.setText("Mode"); body.addView(modeLabel);
         RadioGroup modeGroup = new RadioGroup(ui);
         String[] modeLabels = {"OFF", "AUTO_WIN (play to win)", "AUTO_LOSS (forfeit/tank)", "SCHEDULED (6-day plan)"};
-        for (int i = 0; i < modeLabels.length; i++) {
-            RadioButton rb = new RadioButton(ui);
-            rb.setId(i + 1);
-            rb.setText(modeLabels[i]);
-            modeGroup.addView(rb);
+        if (modeLabels != null) {
+            for (int i = 0; i < modeLabels.length; i++) {
+                RadioButton rb = new RadioButton(ui);
+                rb.setId(i + 1);
+                rb.setText(modeLabels[i]);
+                modeGroup.addView(rb);
+            }
         }
         body.addView(modeGroup);
 
@@ -566,23 +587,30 @@ public final class GblActionBridge {
             + "selected action without starting a set.");
         body.addView(help);
 
+        if (COORD_KEYS == null || coords == null) return;
         EditText[] xs = new EditText[COORD_KEYS.length];
         EditText[] ys = new EditText[COORD_KEYS.length];
+        if (xs == null || ys == null) return;
         for (int i = 0; i < COORD_KEYS.length; i++) {
+            if (xs.length <= i || ys.length <= i) break;
+            double cx = coords[i] != null && coords[i].length >= 2 ? coords[i][0] : 0.5;
+            double cy = coords[i] != null && coords[i].length >= 2 ? coords[i][1] : 0.5;
             TextView label = new TextView(ui);
-            label.setText(COORD_LABELS[i] + "  (x, y)");
+            String labelText = COORD_LABELS != null && i < COORD_LABELS.length ? COORD_LABELS[i] : COORD_KEYS[i];
+            label.setText(labelText + "  (x, y)");
             body.addView(label);
             LinearLayout row = new LinearLayout(ui);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            xs[i] = coordinateField(ui, "", coords[i][0]);
-            ys[i] = coordinateField(ui, "", coords[i][1]);
+            xs[i] = coordinateField(ui, "", cx);
+            ys[i] = coordinateField(ui, "", cy);
             row.addView(xs[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             row.addView(ys[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             body.addView(row);
         }
         TextView testLabel = new TextView(ui); testLabel.setText("Test action"); body.addView(testLabel);
         Spinner actionSpinner = new Spinner(ui);
-        actionSpinner.setAdapter(new ArrayAdapter<>(ui, android.R.layout.simple_spinner_dropdown_item, ACTION_LABELS));
+        actionSpinner.setAdapter(new ArrayAdapter<>(ui, android.R.layout.simple_spinner_dropdown_item,
+            ACTION_LABELS == null ? new String[0] : ACTION_LABELS));
         body.addView(actionSpinner);
         Button test = new Button(ui);
         test.setAllCaps(false);
@@ -595,9 +623,13 @@ public final class GblActionBridge {
             .setNegativeButton("Close", null).create();
         test.setOnClickListener(v -> {
             synchronized (LOCK) {
-                for (int i = 0; i < xs.length; i++) {
-                    coords[i][0] = parseCoordinate(xs[i], coords[i][0]);
-                    coords[i][1] = parseCoordinate(ys[i], coords[i][1]);
+                if (xs != null && ys != null && coords != null) {
+                    int count = Math.min(xs.length, Math.min(ys.length, coords.length));
+                    for (int i = 0; i < count; i++) {
+                        if (xs[i] == null || ys[i] == null || coords[i] == null || coords[i].length < 2) continue;
+                        coords[i][0] = parseCoordinate(xs[i], coords[i][0]);
+                        coords[i][1] = parseCoordinate(ys[i], coords[i][1]);
+                    }
                 }
             }
             savePrefs(activity);
@@ -610,9 +642,13 @@ public final class GblActionBridge {
         body.addView(sendTest);
         sendTest.setOnClickListener(v -> {
             synchronized (LOCK) {
-                for (int i = 0; i < xs.length; i++) {
-                    coords[i][0] = parseCoordinate(xs[i], coords[i][0]);
-                    coords[i][1] = parseCoordinate(ys[i], coords[i][1]);
+                if (xs != null && ys != null && coords != null) {
+                    int count = Math.min(xs.length, Math.min(ys.length, coords.length));
+                    for (int i = 0; i < count; i++) {
+                        if (xs[i] == null || ys[i] == null || coords[i] == null || coords[i].length < 2) continue;
+                        coords[i][0] = parseCoordinate(xs[i], coords[i][0]);
+                        coords[i][1] = parseCoordinate(ys[i], coords[i][1]);
+                    }
                 }
             }
             savePrefs(activity);
