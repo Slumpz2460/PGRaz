@@ -41,6 +41,16 @@ int main() {
     bare.label = "Remix 1750";
     finalize(bare);
     check(bare.cp_cap == 1750, "CP cap parsed from label");
+    LeagueInfo meta_types;
+    meta_types.label = "Great League";
+    meta_types.allowed_mask = type_bit(WATER); meta_types.rules_from_metadata = true;
+    finalize(meta_types);
+    check(meta_types.cp_cap == 1500 && meta_types.allowed_mask == type_bit(WATER),
+          "CP cap falls back to label when metadata only supplied types");
+    check(parse_cp_cap("Season 2026 Cup") == 0, "season year is not a CP cap");
+    check(parse_cp_cap("2025") == 0, "bare year is not a CP cap");
+    check(parse_cp_cap("Season 2026 (1500 CP)") == 1500, "explicit CP cap wins over year");
+    check(parse_cp_cap("2026 CP Cup") == 2026, "explicit CP context allows a number");
 
     // Priority: Master > Ultra > Great > open cup; locked/future/non-interactable skipped.
     LeagueInfo list[5];
@@ -67,15 +77,27 @@ int main() {
     check(eligible(c, gl), "under cap is eligible");
     c.cp = 1600;
     check(!eligible(c, gl), "over cap rejected");
+    c.cp = 1400;
     c.mega_evolved = true;
-    check(!eligible(c, gl), "mega still capped outside Mega editions");
+    check(!eligible(c, gl), "Mega-Evolved rejected when league does not allow Mega");
     LeagueInfo ml; ml.label = "Mega Edition Great"; finalize(ml);
     check(eligible(c, ml), "Mega-Evolved exempt in Mega edition");
+    c.mega_evolved = false;
+    c.cp = 1600;
+    check(!eligible(c, ml), "non-Mega still capped in Mega edition");
     LeagueInfo water_cup; water_cup.label = "Water Cup"; water_cup.cp_cap = 1500; water_cup.allowed_mask = type_bit(WATER); finalize(water_cup);
     TeamCandidate w = c; w.cp = 1200; w.mega_evolved = false; w.type[0] = WATER;
     check(eligible(w, water_cup), "allowed type passes cup");
     TeamCandidate fire = w; fire.type[0] = FIRE;
     check(!eligible(fire, water_cup), "disallowed type rejected");
+    LeagueInfo ban_cup = water_cup;
+    ban_cup.banned_species.push_back(65);
+    check(!eligible(w, ban_cup), "banned species rejected");
+    LeagueInfo form_cup = water_cup;
+    w.form = 1234;
+    form_cup.banned_forms.push_back(1234);
+    check(!eligible(w, form_cup), "banned form rejected");
+    w.form = 0;
 
     // Team weighting: PvP meta rank ahead of raw IV rank.
     TeamCandidate meta_mon = w; meta_mon.species_rank = 20; meta_mon.iv_rank = 3000;
@@ -85,6 +107,15 @@ int main() {
     int order[3] = {-1, -1, -1};
     const int n = rank_team(cands, 3, water_cup, order, 3);
     check(n == 2 && order[0] == 2 && order[1] == 1, "ranking filters cup and orders meta first");
+    // Unique-species leagues deduplicate by dex id even with different forms/CP.
+    TeamCandidate dedup[3] = {meta_mon, meta_mon, iv_mon};
+    dedup[1].form = 7; dedup[1].dex_id = 65;
+    dedup[0].species_rank = 20; dedup[1].species_rank = 25;
+    dedup[2].dex_id = 66; dedup[2].species = 66;
+    LeagueInfo unique_cup = water_cup; unique_cup.unique_species = true;
+    int uorder[3] = {-1, -1, -1};
+    const int un = rank_team(dedup, 3, unique_cup, uorder, 3);
+    check(un == 2 && uorder[0] == 0 && uorder[1] == 2, "unique species dedup keeps best form");
 
     // Type matrix: single resist (0.625) is not a hard block; double resist (0.390625) is.
     const int fire_type[2] = {FIRE, 0};
@@ -148,8 +179,25 @@ int main() {
     ctx.active_energy = 0;
     bench[1].type[0] = GRASS; bench[1].fast = move(GRASS, 10, 8, 1.0, false);
     bench[1].charged[0] = move(GRASS, 90, 60, 2.5, true); bench[1].hp = 30;
+    // Low-HP swaps still respect energy carryover unless the active is guaranteed to faint.
+    ctx.active_hp = 10;
+    ctx.active_energy = 46;
+    ctx.foe_hp = 40;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && std::strcmp(d.why, "energy carryover") == 0, "low HP still respects energy carryover");
+    ctx.active_energy = 0;
+    ctx.foe_hp = 140;
     d = decide(ctx, bench, 2, policy);
     check(d.swap_index == 0, "low HP allows panic swap to best bench");
+    // Live game switch timer blocks normal swaps but never a fainted forced switch.
+    ctx.active_hp = 120;
+    ctx.game_switch_timer_ms = 30000;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && d.cooldown_ms >= 30000 && std::strcmp(d.why, "game_switch_timer") == 0,
+          "game switch timer blocks normal swap");
+    ctx.active_hp = 0;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index == 0 && std::strcmp(d.why, "fainted") == 0, "fainted active bypasses switch timer");
 
     if (failures) { std::printf("gbl_policy_test: %d failure(s)\n", failures); return 1; }
     std::printf("gbl_policy_test: OK\n");

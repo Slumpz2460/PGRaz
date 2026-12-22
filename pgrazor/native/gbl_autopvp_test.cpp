@@ -63,6 +63,7 @@ extern "C" __attribute__((weak)) void pgr_gbl_report_match_end(int result) {
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Waddress"
+#include "pvp_rank.cpp"
 #include "gbl_autopvp.cpp"
 #pragma GCC diagnostic pop
 

@@ -45,6 +45,10 @@ struct PgrGblTelemetry {
     double active_attack, active_defense;
     int active_fast_type, active_fast_power, active_fast_energy, active_fast_ms;
     int active_charge_type[2], active_charge_power[2], active_charge_energy[2], active_charge_ms[2];
+    int foe_fast_type, foe_fast_power, foe_fast_energy, foe_fast_ms;
+    int foe_charge_type[2], foe_charge_power[2], foe_charge_energy[2], foe_charge_ms[2];
+    int switch_timer_ms;
+    int guaranteed_faint;
     int bench_count;
     int bench_index[PGR_GBL_BENCH_MAX];
     uint64_t bench_id[PGR_GBL_BENCH_MAX];

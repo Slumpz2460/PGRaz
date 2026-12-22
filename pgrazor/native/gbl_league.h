@@ -33,12 +33,15 @@ struct LeagueInfo {
     int cp_cap = 0;                  // 0 = no CP cap (Master-style)
     bool mega_allowed = false;       // Mega Evolutions legal in this league (Mega editions)
     uint32_t allowed_mask = 0;       // 0 = all types allowed
-    uint32_t banned_mask = 0;        // species/types banned
+    uint32_t banned_mask = 0;        // types banned
+    std::vector<int> banned_species; // banned dex ids (empty = none)
+    std::vector<int> banned_forms;   // banned form enum values (empty = none)
     bool unique_species = false;
     bool locked = false;
     bool interactable = true;
     bool future = false;
     bool rules_from_metadata = false;
+    bool cp_cap_known = false;       // live metadata actually supplied the CP cap
     int priority = 0;
 };
 
@@ -59,8 +62,11 @@ inline int parse_cp_cap(const std::string &text) {
         const bool cp_before = prefix.find("cp") != std::string::npos;
         const bool cp_after = suffix.find("cp") != std::string::npos;
         if (cp_before || cp_after) return value;
-        // A bare four-digit value in a league label is treated as a CP cap only at 500..5000.
-        if (value >= 500 && value <= 5000) return value;
+        // A bare number in a league/cup label can be a CP cap (for example "Remix 1750"), but
+        // season years (1900..2100) are rejected unless the text explicitly says CP.
+        const bool year_like = value >= 1900 && value <= 2100;
+        if (year_like) { i = j; continue; }
+        if (value >= 100 && value <= 10000) return value;
         i = j;
     }
     return 0;
@@ -71,16 +77,14 @@ inline int parse_cp_cap(const std::string &text) {
 inline void parse_label_fallback(LeagueInfo &info) {
     const std::string s = lower(info.label);
     if (s.empty()) return;
-    if (!info.rules_from_metadata) {
-        if (info.cp_cap <= 0) {
-            const int parsed = parse_cp_cap(info.label);
-            if (parsed > 0) info.cp_cap = parsed;
-            else if (s.find("master") != std::string::npos) info.cp_cap = 0;
-            else if (s.find("ultra") != std::string::npos) info.cp_cap = 2500;
-            else if (s.find("great") != std::string::npos) info.cp_cap = 1500;
-        }
-        if (s.find("mega") != std::string::npos) info.mega_allowed = true;
+    if (!info.cp_cap_known && info.cp_cap <= 0) {
+        const int parsed = parse_cp_cap(info.label);
+        if (parsed > 0) info.cp_cap = parsed;
+        else if (s.find("master") != std::string::npos) info.cp_cap = 0;
+        else if (s.find("ultra") != std::string::npos) info.cp_cap = 2500;
+        else if (s.find("great") != std::string::npos) info.cp_cap = 1500;
     }
+    if (!info.rules_from_metadata && s.find("mega") != std::string::npos) info.mega_allowed = true;
     // Cup type allow/ban hints are only a fallback: type words in the label name the cup.
     if (info.allowed_mask == 0 && info.banned_mask == 0) {
         static const char *const kTypeNames[kTypeCount] = {
@@ -163,6 +167,8 @@ inline std::string rules_text(const LeagueInfo &info) {
         bbuf[8] = 0;
         out += bbuf;
     }
+    if (!info.banned_species.empty()) out += ",banned-species=" + std::to_string(info.banned_species.size());
+    if (!info.banned_forms.empty()) out += ",banned-forms=" + std::to_string(info.banned_forms.size());
     if (info.unique_species) out += ",species-dedup";
     out += ")";
     return out;
@@ -193,8 +199,9 @@ inline int pvp_iv_position(int species_index, int league, int attack, int defens
 }
 
 struct TeamCandidate {
-    int species = 0;
-    int dex_id = 0;
+    int species = 0;       // snapshot index for pvp_rank
+    int dex_id = 0;        // game HoloPokemonId / pokedex number
+    int form = 0;          // PokemonDisplayProto.Form value
     bool shadow = false;
     bool mega_evolved = false;
     bool mega_capable = false;
@@ -225,8 +232,15 @@ inline bool eligible(const TeamCandidate &c, const LeagueInfo &league, const cha
         const uint32_t bits = type_bit(c.type[0]) | type_bit(c.type[1]);
         if ((bits & league.allowed_mask) == 0) return reject("type not allowed in cup");
     }
-    // Mega-Evolved Pokemon are exempt from the CP cap only in leagues that allow Mega Evolution
-    // (Mega editions); every other league still applies the cap.
+    for (int banned : league.banned_species) {
+        if (banned && (banned == c.dex_id || banned == c.species)) return reject("banned species");
+    }
+    for (int banned : league.banned_forms) {
+        if (banned && banned == c.form) return reject("banned form");
+    }
+    // Mega-Evolved Pokemon are legal only in leagues whose live metadata allows Mega Evolution.
+    if (c.mega_evolved && !league.mega_allowed) return reject("Mega Evolution not allowed in league");
+    // In Mega editions Mega-Evolved Pokemon are not excluded by a CP cap.
     const bool mega_exempt = league.mega_allowed && c.mega_evolved;
     if (league.cp_cap > 0 && c.cp > league.cp_cap && !mega_exempt)
         return reject("over CP cap");
@@ -257,9 +271,18 @@ inline int rank_team(const TeamCandidate *candidates, int count, const LeagueInf
     if (!candidates || count <= 0 || !out || out_cap <= 0) return 0;
     std::vector<std::pair<double, int>> scored;
     scored.reserve(size_t(count));
+    std::vector<int> used_dex;
     for (int i = 0; i < count; ++i) {
         const double score = candidate_score(candidates[i], league);
-        if (score > 0.0) scored.emplace_back(score, i);
+        if (score <= 0.0) continue;
+        if (league.unique_species) {
+            const int dex = candidates[i].dex_id ? candidates[i].dex_id : candidates[i].species;
+            bool seen = false;
+            for (int u : used_dex) seen = seen || u == dex;
+            if (seen) continue;
+            used_dex.push_back(dex);
+        }
+        scored.emplace_back(score, i);
     }
     std::stable_sort(scored.begin(), scored.end(),
                      [](const std::pair<double, int> &a, const std::pair<double, int> &b) {
@@ -269,6 +292,14 @@ inline int rank_team(const TeamCandidate *candidates, int count, const LeagueInf
     const int n = std::min<int>(out_cap, int(scored.size()));
     for (int i = 0; i < n; ++i) out[i] = scored[size_t(i)].second;
     return n;
+}
+
+// Best matching PvPoke league index for a live CP cap (Great 1500, Ultra 2500, Master uncapped).
+inline int pvp_league_for_cap(int cp_cap) {
+    if (cp_cap <= 0) return 2;
+    if (cp_cap <= 1500) return 0;
+    if (cp_cap <= 2500) return 1;
+    return 2;
 }
 
 }  // namespace pgr_gbl_league

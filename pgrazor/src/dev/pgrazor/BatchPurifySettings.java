@@ -15,7 +15,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Session-only controls for a manually previewed batch of Shadow Pokemon purifications. */
@@ -35,6 +38,8 @@ public final class BatchPurifySettings {
     private static String message="Choose options, then preview the batch.";
     private static long total,completed,skipped,elapsedMs;
     private static long dustCost=-1,candyCost=-1;
+    private static List<String> purifiableLines=new ArrayList<>();
+    private static List<String> skipLines=new ArrayList<>();
 
     /** Polled by the transport daemon; mode 0 is idle/stop, 1 preview, 2 run. */
     public static String config() {
@@ -67,6 +72,8 @@ public final class BatchPurifySettings {
             if(eventCompleted>eventTotal)return;
             long eventDust=optionalNonnegative(event,"dustCost");
             long eventCandy=optionalNonnegative(event,"candyCost");
+            List<String> eventPurifiable=parsePurifiable(event);
+            List<String> eventSkips=parseSkips(event);
             synchronized(LOCK) {
                 if(token==0||eventToken!=token||(mode==0&&!"stopping".equals(phase)))return;
                 boolean stopping="stopping".equals(phase);
@@ -80,6 +87,7 @@ public final class BatchPurifySettings {
                 }
                 total=eventTotal;completed=eventCompleted;skipped=eventSkipped;elapsedMs=eventElapsed;
                 dustCost=eventDust;candyCost=eventCandy;
+                purifiableLines=eventPurifiable;skipLines=eventSkips;
                 if("done".equals(phase)||"stopped".equals(phase)||"error".equals(phase))mode=0;
             }
         } catch(Exception ignored) {}
@@ -115,6 +123,46 @@ public final class BatchPurifySettings {
     private static long optionalNonnegative(JSONObject event,String key) throws Exception {
         return event.has(key)?nonnegative(event,key):-1;
     }
+    /** Parses the preview purifiable summary; malformed entries reject the whole event. */
+    private static List<String> parsePurifiable(JSONObject event) throws Exception {
+        List<String> out=new ArrayList<>();
+        if(!event.has("purifiable"))return out;
+        Object raw=event.get("purifiable");
+        if(!(raw instanceof JSONArray))throw new IllegalArgumentException("purifiable");
+        JSONArray array=(JSONArray)raw;
+        if(array.length()>500)throw new IllegalArgumentException("purifiable");
+        for(int i=0;i<array.length();i++) {
+            Object value=array.get(i);
+            if(!(value instanceof JSONObject))throw new IllegalArgumentException("purifiable");
+            JSONObject item=(JSONObject)value;
+            String name=strictString(item,"name");
+            long count=nonnegative(item,"count");
+            long dust=nonnegative(item,"dustCost");
+            long candy=nonnegative(item,"candyCost");
+            if(name.isEmpty()||name.length()>120)throw new IllegalArgumentException("name");
+            out.add(name+" x"+count+" (dust "+dust+", candy "+candy+")");
+        }
+        return out;
+    }
+    /** Parses per-species skip reasons; multiple reasons are already joined by the native side. */
+    private static List<String> parseSkips(JSONObject event) throws Exception {
+        List<String> out=new ArrayList<>();
+        if(!event.has("skipReasons"))return out;
+        Object raw=event.get("skipReasons");
+        if(!(raw instanceof JSONArray))throw new IllegalArgumentException("skipReasons");
+        JSONArray array=(JSONArray)raw;
+        if(array.length()>500)throw new IllegalArgumentException("skipReasons");
+        for(int i=0;i<array.length();i++) {
+            Object value=array.get(i);
+            if(!(value instanceof JSONObject))throw new IllegalArgumentException("skipReasons");
+            JSONObject item=(JSONObject)value;
+            String name=strictString(item,"name");
+            String reason=strictString(item,"reason");
+            if(name.isEmpty()||name.length()>120||reason.length()>500)throw new IllegalArgumentException("skipReasons");
+            out.add(name+" ("+reason+")");
+        }
+        return out;
+    }
     private static boolean validPhase(String value) {
         return "scanning".equals(value)||"ready".equals(value)||"running".equals(value)
             ||"done".equals(value)||"stopped".equals(value)||"error".equals(value);
@@ -125,6 +173,7 @@ public final class BatchPurifySettings {
     private static void invalidate() {
         token=0;mode=0;phase="idle";message="Choose options, then preview the batch.";
         total=completed=skipped=elapsedMs=0;dustCost=candyCost=-1;
+        purifiableLines=new ArrayList<>();skipLines=new ArrayList<>();
     }
     private static long freshToken() {
         if(nextToken==Long.MAX_VALUE)nextToken=1;
@@ -294,10 +343,23 @@ public final class BatchPurifySettings {
             stop.setEnabled(mode!=0);status.setText(summary());
         }
     }
+    private static String capped(List<String> lines,int max) {
+        StringBuilder out=new StringBuilder();
+        int limit=Math.min(lines.size(),max);
+        for(int i=0;i<limit;i++) {
+            if(i>0)out.append(", ");
+            out.append(lines.get(i));
+        }
+        if(lines.size()>max)out.append(", ... +").append(lines.size()-max).append(" more");
+        return out.toString();
+    }
     private static String summary() {
         String shownPhase=phase.substring(0,1).toUpperCase(Locale.US)+phase.substring(1);
         long seconds=elapsedMs/1000;
-        return shownPhase+": "+message+"\nEligible: "+total+"   Completed: "+completed
+        String text=shownPhase+": "+message+"\nEligible: "+total+"   Completed: "+completed
             +"   Skipped: "+skipped+"\nTime: "+String.format(Locale.US,"%d:%02d",seconds/60,seconds%60);
+        if(!purifiableLines.isEmpty())text+="\nPurifiable: "+capped(purifiableLines,12);
+        if(!skipLines.isEmpty())text+="\nSkipped: "+capped(skipLines,12);
+        return text;
     }
 }

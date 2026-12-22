@@ -62,11 +62,13 @@ struct SwitchContext {
     double foe_attack = 170.0, foe_defense = 170.0;
     int foe_hp = 0, foe_max_hp = 0, foe_shields = -1;
     Move foe_fast;
-    Move foe_charged;
+    Move foe_charged[2];
     uint64_t now_ms = 0;
     uint64_t last_switch_ms = 0;
     uint64_t last_charge_ms = 0;
     uint64_t last_shield_ms = 0;
+    // Remaining GBL switch timer reported by the live game state (0 when not exposed).
+    uint64_t game_switch_timer_ms = 0;
     // True when the game's own state proves the active Pokemon will faint before its charged
     // move can fire (for example its queued actions contain no charged attack).
     bool guaranteed_faint = false;
@@ -132,9 +134,10 @@ inline double defensive_score(const BenchMon &mon, const SwitchContext &ctx) {
         const double power = m.known && m.power > 0 ? m.power : 12.0;
         threat = std::max(threat, power * stab_mult * mult);
     };
-    if (ctx.foe_fast.known || ctx.foe_charged.known) {
+    if (ctx.foe_fast.known || ctx.foe_charged[0].known || ctx.foe_charged[1].known) {
         consider(ctx.foe_fast, ctx.foe_type[0]);
-        consider(ctx.foe_charged, ctx.foe_type[0]);
+        consider(ctx.foe_charged[0], ctx.foe_type[0]);
+        consider(ctx.foe_charged[1], ctx.foe_type[1] ? ctx.foe_type[1] : ctx.foe_type[0]);
     } else {
         consider(Move{}, ctx.foe_type[0]);
         consider(Move{}, ctx.foe_type[1]);
@@ -215,17 +218,26 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     auto elapsed = [&](uint64_t since) -> uint64_t {
         return since && ctx.now_ms >= since ? ctx.now_ms - since : UINT64_MAX;
     };
-    // Switch-timer lock: never queue a swap on top of a charged-move or shield animation.
+    // Switch-timer lock: never queue a swap on top of a charged-move or shield animation, and
+    // respect both the local swap cooldown and the live game switch timer when it is exposed.
     const uint64_t since_charge = elapsed(ctx.last_charge_ms);
     const uint64_t since_shield = elapsed(ctx.last_shield_ms);
     const uint64_t since_switch = elapsed(ctx.last_switch_ms);
     const uint64_t lock_charge = since_charge < policy.switch_lock_ms ? policy.switch_lock_ms - since_charge : 0;
     const uint64_t lock_shield = since_shield < policy.switch_lock_ms ? policy.switch_lock_ms - since_shield : 0;
     const uint64_t lock_switch = since_switch < policy.cooldown_ms ? policy.cooldown_ms - since_switch : 0;
-    const uint64_t wait = std::max(lock_charge, std::max(lock_shield, lock_switch));
-    if (wait > 0) {
-        out.cooldown_ms = wait;
-        out.why = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
+    const uint64_t wait = std::max(ctx.game_switch_timer_ms,
+                                   std::max(lock_charge, std::max(lock_shield, lock_switch)));
+    const bool fainted = ctx.active_hp <= 0;
+    out.cooldown_ms = wait;
+    // A fainted active Pokemon is a forced switch prompt; do not let animation/timer locks
+    // leave the game waiting on that prompt. Low-HP panic swaps still respect all locks.
+    if (wait > 0 && !fainted) {
+        if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
+            ctx.game_switch_timer_ms >= lock_shield && ctx.game_switch_timer_ms >= lock_switch)
+            out.why = "game_switch_timer";
+        else
+            out.why = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
         return out;
     }
     out.active_score = active_score(ctx);
@@ -243,8 +255,10 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
             best_score = score;
             best = i;
         }
-        const int move_type = bench[i].fast.known && bench[i].fast.type ? bench[i].fast.type : bench[i].type[0];
-        const bool hard = hard_blocked(move_type, ctx.foe_type) && hard_blocked(bench[i].type[0], ctx.foe_type);
+        const int move_type = bench[i].fast.known && bench[i].fast.type ? bench[i].fast.type
+                              : (bench[i].type[0] ? bench[i].type[0] : bench[i].type[1]);
+        const int stab_type = bench[i].type[0] ? bench[i].type[0] : bench[i].type[1];
+        const bool hard = hard_blocked(move_type, ctx.foe_type) && hard_blocked(stab_type, ctx.foe_type);
         if (!hard && score > best_resist_score) {
             best_resist_score = score;
             best_resist = i;
@@ -255,18 +269,24 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
         return out;
     }
     out.swap_score = best_score;
-    const bool active_down = ctx.active_hp <= 0 ||
-                             (ctx.active_max_hp > 0 && ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct);
-    if (active_down) {
+    if (fainted) {
         out.swap_index = best;
         out.party_index = bench[best].index;
-        out.why = ctx.active_hp <= 0 ? "fainted" : "low hp";
+        out.why = "fainted";
         return out;
     }
     // Preserve energy carryover: keep a charged attack within 1-2 fast moves unless the active
     // Pokemon is guaranteed to faint before it can fire.
     if (!ctx.guaranteed_faint && energy_carry(ctx, policy)) {
         out.why = "energy carryover";
+        return out;
+    }
+    const bool low_hp = ctx.active_max_hp > 0 &&
+                        ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct;
+    if (low_hp) {
+        out.swap_index = best;
+        out.party_index = bench[best].index;
+        out.why = "low hp";
         return out;
     }
     double margin = policy.swap_margin;

@@ -68,6 +68,11 @@ struct Telemetry {
     int active_fast_type = 0, active_fast_power = 0, active_fast_energy = 0, active_fast_ms = 0;
     int active_charge_type[2] = {0, 0}, active_charge_power[2] = {0, 0};
     int active_charge_energy[2] = {0, 0}, active_charge_ms[2] = {0, 0};
+    int foe_fast_type = 0, foe_fast_power = 0, foe_fast_energy = 0, foe_fast_ms = 0;
+    int foe_charge_type[2] = {0, 0}, foe_charge_power[2] = {0, 0};
+    int foe_charge_energy[2] = {0, 0}, foe_charge_ms[2] = {0, 0};
+    int switch_timer_ms = 0;
+    int guaranteed_faint = 0;
     int bench_count = 0;
     int bench_index[5] = {-1, -1, -1, -1, -1};
     uint64_t bench_id[5] = {};
