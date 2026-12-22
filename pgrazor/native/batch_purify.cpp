@@ -149,7 +149,9 @@ void emit(const char *kind,const std::string &json){
 // Game services and symbols shared by both features.
 struct Env {
  Root bag,gm,buddy,player,iap;std::string account;
- void *purify=nullptr,*shadow_getter=nullptr,*shadow_field=nullptr;std::string cost_dust,cost_candy;bool dust_getter=false,candy_getter=false;
+ void *pokemon_class=nullptr,*shadow_class=nullptr,*purify=nullptr,*shadow_getter=nullptr,*shadow_field=nullptr;
+ void *dust_getter=nullptr,*candy_getter=nullptr,*dust_field=nullptr,*candy_field=nullptr;
+ std::string cost_dust,cost_candy;bool dust_getter_used=false,candy_getter_used=false;
  bool open=false;
 };
 Env env;
@@ -169,13 +171,21 @@ bool read_cost_box(void *box,int64_t &out){
 bool read_cost(void *o,const char *base,size_t fallback_offset,int64_t &out,bool &getter,std::string &chosen){
  out=-1;getter=false;chosen.clear();
  if(!o||!base)return false;
+ void *k=nullptr;try{k=klass(o);}catch(const Failure&){return false;}
  try{
-  void *k=klass(o);
   std::string get="get_";get+=base;
   if(void *m=find_method(k,get.c_str(),0)){
-   void *box=invoke(m,o);
-   if(read_cost_box(box,out)){getter=true;chosen=get;return true;}
+   try{
+    void *box=invoke(m,o);
+    if(read_cost_box(box,out)){getter=true;chosen=get;return true;}
+   }catch(const Failure &e){
+    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","%s getter failed: %s; trying field/offset fallback",base,e.where);
+   }
   }
+ }catch(const Failure &e){
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","%s getter lookup failed: %s; trying field/offset fallback",base,e.where);
+ }
+ try{
   std::string names[2]={base,std::string(1,char(tolower(base[0])))+(base+1)+"_"};
   for(auto &n:names){
    void *f=find_field(k,n.c_str());if(!f)continue;
@@ -187,37 +197,89 @@ bool read_cost(void *o,const char *base,size_t fallback_offset,int64_t &out,bool
    getter=false;chosen=n;return true;
   }
  }catch(const Failure &e){
-  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","%s reflection failed: %s; using offset +0x%zx",base,e.where,fallback_offset);
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","%s field reflection failed: %s; using offset +0x%zx",base,e.where,fallback_offset);
  }
- // Verified 0.441.2 ShadowAttributesProto layout, read only after the caller null-checks the object:
+ // Verified 0.441.2 ShadowAttributesProto layout, read only after the caller checks the object type:
  // +0x10 PurificationStardustNeeded, +0x14 PurificationCandyNeeded, +0x18 purified move, +0x1C shadow move.
  uint32_t value=0;memcpy(&value,static_cast<const char*>(o)+fallback_offset,sizeof(value));
  out=static_cast<int64_t>(value);getter=false;chosen="offset";return true;
 }
 // The PokemonProto field that holds a ShadowAttributesProto, found by its type or the shadow_ name.
 // Only accepts shadow_ when its verified 0.441.2 offset is +0x118.
+// Scans every loaded IL2CPP image; PokemonProto/ShadowAttributesProto can live in any
+// user or holo-protos assembly depending on the game build and load order.
+void *class_in_all_images(const char *ns,const char *name){
+ if(!boot.meta.domain_get||!boot.meta.domain_get_assemblies||!boot.meta.assembly_get_image||!boot.meta.class_from_name)return nullptr;
+ void *domain=fn<void*(*)()>(boot.meta.domain_get)();if(!domain)return nullptr;
+ size_t count=0;
+ auto assemblies=static_cast<void**>(fn<void*(*)(void*,size_t*)>(boot.meta.domain_get_assemblies)(domain,&count));
+ if(!assemblies||!count||count>1024)return nullptr;
+ for(size_t i=0;i<count;i++){
+  void *assembly=assemblies[i];if(!assembly)continue;
+  void *image=nullptr;try{image=fn<void*(*)(void*)>(boot.meta.assembly_get_image)(assembly);}catch(const Failure&){image=nullptr;}
+  if(!image)continue;
+  void *found=nullptr;
+  try{found=fn<void*(*)(void*,const char*,const char*)>(boot.meta.class_from_name)(image,ns,name);}catch(const Failure&){found=nullptr;}
+  if(found)return found;
+ }
+ return nullptr;
+}
+void *pokemon_proto_class(){
+ static void *cached=nullptr;if(cached)return cached;
+ void *k=nullptr;
+ try{k=class_in_all_images("Holoholo.Rpc","PokemonProto");}catch(const Failure&){k=nullptr;}
+ if(!k){try{k=cls("Holoholo.Rpc","PokemonProto");}catch(const Failure&){k=nullptr;}}
+ if(k)cached=k;
+ return k;
+}
+void *shadow_attributes_class(){
+ static void *cached=nullptr;if(cached)return cached;
+ void *k=nullptr;
+ try{k=class_in_all_images("Holoholo.Rpc","ShadowAttributesProto");}catch(const Failure&){k=nullptr;}
+ if(!k){try{k=cls("Holoholo.Rpc","ShadowAttributesProto");}catch(const Failure&){k=nullptr;}}
+ if(k)cached=k;
+ return k;
+}
+std::string object_type_name(void *o){
+ if(!o)return "null";
+ try{return typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(klass(o)));}catch(const Failure&){return "unknown";}
+}
+bool object_is_class(void *o,const char *canonical,void *expected_class){
+ if(!o)return false;
+ void *k=nullptr;try{k=klass(o);}catch(const Failure&){return false;}
+ if(expected_class&&k==expected_class)return true;
+ try{
+  std::string name=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(k));
+  return canonical&&name==canonical;
+ }catch(const Failure&){return false;}
+}
 void *shadow_field_of(void *pokemon_class){
  if(!pokemon_class)return nullptr;
- try{
-  auto next=fn<void*(*)(void*,void**)>(exp("class_get_fields"));
-  auto field_name=reinterpret_cast<const char*(*)(void*)>(dlsym(boot.handle,"il2cpp_field_get_name"));
-  void *it=nullptr;
-  while(void *f=next(pokemon_class,&it)){
-   try{
-    if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
-    if(field_name){
-     const char *name=field_name(f);
-     if(name&&std::strcmp(name,"shadow_")==0){
-      const size_t offset=fn<size_t(*)(void*)>(boot.meta.field_get_offset)(f);
-      if(offset==kPokemonShadowOffset)return f;
-      continue;
+ auto get_parent=reinterpret_cast<void*(*)(void*)>(dlsym(boot.handle,"il2cpp_class_get_parent"));
+ auto field_name=reinterpret_cast<const char*(*)(void*)>(dlsym(boot.handle,"il2cpp_field_get_name"));
+ void *k=pokemon_class;
+ for(unsigned depth=0;k&&depth<16;depth++){
+  try{
+   auto next=fn<void*(*)(void*,void**)>(exp("class_get_fields"));
+   void *it=nullptr;
+   while(void *f=next(k,&it)){
+    try{
+     if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
+     std::string field_type=typename_of(fn<void*(*)(void*)>(boot.meta.field_get_type)(f));
+     if(field_type.find("ShadowAttributesProto")!=std::string::npos)return f;
+     if(field_name){
+      const char *name=field_name(f);
+      if(name&&std::strcmp(name,"shadow_")==0){
+       const size_t offset=fn<size_t(*)(void*)>(boot.meta.field_get_offset)(f);
+       if(offset==kPokemonShadowOffset)return f;
+      }
      }
-    }
-    void *t=fn<void*(*)(void*)>(boot.meta.field_get_type)(f);
-    if(typename_of(t).find("ShadowAttributesProto")!=std::string::npos)return f;
-   }catch(const Failure&){}
-  }
- }catch(const Failure&){}
+    }catch(const Failure&){}
+   }
+  }catch(const Failure&){}
+  if(!get_parent)break;
+  try{k=get_parent(k);}catch(const Failure&){k=nullptr;}
+ }
  try{
   void *fallback=find_field(pokemon_class,"shadow_");
   if(fallback&&!(fn<int(*)(void*)>(boot.meta.field_get_flags)(fallback)&0x10)){
@@ -226,26 +288,6 @@ void *shadow_field_of(void *pokemon_class){
   }
  }catch(const Failure&){}
  return nullptr;
-}
-void *pokemon_proto_class(){
- auto image_name=reinterpret_cast<const char*(*)(const void*)>(dlsym(boot.handle,"il2cpp_image_get_name"));
- if(image_name&&boot.meta.domain_get&&boot.meta.domain_get_assemblies&&boot.meta.assembly_get_image&&boot.meta.class_from_name){
-  void *domain=fn<void*(*)()>(boot.meta.domain_get)();size_t count=0;
-  auto assemblies=static_cast<void**>(fn<void*(*)(void*,size_t*)>(boot.meta.domain_get_assemblies)(domain,&count));
-  if(assemblies&&count<=256){
-   for(size_t i=0;i<count;i++){
-    void *image=fn<void*(*)(void*)>(boot.meta.assembly_get_image)(assemblies[i]);
-    const char *name=image?image_name(image):nullptr;if(!name)continue;
-    std::string lower(name);std::transform(lower.begin(),lower.end(),lower.begin(),
-        [](unsigned char c){return static_cast<char>(std::tolower(c));});
-    if(lower.find("holo-protos")==std::string::npos)continue;
-    void *k=fn<void*(*)(void*,const char*,const char*)>(boot.meta.class_from_name)(
-        image,"Holoholo.Rpc","PokemonProto");
-    if(k)return k;
-   }
-  }
- }
- return cls("Holoholo.Rpc","PokemonProto");
 }
 // Finds get_Shadow on PokemonProto or its parents and prefers the method at the verified native entry.
 void *shadow_getter_of(void *pokemon_class,uintptr_t preferred){
@@ -285,8 +327,15 @@ void open_env(){
  require(typename_of(fn<void*(*)(void*,unsigned)>(boot.meta.method_get_param)(env.purify,0))=="Holoholo.Rpc.PokemonProto","Purify unavailable: PurifyPokemon parameter is not PokemonProto");
  void *pk=nullptr;
  try{pk=pokemon_proto_class();}catch(const Failure &e){
-  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto class lookup failed: %s; using shadow_ offset",e.where);
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto class lookup failed: %s",e.where);
  }
+ require(pk,"Purify unavailable: Holoholo.Rpc.PokemonProto class not found in loaded images");
+ env.pokemon_class=pk;
+ void *shadow_cls=nullptr;
+ try{shadow_cls=shadow_attributes_class();}catch(const Failure &e){
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","ShadowAttributesProto class lookup failed: %s; using type-name guard and offsets",e.where);
+ }
+ env.shadow_class=shadow_cls;
  const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
  const uintptr_t rva=static_cast<uintptr_t>(PGR_GAME_BATCH_PURIFY_CPP_POKEMON_GET_SHADOW_RVA);
  const bool rva_ok=base&&rva<boot.module_size&&rva<=UINTPTR_MAX-base;
@@ -294,34 +343,47 @@ void open_env(){
  try{env.shadow_getter=shadow_getter_of(pk,preferred);}catch(const Failure&){env.shadow_getter=nullptr;}
  if(!env.shadow_getter&&pk){try{env.shadow_getter=find_method(pk,"get_Shadow",0);}catch(const Failure&){}}
  try{env.shadow_field=shadow_field_of(pk);}catch(const Failure&){env.shadow_field=nullptr;}
+ uintptr_t getter_entry=0;
  if(env.shadow_getter){
   bool keep=true;
   try{
    std::string return_type=typename_of(fn<void*(*)(void*)>(boot.meta.method_get_return_type)(env.shadow_getter));
-   if(return_type.find("ShadowAttributesProto")==std::string::npos)keep=false;
+   if(return_type.find("ShadowAttributesProto")==std::string::npos){
+    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow return type %s is not ShadowAttributesProto; using shadow_ field/offset fallback",return_type.c_str());
+    keep=false;
+   }
   }catch(const Failure &e){
-   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow return type lookup failed: %s; using shadow_ field",e.where);
+   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow return type lookup failed: %s; using shadow_ field/offset fallback",e.where);
    keep=false;
   }
   if(keep){
-   const uintptr_t actual=native_entry(env.shadow_getter);
-   if(preferred&&actual&&actual!=preferred){
-    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow entry 0x%llx differs from profile 0x%llx; using shadow_ field/offset fallback",
-        static_cast<unsigned long long>(actual),static_cast<unsigned long long>(preferred));
-    keep=false;
+   getter_entry=native_entry(env.shadow_getter);
+   if(preferred&&getter_entry&&getter_entry!=preferred){
+    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow entry 0x%llx differs from profile 0x%llx; keeping getter with shadow_ field/offset fallbacks",
+        static_cast<unsigned long long>(getter_entry),static_cast<unsigned long long>(preferred));
    }
   }
   if(!keep)env.shadow_getter=nullptr;
  }
+ // ShadowAttributesProto getters/fields, with verified 0.441.2 field offsets +0x10/+0x14 fallback.
+ if(shadow_cls){
+  try{env.dust_getter=find_method(shadow_cls,"get_PurificationStardustNeeded",0);}catch(const Failure&){env.dust_getter=nullptr;}
+  try{env.candy_getter=find_method(shadow_cls,"get_PurificationCandyNeeded",0);}catch(const Failure&){env.candy_getter=nullptr;}
+  const char *dust_fields[]={"PurificationStardustNeeded","purificationStardustNeeded_"};
+  const char *candy_fields[]={"PurificationCandyNeeded","purificationCandyNeeded_"};
+  for(const char *name:dust_fields){try{void *f=find_field(shadow_cls,name);if(f&&!(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)){env.dust_field=f;break;}}catch(const Failure&){}}
+  for(const char *name:candy_fields){try{void *f=find_field(shadow_cls,name);if(f&&!(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)){env.candy_field=f;break;}}catch(const Failure&){}}
+ }
  if(!diagnostics_logged){
   diagnostics_logged=true;
   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify",
-      "Shadow lookup ready (getter=%p getter_resolved=%d field=%p field_resolved=%d shadow_offset=0x%zx rva=0x%llx module_base=%p module_size=0x%llx)",
-      env.shadow_getter,env.shadow_getter?1:0,env.shadow_field,env.shadow_field?1:0,kPokemonShadowOffset,
+      "Shadow lookup ready (getter=%p getter_resolved=%d getter_entry=0x%llx preferred=0x%llx field=%p field_resolved=%d shadow_offset=0x%zx dust_getter_resolved=%d dust_field_resolved=%d dust_offset=0x%zx candy_getter_resolved=%d candy_field_resolved=%d candy_offset=0x%zx pokemon_class=%p shadow_class=%p rva=0x%llx module_base=%p module_size=0x%llx)",
+      env.shadow_getter,env.shadow_getter?1:0,static_cast<unsigned long long>(getter_entry),
+      static_cast<unsigned long long>(preferred),env.shadow_field,env.shadow_field?1:0,kPokemonShadowOffset,
+      env.dust_getter?1:0,env.dust_field?1:0,kShadowDustOffset,
+      env.candy_getter?1:0,env.candy_field?1:0,kShadowCandyOffset,
+      env.pokemon_class,env.shadow_class,
       static_cast<unsigned long long>(rva),boot.module_base,static_cast<unsigned long long>(boot.module_size));
- }
- try{cls("Holoholo.Rpc","ShadowAttributesProto");}catch(const Failure &e){
-  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","ShadowAttributesProto class name lookup skipped: %s",e.where);
  }
  env.account=string(call(env.player.get(),"get_PlayerId"));
  env.open=true;
@@ -374,11 +436,17 @@ Root shadow_attributes(void *pokemon){
  }
  return Root(raw);
 }
-struct GatherSkip {bool shadow_null=false,filtered=false;};
+struct GatherSkip {bool shadow_null=false,filtered=false,wrong_type=false,shadow_wrong_type=false;std::string wrong_type_name;};
 // Gathers the facts the policy needs. Cheap flags are read for every Pokemon; costs, costume and PvP
 // only for Shadow Pokemon that no cheap rule has rejected yet.
 Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
- Facts f;require(bool(p),"Pokemon no longer available");require(klass(p.get())==cls("Holoholo.Rpc","PokemonProto"),"Pokemon identity");
+ Facts f;require(bool(p),"Pokemon no longer available");
+ if(!object_is_class(p.get(),"Holoholo.Rpc.PokemonProto",pokemon_proto_class())){
+  std::string actual=object_type_name(p.get());
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Skipping object: expected Holoholo.Rpc.PokemonProto, got %s",actual.c_str());
+  if(skip){skip->wrong_type=true;skip->wrong_type_name=actual;skip->filtered=true;}
+  f.shadow=false;return f;
+ }
  f.id=field<uint64_t>(p.get(),"id_","System.UInt64");f.uncertain=uncertain.count(f.id)!=0;
  f.tagged=!rules.tag_id||has_tag(p,rules.tag_id);
  f.is_egg=field<bool>(p.get(),"isEgg_","System.Boolean");f.favorite=field<bool>(p.get(),"favorite_","System.Boolean");
@@ -401,17 +469,13 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
  f.attack=field<int>(p.get(),"individualAttack_","System.Int32");f.defense=field<int>(p.get(),"individualDefense_","System.Int32");f.stamina=field<int>(p.get(),"individualStamina_","System.Int32");
  void *shadow_class=klass(shadow.get());
  if(!shadow_class){if(skip)skip->filtered=true;f.shadow=false;return f;}
- try{
-  void *expected=cls("Holoholo.Rpc","ShadowAttributesProto");
-  if(expected&&shadow_class!=expected){
-   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Skipping id=%llu: unexpected shadow type %s",(unsigned long long)f.id,
-       typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(shadow_class)).c_str());
-   if(skip)skip->filtered=true;
-   f.shadow=false;return f;
-  }
- }catch(const Failure &e){
-  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","ShadowAttributesProto name check skipped: %s",e.where);
+ if(!object_is_class(shadow.get(),"Holoholo.Rpc.ShadowAttributesProto",shadow_attributes_class())){
+  std::string actual=object_type_name(shadow.get());
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Skipping id=%llu: expected Holoholo.Rpc.ShadowAttributesProto, got %s",(unsigned long long)f.id,actual.c_str());
+  if(skip){skip->filtered=true;skip->shadow_wrong_type=true;}
+  f.shadow=false;return f;
  }
+ const char *shadow_type_error=nullptr;(void)shadow_type_error;
  int64_t dust=-1,candy=-1;bool g1=false,g2=false;std::string n1,n2;
  bool dust_ok=read_cost(shadow.get(),"PurificationStardustNeeded",kShadowDustOffset,dust,g1,n1);
  bool candy_ok=read_cost(shadow.get(),"PurificationCandyNeeded",kShadowCandyOffset,candy,g2,n2);
@@ -533,19 +597,25 @@ void prepare(const pgr_purify::BatchConfig &cmd){
 Root row_at(int i){
  if(batch.rules.tag_id)return item(batch.rows,i);
  void *p=nullptr;memcpy(&p,static_cast<char*>(batch.hold.get())+0x20+size_t(i)*8,sizeof(p));
- return Root(p&&klass(p)==cls("Holoholo.Rpc","PokemonProto")?p:nullptr);
+ return Root(p);
 }
 void scan(){
  const int64_t dust=dust_stock();
  int end=std::min(batch.scan_index+kScanStep,batch.total_rows);
  for(;batch.scan_index<end&&int(batch.candidates.size())<batch.cfg.max_purify;++batch.scan_index){
   if(batch.rules.tag_id&&count(batch.rows,25000)!=batch.total_rows)throw Failure{"tag changed while scanning; preview again"};
-  Root row=row_at(batch.scan_index);if(!row)continue;
+  Root row=row_at(batch.scan_index);
+  if(!row){++batch.filtered_skipped;++batch.skipped;
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: null entry (not PokemonProto)",batch.scan_index);continue;}
+  if(!object_is_class(row.get(),"Holoholo.Rpc.PokemonProto",pokemon_proto_class())){
+   std::string actual=object_type_name(row.get());++batch.filtered_skipped;++batch.skipped;
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: expected Holoholo.Rpc.PokemonProto, got %s",batch.scan_index,actual.c_str());continue;
+  }
   GatherSkip skip;Facts f=gather(row,batch.rules,&skip);
-  if(skip.shadow_null||skip.filtered){
+  if(skip.wrong_type||skip.shadow_null||skip.filtered){
    if(skip.shadow_null)++batch.shadow_null_skipped;else ++batch.filtered_skipped;
    ++batch.skipped;
-   const char *why=skip.shadow_null?"shadow_ is null":"unexpected shadow type";
+   const char *why=skip.wrong_type?"not PokemonProto":skip.shadow_null?"shadow_ is null":skip.shadow_wrong_type?"shadow_ is not ShadowAttributesProto":"filtered";
    __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu %s",(unsigned long long)f.id,why);continue;
   }
   if(!f.shadow&&!batch.rules.tag_id)continue;  // an untagged scan only considers Shadow Pokemon
@@ -574,10 +644,18 @@ void start_request(){
  if(batch.index>=int(batch.candidates.size())){publish("done","Batch complete");return;}
  Facts expected=batch.candidates[batch.index++];Root current=pokemon(expected.id);
  if(!current){++batch.skipped;publish("running","Skipped changed or unavailable Pokemon");return;}
+ if(!object_is_class(current.get(),"Holoholo.Rpc.PokemonProto",pokemon_proto_class())){
+  std::string actual=object_type_name(current.get());++batch.filtered_skipped;++batch.skipped;
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Execute skip id=%llu: expected Holoholo.Rpc.PokemonProto, got %s",(unsigned long long)expected.id,actual.c_str());
+  publish("running","Skipped: not PokemonProto (got "+actual+")");return;
+ }
  GatherSkip skip;Facts fresh=gather(current,batch.rules,&skip);
- if(skip.shadow_null||skip.filtered){
+ if(skip.wrong_type||skip.shadow_null||skip.filtered){
   if(skip.shadow_null)++batch.shadow_null_skipped;else ++batch.filtered_skipped;
-  ++batch.skipped;publish("running",skip.shadow_null?"Skipped: shadow_ is null":"Skipped: unexpected shadow type");return;
+  ++batch.skipped;
+  const char *why=skip.wrong_type?"not PokemonProto":skip.shadow_null?"shadow_ is null":skip.shadow_wrong_type?"shadow_ is not ShadowAttributesProto":"filtered";
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Execute skip id=%llu %s",(unsigned long long)expected.id,why);
+  publish("running",std::string("Skipped: ")+why);return;
  }
  if(verdict(fresh,batch.rules)||!same(expected,fresh)){++batch.filtered_skipped;++batch.skipped;publish("running","Skipped changed or unavailable Pokemon");return;}
  pgr_purify::Budget one;
@@ -641,7 +719,16 @@ void auto_tick(const Permission &p){
  int end=std::min(autop.index+kAutoScanStep,autop.total);
  for(;autop.index<end;++autop.index){
   void *raw=nullptr;memcpy(&raw,static_cast<char*>(autop.hold.get())+0x20+size_t(autop.index)*8,sizeof(raw));
-  if(!raw||klass(raw)!=cls("Holoholo.Rpc","PokemonProto"))continue;
+  if(!raw)continue;
+  if(!object_is_class(raw,"Holoholo.Rpc.PokemonProto",pokemon_proto_class())){
+   std::string actual=object_type_name(raw);
+   static uint64_t last_auto_mismatch=0;const uint64_t now_ms=clock_ms();
+   if(!last_auto_mismatch||now_ms<last_auto_mismatch||now_ms-last_auto_mismatch>=5000){
+    last_auto_mismatch=now_ms;
+    __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Auto preview skip index=%d: expected Holoholo.Rpc.PokemonProto, got %s",autop.index,actual.c_str());
+   }
+   continue;
+  }
   Root row(raw);Facts f=gather(row,rules);
   if(!f.shadow||verdict(f,rules))continue;
   pgr_purify::Budget one;if(!one.reserve(f,dust,candy_stock(f.family),p.autop.min_dust,p.autop.min_candy))continue;

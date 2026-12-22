@@ -3,6 +3,7 @@
 #include "combat_host.h"
 #include "runtime_bootstrap.h"
 #include "runtime_metadata.h"
+#include "shared_metadata.h"
 #include "smart_battle.h"
 
 #include <algorithm>
@@ -34,6 +35,8 @@ extern "C" void pgr_gbl_report_match_end(int result) __attribute__((weak));
 
 namespace pgr_gbl {
 namespace {
+
+using namespace pgr_shared_meta;
 
 constexpr uint64_t kTickMinMs = 100;
 constexpr uint64_t kTapCooldownMs = 240;
@@ -88,6 +91,8 @@ std::atomic<bool> g_in_callback{false};
 std::vector<std::pair<Action, uint64_t>> g_matches_ended;
 std::string g_last_guard;
 uint64_t g_last_guard_ms = 0;
+std::map<std::string, uint64_t> g_guard_seen_ms;
+const PgrSharedMetadataOutput *g_metadata = nullptr;
 
 const char *mode_name(Mode mode) {
     switch (mode) {
@@ -130,13 +135,36 @@ void log_entry(const char *op, Mode mode, uint64_t token, const char *guard_reas
 void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
     const std::string key = std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + reason;
     const uint64_t now = clock_ms();
-    if (g_last_guard == key && g_last_guard_ms && now >= g_last_guard_ms &&
-        now - g_last_guard_ms < kGuardHeartbeatMs) {
+    auto it = g_guard_seen_ms.find(key);
+    if (it != g_guard_seen_ms.end() && it->second && now >= it->second &&
+        now - it->second < kGuardHeartbeatMs) {
         return;
     }
+    if (g_guard_seen_ms.size() > 64) g_guard_seen_ms.clear();
+    g_guard_seen_ms[key] = now;
     g_last_guard = key;
     g_last_guard_ms = now;
     log_entry("Guard", mode, token, reason, busy_flags_locked());
+}
+void log_action_locked(const char *action_name, const char *path, const char *detail,
+                       Mode mode, uint64_t token) {
+    if (!__android_log_print) return;
+    const std::string key = "action:" + std::to_string(int(mode)) + ":" + std::to_string(token) +
+                            ":" + action_name + ":" + detail;
+    const uint64_t now = clock_ms();
+    auto it = g_guard_seen_ms.find(key);
+    if (it != g_guard_seen_ms.end() && it->second && now >= it->second &&
+        now - it->second < kGuardHeartbeatMs) return;
+    if (g_guard_seen_ms.size() > 64) g_guard_seen_ms.clear();
+    g_guard_seen_ms[key] = now;
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "op=Action mode=%d(%s) sessionToken=%llu action=%s path=%s detail=%s "
+                  "busyFlags=0x%x guardReason=%s CombatStateV2=n/a ICombatChallengeService=n/a",
+                  int(mode), mode_name(mode), static_cast<unsigned long long>(token),
+                  action_name ? action_name : "NONE", path ? path : "unknown",
+                  detail ? detail : "unknown", busy_flags_locked(), "native_dispatch");
+    __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
 void clear_match_locked() {
@@ -322,6 +350,24 @@ void *ui_cls(const char *ns, const char *name) {
     cache[key] = klass;
     return klass;
 }
+void *ui_cls_or_null(const char *ns, const char *name) {
+    try {
+        return ui_cls(ns, name);
+    } catch (const UiFailure &) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+std::string ui_typename(void *type);
+std::string ui_object_type_name(void *o) {
+    if (!o) return "null";
+    try {
+        return ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(ui_klass(o)));
+    } catch (...) {
+        return "unknown";
+    }
+}
 
 std::string ui_typename(void *type) {
     char *raw = ui_fn<char *(*)(void *)>(g_boot.meta.type_get_name)(type);
@@ -430,6 +476,7 @@ void *ui_type_object(void *k) {
 }
 
 UiRoot ui_find_active(void *k) {
+    if (!k) return UiRoot();
     static void *find = nullptr;
     if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfType", 1);
     void *args[] = {ui_type_object(k)};
@@ -451,6 +498,7 @@ int32_t ui_gui_state(void *gui) {
 }
 
 UiRoot ui_screen(void *k, bool opening_too = false) {
+    if (!k) return UiRoot();
     static void *find = nullptr;
     if (!find) find = ui_method(ui_cls("UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1);
     void *args[] = {ui_type_object(k)};
@@ -683,6 +731,9 @@ std::string ui_setup_league(uint64_t now) {
         if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked > 8000) {
             g_ui_league_clicks = 0;
         }
+        if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked < 1200) {
+            return "league_pick_pending";
+        }
         if (g_ui_league_clicks >= 3) can_click = false;
     }
     if (!can_click) return "league_wait";
@@ -695,6 +746,304 @@ std::string ui_setup_league(uint64_t now) {
         g_ui_league_clicked = now;
     }
     return target ? "league_selected" : "league_fallback_selected";
+}
+
+// ----- Pass / out-of-passes modal guard -------------------------------------
+struct PassModalGuard {
+    uintptr_t modal_class = 0;
+    bool dismissed = false;
+    uint64_t dismissed_ms = 0;
+    std::string last_stage = "none";
+};
+PassModalGuard g_pass_modal;
+
+bool ui_is_pass_modal_name(const std::string &raw) {
+    std::string name;
+    name.reserve(raw.size());
+    for (char c : raw) name += char(std::tolower(static_cast<unsigned char>(c)));
+    if (name.find("pass") == std::string::npos && name.find("ticket") == std::string::npos) return false;
+    if (name.find("combatleague") != std::string::npos || name.find("leaguewidget") != std::string::npos ||
+        name.find("leaguemonitor") != std::string::npos) return false;
+    const char *needles[] = {
+        "outof", "out_of", "nopass", "no_pass", "noraid", "no_raid", "no pass",
+        "empty", "insufficient", "expired", "unavailable", "required", "need",
+        "purchase", "shop", "store", "buy", "raidpass", "battlepass", "premium"
+    };
+    for (const char *needle : needles) if (name.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+void* ui_pass_modal_dismiss_method(void *k) {
+    const char *names[] = {"Dismiss", "OnDismiss", "HandleDismiss", "Close", "OnClose",
+                           "OnBackButtonPressed", "DismissClicked", "OnDismissClicked",
+                           "OnCloseClicked", "CloseClicked"};
+    for (const char *name : names) {
+        if (void *m = ui_method_or_null(k, name, 0)) return m;
+    }
+    return nullptr;
+}
+
+// Returns an empty string when no pass modal is open. Otherwise dismisses a
+// pass/out-of-passes modal at most once and then pauses (never repeats clicks).
+std::string ui_guard_pass_modal(uint64_t now) {
+    void *gui_cls = ui_cls_or_null("Niantic.Holoholo.NUI", "GuiController");
+    if (!gui_cls) return {};
+    UiRoot guis = ui_find_active(gui_cls);
+    if (!guis) {
+        g_pass_modal.modal_class = 0;
+        g_pass_modal.dismissed = false;
+        return {};
+    }
+    const size_t n = ui_array_length(guis.get());
+    for (size_t i = 0; i < n && i < 32; ++i) {
+        void *o = ui_element(guis.get(), i);
+        if (!o || !ui_alive(o)) continue;
+        int32_t state = 0;
+        try { state = ui_gui_state(o); } catch (const UiFailure &) { continue; }
+        if (state != 2 && state != 1) continue;
+        const std::string type_name = ui_object_type_name(o);
+        if (!ui_is_pass_modal_name(type_name)) continue;
+        void *modal_cls = nullptr;
+        try { modal_cls = ui_klass(o); } catch (const UiFailure &) { continue; }
+        const uintptr_t cls_key = reinterpret_cast<uintptr_t>(modal_cls);
+        if (g_pass_modal.modal_class != cls_key) {
+            g_pass_modal.modal_class = cls_key;
+            g_pass_modal.dismissed = false;
+            g_pass_modal.dismissed_ms = 0;
+        }
+        if (g_pass_modal.dismissed) {
+            if (g_pass_modal.last_stage != "pass_modal_paused") {
+                g_pass_modal.last_stage = "pass_modal_paused";
+                if (__android_log_print)
+                    __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=pass_modal_paused modal=%s", type_name.c_str());
+            }
+            return "pass_modal_paused";
+        }
+        void *dismiss = ui_pass_modal_dismiss_method(modal_cls);
+        if (!dismiss) {
+            g_pass_modal.dismissed = true;
+            g_pass_modal.dismissed_ms = now;
+            g_pass_modal.last_stage = "pass_modal_paused";
+            if (__android_log_print)
+                __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=pass_modal_paused:no_dismiss modal=%s", type_name.c_str());
+            return "pass_modal_paused";
+        }
+        try {
+            ui_invoke(dismiss, o);
+        } catch (...) {
+            g_pass_modal.dismissed = true;
+            g_pass_modal.dismissed_ms = now;
+            g_pass_modal.last_stage = "pass_modal_paused";
+            return "pass_modal_paused";
+        }
+        g_pass_modal.dismissed = true;
+        g_pass_modal.dismissed_ms = now;
+        g_pass_modal.last_stage = "pass_modal_dismiss";
+        if (__android_log_print)
+            __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=pass_modal_dismiss modal=%s", type_name.c_str());
+        return "pass_modal_dismiss";
+    }
+    g_pass_modal.modal_class = 0;
+    g_pass_modal.dismissed = false;
+    g_pass_modal.last_stage = "none";
+    return {};
+}
+
+// ----- Native vNext / smart-battle action dispatch --------------------------
+struct NativeDispatch {
+    bool ok = false;
+    std::string path;
+    std::string detail;
+};
+
+bool native_metadata_ready() {
+    return g_metadata && g_metadata->version == 2u &&
+           g_metadata->size == sizeof(PgrSharedMetadataOutput) &&
+           g_metadata->optional[OPT_ROCKET] == PGR_SHARED_OPT_AVAILABLE;
+}
+void *native_handle(int idx) {
+    if (!native_metadata_ready() || idx < 0 || idx >= int(pgr_shared_meta::PGR_OPT_HANDLE_COUNT)) return nullptr;
+    return const_cast<void *>(g_metadata->opt_handles[idx]);
+}
+void *native_class(int idx) {
+    if (!native_metadata_ready() || idx < 0 || idx >= int(pgr_shared_meta::kOptClassCount)) return nullptr;
+    return const_cast<void *>(g_metadata->opt_classes[idx]);
+}
+
+NativeDispatch native_dispatch_fast(uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "vnext";
+    void *rvui_cls = native_class(OC_RVUI);
+    if (!rvui_cls) rvui_cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
+    UiRoot gui = ui_live(rvui_cls);
+    if (!gui) { r.detail = "vnext-gui-missing"; return r; }
+    void *gesture_field = native_handle(H_RK_VN_GESTURE);
+    void *fast_method = native_handle(H_RK_VN_FAST_M);
+    void *tap_field = native_handle(H_RK_VN_TAP);
+    if (!gesture_field || !fast_method || !tap_field) { r.detail = "vnext-handles-missing"; return r; }
+    void *gesture = ui_read<void *>(gui.get(), gesture_field);
+    if (!gesture || !ui_alive(gesture)) { r.detail = "vnext-gesture-missing"; return r; }
+    void *enabled_field = native_handle(H_RK_VN_ENABLED);
+    if (enabled_field) {
+        try {
+            if (!ui_read<uint8_t>(gesture, enabled_field)) { r.detail = "vnext-gesture-disabled"; return r; }
+        } catch (const UiFailure &) {
+        }
+    }
+    void *tap = ui_read<void *>(gesture, tap_field);
+    if (!tap) { r.detail = "vnext-tap-missing"; return r; }
+    void *args[] = {tap};
+    ui_invoke(fast_method, gesture, args);
+    r.ok = true;
+    r.detail = "fast-ok";
+    out_ms = clock_ms();
+    return r;
+}
+
+NativeDispatch native_dispatch_charge(int wanted_charge, uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "vnext";
+    void *charge_cls = native_class(OC_RVCHARGE);
+    if (!charge_cls) charge_cls = ui_cls_or_null("Niantic.Holoholo.VNext", "ChargeAttackDisplayVNext");
+    void *charge_method = native_handle(H_RK_VN_CHARGE_M);
+    if (!charge_cls || !charge_method) { r.detail = "vnext-charge-handles-missing"; return r; }
+    UiRoot buttons = ui_find_active(charge_cls);
+    if (!buttons) { r.detail = "vnext-charge-buttons-missing"; return r; }
+    void *charged_m = native_handle(H_RK_VN_CHARGED_M);
+    void *visible_m = native_handle(H_RK_VN_VISIBLE_M);
+    void *button_field = native_handle(H_RK_VN_BUTTON);
+    void *interactable_m = native_handle(H_RK_INTERACTABLE_M);
+    const size_t n = ui_array_length(buttons.get());
+    UiRoot ready_objs[8];
+    void *ready_ptrs[8] = {nullptr};
+    int ready_n = 0;
+    for (size_t i = 0; i < n && i < 16 && ready_n < 8; ++i) {
+        void *o = ui_element(buttons.get(), i);
+        if (!o || !ui_alive(o)) continue;
+        bool charged = true, visible = true;
+        try {
+            if (charged_m) charged = ui_unbox<bool>(ui_invoke(charged_m, o));
+            if (visible_m && charged) visible = ui_unbox<bool>(ui_invoke(visible_m, o));
+        } catch (const UiFailure &) { continue; }
+        if (!charged || !visible) continue;
+        if (button_field) {
+            void *button = ui_read<void *>(o, button_field);
+            if (!button || !ui_alive(button)) continue;
+            if (interactable_m) {
+                try { if (!ui_unbox<bool>(ui_invoke(interactable_m, button))) continue; }
+                catch (const UiFailure &) { continue; }
+            }
+        }
+        ready_objs[ready_n] = UiRoot(o);
+        ready_ptrs[ready_n] = ready_objs[ready_n].get();
+        if (ready_ptrs[ready_n]) ++ready_n;
+    }
+    if (ready_n <= 0) { r.detail = "vnext-charge-not-ready"; return r; }
+    int pick = wanted_charge;
+    if (pick < 0 || pick >= ready_n) pick = 0;
+    void *target = ready_ptrs[pick];
+    if (!target) { r.detail = "vnext-charge-target-missing"; return r; }
+    ui_invoke(charge_method, target);
+    r.ok = true;
+    r.detail = pick == 0 ? "charge-1-ok" : "charge-2-ok";
+    out_ms = clock_ms();
+    return r;
+}
+
+NativeDispatch native_dispatch_shield(bool use_shield, uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "smart_battle";
+    void *shield_cls = native_class(OC_RSHIELD);
+    if (!shield_cls) shield_cls = ui_cls_or_null("Niantic.Holoholo.Combat.InputChallenge", "ShieldModalGuiController");
+    if (!shield_cls) { r.detail = "shield-class-missing"; return r; }
+    UiRoot modal = ui_screen(shield_cls, true);
+    if (!modal) modal = ui_live(shield_cls);
+    if (!modal) { r.detail = "shield-modal-missing"; return r; }
+    try {
+        const int32_t state = ui_gui_state(modal.get());
+        if (state == 0) { r.detail = "shield-modal-closed"; return r; }
+    } catch (const UiFailure &) {
+    }
+    if (!use_shield) {
+        r.ok = true;
+        r.detail = "shield-declined-ok";
+        out_ms = clock_ms();
+        return r;
+    }
+    void *shield_method = native_handle(H_RK_SHIELD_M);
+    if (!shield_method) { r.detail = "shield-method-missing"; return r; }
+    void *shields_field = native_handle(H_RK_SHIELDS);
+    if (shields_field) {
+        try {
+            if (ui_read<int32_t>(modal.get(), shields_field) <= 0) { r.detail = "shield-count-zero"; return r; }
+        } catch (const UiFailure &) {
+        }
+    }
+    void *button_field = native_handle(H_RK_BUTTON);
+    if (button_field) {
+        void *button = ui_read<void *>(modal.get(), button_field);
+        if (!button || !ui_alive(button)) { r.detail = "shield-button-missing"; return r; }
+        void *interactable_m = native_handle(H_RK_INTERACTABLE_M);
+        if (interactable_m) {
+            try { if (!ui_unbox<bool>(ui_invoke(interactable_m, button))) { r.detail = "shield-button-disabled"; return r; } }
+            catch (const UiFailure &) {}
+        }
+    }
+    ui_invoke(shield_method, modal.get());
+    r.ok = true;
+    r.detail = "shield-ok";
+    out_ms = clock_ms();
+    return r;
+}
+
+NativeDispatch dispatch_native_combat(Action action, const Telemetry &telemetry) {
+    NativeDispatch out;
+    if (!native_metadata_ready()) { out.detail = "metadata-unavailable"; return out; }
+    if (action != Action::TAP_FAST && action != Action::CHARGE_1 && action != Action::CHARGE_2 &&
+        action != Action::SHIELD_YES && action != Action::SHIELD_NO) {
+        out.detail = "not-combat-action"; return out;
+    }
+    try {
+        ui_ensure_boot();
+        uint64_t ignored = 0;
+        switch (action) {
+            case Action::TAP_FAST:
+                return native_dispatch_fast(ignored);
+            case Action::CHARGE_1:
+                return native_dispatch_charge(0, ignored);
+            case Action::CHARGE_2:
+                return native_dispatch_charge(1, ignored);
+            case Action::SHIELD_YES:
+                return native_dispatch_shield(true, ignored);
+            case Action::SHIELD_NO:
+                return native_dispatch_shield(false, ignored);
+            default:
+                break;
+        }
+    } catch (const UiFailure &failure) {
+        out.path = "vnext";
+        out.detail = std::string("ui-error:") + (failure.where ? failure.where : "unknown");
+        return out;
+    } catch (...) {
+        out.path = "vnext";
+        out.detail = "native-dispatch-exception";
+        return out;
+    }
+    (void)telemetry;
+    return out;
+}
+
+const char *action_name(Action action) {
+    switch (action) {
+        case Action::TAP_FAST: return "TAP_FAST";
+        case Action::CHARGE_1: return "CHARGE_1";
+        case Action::CHARGE_2: return "CHARGE_2";
+        case Action::SHIELD_YES: return "SHIELD_YES";
+        case Action::SHIELD_NO: return "SHIELD_NO";
+        case Action::QUIT_MATCH: return "QUIT_MATCH";
+        case Action::CLAIM_REWARD: return "CLAIM_REWARD";
+        default: return "NONE";
+    }
 }
 
 // One navigation action per call; returns the current state name for throttled logs.
@@ -711,16 +1060,24 @@ std::string gbl_ui_step(uint64_t token, uint64_t now) {
         ui_ensure_boot();
         if (ui_battle_present()) return ui_set_stage("battle");
 
-        // Set-result screen left open after the last match.
-        if (UiRoot finish = ui_screen(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController"), true)) {
-            if (ui_gui_state(finish.get()) == 2) {
-                void *dismiss = ui_method_or_null(ui_klass(finish.get()), "Dismiss", 0);
-                if (dismiss) {
-                    ui_invoke(dismiss, finish.get());
-                    return ui_set_stage("results_dismiss");
+        // Out-of-passes / no-raid-passes modals: dismiss once, then pause without runaway clicks.
+        {
+            std::string pass_stage = ui_guard_pass_modal(now);
+            if (!pass_stage.empty()) return ui_set_stage(pass_stage);
+        }
+
+        // Set-result screen left open after the last match (missing class must not be fatal).
+        if (void *finish_cls = ui_cls_or_null("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController")) {
+            if (UiRoot finish = ui_screen(finish_cls, true)) {
+                if (ui_gui_state(finish.get()) == 2) {
+                    void *dismiss = ui_method_or_null(ui_klass(finish.get()), "Dismiss", 0);
+                    if (dismiss) {
+                        ui_invoke(dismiss, finish.get());
+                        return ui_set_stage("results_dismiss");
+                    }
                 }
+                return ui_set_stage("results_wait");
             }
-            return ui_set_stage("results_wait");
         }
 
         {
@@ -735,6 +1092,9 @@ std::string gbl_ui_step(uint64_t token, uint64_t now) {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
                 if (g_ui_party_clicked && now >= g_ui_party_clicked && now - g_ui_party_clicked > 8000) {
                     g_ui_party_clicks = 0;
+                }
+                if (g_ui_party_clicked && now >= g_ui_party_clicked && now - g_ui_party_clicked < 1200) {
+                    return ui_set_stage("party_confirm_pending");
                 }
                 if (g_ui_party_clicks >= 3) can_click = false;
             }
@@ -864,9 +1224,11 @@ void set_mode(Mode mode, uint64_t session_token) {
             clear_match_locked();
             g_busy.store(false, std::memory_order_release);
             clear_ui_stage_locked();
+            g_metadata = nullptr;
         }
         g_last_guard.clear();
         g_last_guard_ms = 0;
+        g_guard_seen_ms.clear();
         flags = busy_flags_locked();
     }
     const bool invalid = int(mode) != requested;
@@ -980,6 +1342,8 @@ void reset_for_test() {
         clear_ui_stage_locked();
         g_last_guard.clear();
         g_last_guard_ms = 0;
+        g_guard_seen_ms.clear();
+        g_metadata = nullptr;
     }
     g_busy.store(false, std::memory_order_release);
     g_in_callback.store(false, std::memory_order_release);
@@ -987,7 +1351,6 @@ void reset_for_test() {
 }
 
 void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
-    (void)metadata;
     if (!tid) {
         Mode m; uint64_t t; unsigned f;
         { std::lock_guard<std::mutex> lock(g_mu); m = g_mode; t = g_token; f = busy_flags_locked(); }
@@ -1022,6 +1385,11 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             return;
         }
         g_match.last_tick = now;
+    }
+
+    if (metadata) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_metadata = metadata;
     }
 
     // Prepare the read-only VNext observer without enabling Smart battling.
@@ -1091,12 +1459,14 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         if (!m.active) {
             if (!combat || host_stopping || host_failed) {
                 awaiting_combat = true;
+                // Always drive the pre-battle UI while combat telemetry is unavailable;
+                // never stall on CombatStateV2=n/a / ICombatChallengeService=n/a or a
+                // stopped/disabled combat host from another feature.
+                drive_ui = true;
                 if (host_stopping) {
-                    log_guard_locked("guard:combat_host_stopping", active_mode, token);
+                    log_guard_locked("guard:combat_host_stopping:bypass_prebattle", active_mode, token);
                 } else if (host_failed) {
-                    log_guard_locked("guard:combat_host_failed", active_mode, token);
-                } else {
-                    drive_ui = true;
+                    log_guard_locked("guard:combat_host_failed:bypass_prebattle", active_mode, token);
                 }
                 g_busy.store(false, std::memory_order_release);
             } else {
@@ -1177,6 +1547,20 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     }
     if (report) report_result(completion_result);
     if (action != Action::NONE) {
+        // Fast-taps, charged moves and shield decisions go through the same vNext /
+        // smart-battle metadata handles that the working Rocket path uses. No shell
+        // input / InputManager.injectInputEvent is needed.
+        if (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2 ||
+            action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
+            const NativeDispatch native = dispatch_native_combat(action, telemetry);
+            if (__android_log_print) {
+                std::lock_guard<std::mutex> lock(g_mu);
+                if (g_mode == active_mode && g_token == token) {
+                    log_action_locked(action_name(action), native.path.empty() ? "native" : native.path.c_str(),
+                                      native.detail.empty() ? "unknown" : native.detail.c_str(), active_mode, token);
+                }
+            }
+        }
         // deliver_action re-checks the token; a changed token drops this action.
         deliver_action(action, token);
     }

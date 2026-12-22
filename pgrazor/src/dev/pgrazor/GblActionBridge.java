@@ -33,12 +33,14 @@ import org.json.JSONObject;
 
 /**
  * Java/overlay bridge for Auto PvP and Batch GBL. JNI calls {@link #dispatchAction(int, long)}
- * from the Unity owner thread; the action is queued on a daemon executor and delivered through
- * an optional accessibility/overlay tap sink or the root/Shizuku {@code input tap} fallback.
+ * from the Unity owner thread; non-combat actions are queued on a daemon executor. Combat
+ * actions (fast attack, charged move, shield) are dispatched natively in gbl_autopvp.cpp
+ * through the shared VNext / smart-battle metadata handles, so they never use shell taps or
+ * InputManager.injectInputEvent on non-root builds.
  *
- * <p>The engine only reads VNext BattleState / combat_host telemetry; this class sends ordinary
- * screen taps (fast attack, charged attack, shield, forfeit, reward dismiss). It never calls a
- * game RPC or spoofs an outcome.
+ * <p>The engine only reads VNext BattleState / combat_host telemetry; this class handles
+ * forfeit/reward screen taps and the overlay controls. It never calls a game RPC or spoofs an
+ * outcome.
  */
 public final class GblActionBridge {
     private static final String TAG = "PGRazorGBL";
@@ -77,6 +79,8 @@ public final class GblActionBridge {
     private static int selectedMode = MODE_SCHEDULED;
     private static int selectedDay = 1, selectedSet = 1;
     private static boolean shieldPolicy = true, customDay6Set5 = false;
+    private static boolean overlayEnabled = true;
+    private static volatile boolean paused;
     private static int day6Set5Wins = 0;
 
     private GblActionBridge() {
@@ -132,6 +136,159 @@ public final class GblActionBridge {
             activeToken = 0;
             activeMode = 0;
         }
+        paused = false;
+    }
+
+    /** Immediate yield flag from the overlay: drops taps without stopping the session. */
+    public static boolean paused() { return paused; }
+
+    public static void setPaused(boolean value) {
+        paused = value;
+        final long token;
+        final int mode;
+        synchronized (LOCK) { token = activeToken; mode = activeMode != MODE_OFF ? activeMode : selectedMode; }
+        if (token != 0 && running()) {
+            ensureRegistered();
+            try { nativeSetGblMode(value ? MODE_OFF : mode, token); } catch (Throwable ignored) { }
+        }
+        Log.i(TAG, "Overlay pause=" + value);
+    }
+
+    public static boolean overlayEnabled() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return overlayEnabled; }
+    }
+
+    /** Persists the overlay switch for both the settings dialog and the overlay close button. */
+    public static void setOverlayEnabled(boolean enabled) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { overlayEnabled = enabled; }
+        savePrefs(app);
+        Log.i(TAG, "Overlay enabled=" + enabled);
+    }
+
+    public static boolean shieldPolicy() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return shieldPolicy; }
+    }
+
+    public static void setShieldPolicy(boolean enabled) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { shieldPolicy = enabled; }
+        savePrefs(app);
+    }
+
+    public static boolean tanking() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return selectedMode == MODE_AUTO_LOSS; }
+    }
+
+    public static void setTanking(boolean on) {
+        final long token;
+        final int mode;
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) {
+            if (on) selectedMode = MODE_AUTO_LOSS;
+            else if (selectedMode == MODE_AUTO_LOSS) selectedMode = MODE_SCHEDULED;
+            mode = selectedMode;
+            token = activeToken;
+        }
+        savePrefs(app);
+        if (running() && token != 0) {
+            ensureRegistered();
+            try { nativeSetGblMode(mode, token); } catch (Throwable ignored) { }
+        }
+    }
+
+    /** On: starts a GBL session from the saved plan; off: stops the running session. */
+    public static void setAutoBattle(boolean on) {
+        if (on) {
+            if (!running()) startSession(Control.application());
+        } else if (running()) {
+            stopSession();
+        }
+    }
+
+    /** Session wins/losses from the native batch status. Returns {wins, losses}. */
+    public static int[] winsLosses() {
+        ensureRegistered();
+        try {
+            String text = nativeGetGblStatusJson();
+            if (text != null) {
+                JSONObject o = new JSONObject(text);
+                return new int[]{Math.max(0, o.optInt("wins", 0)), Math.max(0, o.optInt("losses", 0))};
+            }
+        } catch (Throwable ignored) { }
+        return new int[]{0, 0};
+    }
+
+    /** Starts a session from the current persisted settings; used by the dialog and overlay. */
+    public static boolean startSession(Context context) {
+        Application app = Control.application();
+        if (app == null && context != null) {
+            Context appCtx = context.getApplicationContext();
+            app = appCtx instanceof Application ? (Application) appCtx : null;
+        }
+        if (app == null) {
+            logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:game_context_unavailable");
+            return false;
+        }
+        loadPrefs(app);
+        final int mode, day, set;
+        final boolean shield, custom;
+        final int customWins;
+        synchronized (LOCK) {
+            mode = selectedMode; day = selectedDay; set = selectedSet;
+            shield = shieldPolicy; custom = customDay6Set5; customWins = day6Set5Wins;
+        }
+        if (mode == MODE_OFF) {
+            logEntry("Start", mode, day, set, 0L, "early_return:mode_off");
+            return false;
+        }
+        ensureRegistered();
+        String account = AccountProfiles.currentId();
+        if (account == null || account.isEmpty()) account = "local";
+        String dayKey = String.valueOf(BatchShowcasePolicy.dayKey(System.currentTimeMillis(), TimeZone.getDefault()));
+        String options = "shield=" + (shield ? 1 : 0)
+            + ";day6_set5_wins=" + (custom ? customWins : 0)
+            + ";day6_set5_losses=" + (custom ? 5 - customWins : 5);
+        final long token = freshToken();
+        logEntry("Start", mode, day, set, token, "entry");
+        boolean ok = false;
+        try {
+            ok = nativeStartGblBatch(app.getFilesDir().getAbsolutePath(), account, dayKey,
+                day, set, mode, token, options);
+        } catch (Throwable failure) {
+            Log.w(TAG, "Start failed: " + failure);
+            logEntry("Start", mode, day, set, token,
+                "native_start_exception:" + failure.getClass().getSimpleName());
+        }
+        if (ok) {
+            synchronized (LOCK) { activeToken = token; activeMode = mode; }
+            paused = false;
+            logEntry("Start", mode, day, set, token, "started");
+            savePrefs(app);
+        } else {
+            logEntry("Start", mode, day, set, token, "native_start_rejected");
+        }
+        return ok;
+    }
+
+    public static void stopSession() {
+        final long token;
+        final int mode, day, set;
+        synchronized (LOCK) { token = activeToken; mode = activeMode; day = selectedDay; set = selectedSet; }
+        logEntry("Stop", mode, day, set, token, "ui_stop");
+        ensureRegistered();
+        try { nativeStopGblBatch(); } catch (Throwable failure) {
+            Log.w(TAG, "Stop failed: " + failure);
+            logEntry("Stop", mode, day, set, token, "native_stop_exception:" + failure.getClass().getSimpleName());
+        }
+        synchronized (LOCK) { activeToken = 0; activeMode = 0; }
+        paused = false;
     }
 
     /** Called by the JNI trampoline after its token check. Never blocks the Unity thread. */
@@ -139,6 +296,7 @@ public final class GblActionBridge {
         final long expected;
         synchronized (LOCK) { expected = activeToken; }
         if (expected == 0 || sessionToken != expected) return;
+        if (paused) return;
         if (actionCode <= ACTION_NONE || actionCode > ACTION_CLAIM_REWARD) return;
         enqueue(actionCode);
     }
@@ -149,11 +307,16 @@ public final class GblActionBridge {
 
     private static void performAction(int actionCode) {
         switch (actionCode) {
-            case ACTION_TAP_FAST: tapCoordinate(COORD_FAST); break;
-            case ACTION_CHARGE_1: tapCoordinate(COORD_CHARGE_1); break;
-            case ACTION_CHARGE_2: tapCoordinate(COORD_CHARGE_2); break;
-            case ACTION_SHIELD_YES: tapCoordinate(COORD_SHIELD_YES); break;
-            case ACTION_SHIELD_NO: tapCoordinate(COORD_SHIELD_NO); break;
+            // Fast-taps, charged moves and shield decisions are dispatched natively in
+            // gbl_autopvp.cpp through the VNext / smart-battle metadata handles. Never
+            // call InputManager.injectInputEvent (or a shell `input tap`) for them: on a
+            // non-root UID that fails with a permission denial and stalls GBL.
+            case ACTION_TAP_FAST:
+            case ACTION_CHARGE_1:
+            case ACTION_CHARGE_2:
+            case ACTION_SHIELD_YES:
+            case ACTION_SHIELD_NO:
+                break;
             case ACTION_QUIT_MATCH:
                 tapCoordinate(COORD_BATTLE_MENU);
                 try { Thread.sleep(320); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
@@ -186,21 +349,24 @@ public final class GblActionBridge {
         runInputTap(px, py);
     }
 
-    /** Root/Shizuku shell fallback. Runs only on the daemon input executor, never the UI thread. */
+    /** Shell input fallback. Runs only on the daemon input executor, never the UI thread. */
     private static void runInputTap(int x, int y) {
-        final String command = "input tap " + x + " " + y;
-        Process process = null;
-        try {
-            process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
-            process.getOutputStream().close();
-            process.getInputStream().close();
-            if (process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0) return;
-        } catch (IOException | InterruptedException failure) {
-            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-        } finally {
-            if (process != null) process.destroy();
+        // Non-root builds never call su, so Magisk cannot prompt for root.
+        if (PgAssets.rooted()) {
+            final String command = "input tap " + x + " " + y;
+            Process process = null;
+            try {
+                process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
+                process.getOutputStream().close();
+                process.getInputStream().close();
+                if (process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0) return;
+            } catch (IOException | InterruptedException failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            } finally {
+                if (process != null) process.destroy();
+            }
         }
-        process = null;
+        Process process = null;
         try {
             process = new ProcessBuilder("input", "tap", String.valueOf(x), String.valueOf(y))
                 .redirectErrorStream(true).start();
@@ -260,6 +426,7 @@ public final class GblActionBridge {
             shieldPolicy = p.getBoolean("shieldPolicy", true);
             customDay6Set5 = p.getBoolean("customDay6Set5", false);
             day6Set5Wins = clamp(p.getInt("day6Set5Wins", 0), 0, 5);
+            overlayEnabled = p.getBoolean("overlay_enabled", true);
         }
         prefsLoaded = true;
     }
@@ -271,7 +438,7 @@ public final class GblActionBridge {
         synchronized (LOCK) {
             editor.putInt("mode", selectedMode).putInt("day", selectedDay).putInt("set", selectedSet)
                 .putBoolean("shieldPolicy", shieldPolicy).putBoolean("customDay6Set5", customDay6Set5)
-                .putInt("day6Set5Wins", day6Set5Wins);
+                .putInt("day6Set5Wins", day6Set5Wins).putBoolean("overlay_enabled", overlayEnabled);
         }
         editor.apply();
     }
@@ -350,6 +517,12 @@ public final class GblActionBridge {
         shield.setText("Use Protect Shields in win matches (battle_tactics kPvp policy)");
         body.addView(shield);
 
+        CheckBox showOverlay = new CheckBox(ui);
+        showOverlay.setText("Show in-battle W/L & GBL control box");
+        showOverlay.setChecked(overlayEnabled());
+        showOverlay.setOnCheckedChangeListener((v, checked) -> setOverlayEnabled(checked));
+        body.addView(showOverlay);
+
         TextView dayLabel = new TextView(ui); dayLabel.setText("Day / Set"); body.addView(dayLabel);
         LinearLayout selectors = new LinearLayout(ui);
         selectors.setOrientation(LinearLayout.HORIZONTAL);
@@ -388,6 +561,7 @@ public final class GblActionBridge {
             customD6.setChecked(customDay6Set5);
             d6Wins.setText(String.valueOf(day6Set5Wins));
         }
+        showOverlay.setChecked(overlayEnabled());
 
         ScrollView scroll = new ScrollView(ui);
         scroll.addView(body);
@@ -421,6 +595,8 @@ public final class GblActionBridge {
             d6Wins.setEnabled(!active && scheduled && customD6.isChecked());
             start.setEnabled(!active && selectedMode != MODE_OFF);
             stop.setEnabled(active);
+            boolean showBox = overlayEnabled();
+            if (showOverlay.isChecked() != showBox) showOverlay.setChecked(showBox);
             status.setText(statusText());
         };
         update[0] = refreshControls;
@@ -511,6 +687,7 @@ public final class GblActionBridge {
             }
             if (ok) {
                 synchronized (LOCK) { activeToken = token; activeMode = selectedMode; }
+                paused = false;
                 logEntry("Start", selectedMode, selectedDay, selectedSet, token, "started");
                 savePrefs(activity);
             } else {
@@ -531,6 +708,7 @@ public final class GblActionBridge {
                 logEntry("Stop", mode, day, set, token, "native_stop_exception:" + failure.getClass().getSimpleName());
             }
             synchronized (LOCK) { activeToken = 0; activeMode = 0; }
+            paused = false;
             refreshControls.run();
         });
 

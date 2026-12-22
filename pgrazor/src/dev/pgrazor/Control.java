@@ -478,14 +478,14 @@ public final class Control {
     /** What the game uses: every Rocket attack while Auto Rocket runs, else the user's choice. */
     // Auto Rocket turns every Rocket battle option on; a Team Leader training step (EZ Button Dailies)
     // turns on the charged-attack minigame help (bit 2) for its battle.
-    public static int rocketOptions(){return AutoRocket.running()?7:EzDailies.trainingRunning()?rocketOptions|2:rocketOptions;}
+    public static int rocketOptions(){return AutoRocket.running()?7:(EzDailies.trainingRunning()||GblActionBridge.running())?rocketOptions|2:rocketOptions;}
     /** The user's own Team Rocket choices, for the settings screen. */
     public static int rocketOptionsSetting(){return rocketOptions;}
     public static String rocketStatus(){return rocketStatus;}
     public static void setRocketOptions(int value){if(value<0||value>7)return;rocketOptions=value;saveSettings();event("rocket-options",String.valueOf(value));}
     public static void setRocketReady(boolean ready,String status){rocketReady=ready;rocketStatus=status;}
     public static void setRocketStatus(String status){rocketStatus=status;}
-    public static boolean rocketAllowed(){return rocketReady&&quickSummaryReady()&&hostLive();}
+    public static boolean rocketAllowed(){return (rocketReady||GblActionBridge.running())&&quickSummaryReady()&&hostLive();}
     private static volatile boolean itemTransferEnabled,itemTransferReady;
     private static volatile String itemRules="",itemLimits="",itemCatalog="",itemStatus="Waiting for item bag";
     public static boolean itemTransferEnabled(){return itemTransferEnabled;}
