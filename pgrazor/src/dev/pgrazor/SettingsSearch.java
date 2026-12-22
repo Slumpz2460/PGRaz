@@ -135,7 +135,8 @@ final class SettingsSearch {
         put(RENAMES, "Priority", "Incubator priority");
 
         put(DESCRIPTIONS, "Location spoofing", "Use the spoofed location instead of the device GPS.");
-        put(DESCRIPTIONS, "Coordinates & speed", "Set the latitude, longitude and walking speed.");
+        put(DESCRIPTIONS, "Coordinates", "Set the latitude and longitude.");
+        put(DESCRIPTIONS, "Walking speed", "Set the walking speed.");
         put(DESCRIPTIONS, "World map", "Pick a destination, walk route or nearby point on the map.");
         put(DESCRIPTIONS, "Show joystick", "Show the on-screen movement joystick.");
         put(DESCRIPTIONS, "Joystick radius", "Follows UI scale by default, or set a custom 32 to 96 dp radius independent of UI scale.");
@@ -280,7 +281,8 @@ final class SettingsSearch {
         put(DESCRIPTIONS, "Keep research Pokemon", "Never auto-transfer research encounters.");
 
         put(SYNONYMS, "Location spoofing", "fake gps mock location teleport");
-        put(SYNONYMS, "Coordinates & speed", "lat lon latitude longitude kmh walking speed");
+        put(SYNONYMS, "Coordinates", "lat lon latitude longitude teleport location");
+        put(SYNONYMS, "Walking speed", "speed kmh km/h pace movement walking");
         put(SYNONYMS, "World map", "map place search pin route");
         put(SYNONYMS, "Auto Rocket", "team go rocket grunt leader shadow invasion battle");
         put(SYNONYMS, "Auto Showcase Enter", "showcase contest pokestop enter entry timezone auckland sydney new zealand teleport");

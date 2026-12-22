@@ -31,8 +31,10 @@ final class SettingsPanel {
         void setJoystickVisible(boolean visible);
         /** Open the shared World map (also used by the quick menu). */
         void openMap();
-        /** Open the coordinates & speed editor (tied to engine/joystick state Pad owns). */
+        /** Open the coordinates editor (tied to engine/joystick state Pad owns). */
         void editLocation();
+        /** Open the walking speed editor (tied to engine state Pad owns). */
+        void editSpeed();
         void overlayPositions();
     }
 
@@ -517,7 +519,8 @@ final class SettingsPanel {
         locationSwitch=switchRow(core,"Location spoofing");locationSwitch.setChecked(Control.desiredEnabled());
         locationSwitch.setOnCheckedChangeListener((v,checked)->{if(checked==Control.desiredEnabled())return;host.releaseJoystick(true);if(!checked)stopTravelAutomation();Control.setLocationSpoofing(checked);host.refresh();});
         steeringStatus = caption(core, "Joystick follows the camera");
-        travel(core, "Coordinates & speed", host::editLocation);
+        travel(core, "Coordinates", host::editLocation);
+        travel(core, "Walking speed", host::editSpeed);
         launch(core, "World map", host::openMap);
         joystickSwitch = switchRow(core, "Show joystick"); joystickSwitch.setChecked(Control.joystickVisible());
         joystickSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.joystickVisible())return; host.setJoystickVisible(checked); });

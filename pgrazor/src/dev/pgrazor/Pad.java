@@ -142,7 +142,8 @@ public final class Pad {
             public void releaseJoystick(boolean preserveWalk){ stick.release(preserveWalk); }
             public void setJoystickVisible(boolean visible){ stick.release(true); Control.setJoystickVisible(visible); refreshJoystickVisibility(); }
             public void openMap(){ openWorldMap(); }
-            public void editLocation(){ edit(); }
+            public void editLocation(){ editCoordinates(); }
+            public void editSpeed(){ Pad.this.editSpeed(); }
             public void overlayPositions(){if(!closed)OverlayPositions.show(activity,handles);}
         });
 
@@ -580,28 +581,44 @@ public final class Pad {
         EditText e = new EditText(dialogContext()); e.setSingleLine(true); e.setHint(hint); e.setText(value);
         e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL|InputType.TYPE_NUMBER_FLAG_SIGNED); return e;
     }
-    private void edit() {
+    private void editCoordinates() {
         if (Control.engine.walking) Control.event("walk-cancelled", "Coordinates editor opened");
         stick.release(); refresh();
         LinearLayout form = new LinearLayout(activity); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(24),dp(8),dp(24),dp(8));
         EditText lat = input(Double.toString(Control.engine.latitude), "Latitude (-90 to 90)");
         EditText lon = input(Double.toString(Control.engine.longitude), "Longitude (-180 to 180)");
-        EditText speed = input(Double.toString(Control.engine.speedKmh), "Speed (0.5–30 km/h)");
-        for (EditText field : new EditText[]{lat, lon, speed}) form.addView(field);
-        AlertDialog dialog = new AlertDialog.Builder(dialogContext()).setTitle("Coordinates & speed").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+        for (EditText field : new EditText[]{lat, lon}) form.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(dialogContext()).setTitle("Coordinates").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
         final AlertDialog[] confirmation = {null};
         DialogLifecycle.bind(activity,dialog,()->{if(confirmation[0]!=null)confirmation[0].dismiss();});
         dialog.setOnShowListener(d -> dialog.getButton(-1).setOnClickListener(v -> {
             try {
-                // Validate all fields before committing any state.
-                MotionEngine check = new MotionEngine(); check.position(Double.parseDouble(lat.getText().toString().trim()), Double.parseDouble(lon.getText().toString().trim())); check.speed(Double.parseDouble(speed.getText().toString().trim()));
+                // Validate coordinates before opening confirmation; the walking speed stays untouched.
+                MotionEngine check = new MotionEngine(); check.position(Double.parseDouble(lat.getText().toString().trim()), Double.parseDouble(lon.getText().toString().trim()));
                 confirmation[0]=TeleportDialog.confirm(activity,check.latitude,check.longitude,(latitude,longitude)->{
                     if(!quickTeleport(latitude,longitude))return false;
-                    Control.engine.speed(check.speedKmh); Control.saveState();
-                    Control.event("coordinates-set", latitude + "," + longitude + " speed=" + check.speedKmh);
+                    Control.saveState();
+                    Control.event("coordinates-set", latitude + "," + longitude);
                     refresh(); dialog.dismiss(); return true;
                 });
-            } catch (IllegalArgumentException error) { speed.setError("Enter valid coordinates and speed (0.5–30)."); }
+            } catch (IllegalArgumentException error) { lat.setError("Enter valid coordinates."); lon.setError("Enter valid coordinates."); }
+        })); dialog.show();styleTree(form);
+    }
+    private void editSpeed() {
+        LinearLayout form = new LinearLayout(activity); form.setOrientation(LinearLayout.VERTICAL); form.setPadding(dp(24),dp(8),dp(24),dp(8));
+        EditText speed = input(Double.toString(Control.engine.speedKmh), "Speed (0.5–" + MotionEngine.MAX_SPEED_KMH + " km/h)");
+        form.addView(speed);
+        AlertDialog dialog = new AlertDialog.Builder(dialogContext()).setTitle("Walking speed").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+        DialogLifecycle.bind(activity,dialog,null);
+        dialog.setOnShowListener(d -> dialog.getButton(-1).setOnClickListener(v -> {
+            try {
+                double value = Double.parseDouble(speed.getText().toString().trim());
+                MotionEngine check = new MotionEngine(); check.speed(value);
+                if (value <= 0) throw new IllegalArgumentException();
+                Control.engine.speed(check.speedKmh); Control.saveState();
+                Control.event("speed-set", "speed=" + check.speedKmh);
+                refresh(); dialog.dismiss();
+            } catch (IllegalArgumentException error) { speed.setError("Enter a speed of 0.5–" + MotionEngine.MAX_SPEED_KMH + " km/h."); }
         })); dialog.show();styleTree(form);
     }
     /** "Hide overlay": confirm first, naming the three-finger tap that shows the overlays again. */
