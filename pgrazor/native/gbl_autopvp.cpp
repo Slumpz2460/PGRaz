@@ -46,6 +46,7 @@ constexpr uint64_t kClaimCooldownMs = 900;
 constexpr uint64_t kEndGraceMs = 1400;
 constexpr uint64_t kWatchdogMs = 180000;
 constexpr uint64_t kGuardHeartbeatMs = 15000;
+constexpr uint64_t kTickThrottleLogMs = 5000;
 constexpr uint64_t kUiActionMs = 650;
 constexpr int64_t kGreatLeagueId = 1;
 
@@ -88,6 +89,8 @@ std::atomic<bool> g_in_callback{false};
 std::vector<std::pair<Action, uint64_t>> g_matches_ended;
 std::string g_last_guard;
 uint64_t g_last_guard_ms = 0;
+uint64_t g_last_tick_guard_ms = 0;
+std::map<std::string, uint64_t> g_guard_seen_ms;
 
 const char *mode_name(Mode mode) {
     switch (mode) {
@@ -127,14 +130,44 @@ void log_entry(const char *op, Mode mode, uint64_t token, const char *guard_reas
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
+std::string guard_key(const char *reason, Mode mode, uint64_t token) {
+    std::string text = reason ? reason : "none";
+    // Drop dynamic stage suffixes after ui_error: and after guard:<name> so stage
+    // oscillation cannot bypass the heartbeat throttle.
+    const std::string ui_error = "ui_error:";
+    size_t pos = text.find(ui_error);
+    if (pos != std::string::npos) {
+        if (pos > 0 && text[pos - 1] == ':') --pos;
+        text.erase(pos);
+    }
+    pos = text.find("guard:");
+    if (pos != std::string::npos) {
+        const size_t name = pos + 6;
+        const size_t end = text.find(':', name);
+        if (end != std::string::npos) text.erase(end);
+    }
+    if (text.empty()) text = "ui_error";
+    else if (text == "guard:") text = "guard";
+    return std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + text;
+}
+
+void clear_guard_state_locked() {
+    g_last_guard.clear();
+    g_last_guard_ms = 0;
+    g_last_tick_guard_ms = 0;
+    g_guard_seen_ms.clear();
+}
+
 void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
-    const std::string key = std::to_string(int(mode)) + ":" + std::to_string(token) + ":" + reason;
+    const std::string key = guard_key(reason, mode, token);
     const uint64_t now = clock_ms();
-    if (g_last_guard == key && g_last_guard_ms && now >= g_last_guard_ms &&
-        now - g_last_guard_ms < kGuardHeartbeatMs) {
+    auto it = g_guard_seen_ms.find(key);
+    if (it != g_guard_seen_ms.end() && it->second && now >= it->second &&
+        now - it->second < kGuardHeartbeatMs) {
         return;
     }
-    g_last_guard = key;
+    g_guard_seen_ms[key] = now;
+    g_last_guard = reason ? reason : "none";
     g_last_guard_ms = now;
     log_entry("Guard", mode, token, reason, busy_flags_locked());
 }
@@ -711,16 +744,35 @@ std::string gbl_ui_step(uint64_t token, uint64_t now) {
         ui_ensure_boot();
         if (ui_battle_present()) return ui_set_stage("battle");
 
-        // Set-result screen left open after the last match.
-        if (UiRoot finish = ui_screen(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController"), true)) {
-            if (ui_gui_state(finish.get()) == 2) {
-                void *dismiss = ui_method_or_null(ui_klass(finish.get()), "Dismiss", 0);
-                if (dismiss) {
-                    ui_invoke(dismiss, finish.get());
-                    return ui_set_stage("results_dismiss");
-                }
+        // Set-result screen left open after the last match. Missing, inactive or throwing
+        // controllers must not poison the stage or block the league/queue steps below.
+        {
+            UiRoot finish;
+            try {
+                finish = ui_screen(ui_cls("Niantic.Holoholo.Combat.VsSeeker", "FinishSeekerSetGuiController"), true);
+            } catch (const UiFailure &) {
+                finish.reset();
+            } catch (...) {
+                finish.reset();
             }
-            return ui_set_stage("results_wait");
+            if (finish) {
+                int32_t state = 0;
+                try {
+                    state = ui_gui_state(finish.get());
+                } catch (const UiFailure &) {
+                    state = 0;
+                } catch (...) {
+                    state = 0;
+                }
+                if (state == 2) {
+                    void *dismiss = ui_method_or_null(ui_klass(finish.get()), "Dismiss", 0);
+                    if (dismiss) {
+                        ui_invoke(dismiss, finish.get());
+                        return ui_set_stage("results_dismiss");
+                    }
+                }
+                return ui_set_stage("results_wait");
+            }
         }
 
         {
@@ -865,8 +917,7 @@ void set_mode(Mode mode, uint64_t session_token) {
             g_busy.store(false, std::memory_order_release);
             clear_ui_stage_locked();
         }
-        g_last_guard.clear();
-        g_last_guard_ms = 0;
+        clear_guard_state_locked();
         flags = busy_flags_locked();
     }
     const bool invalid = int(mode) != requested;
@@ -978,8 +1029,7 @@ void reset_for_test() {
         g_last_telemetry = Telemetry{};
         clear_match_locked();
         clear_ui_stage_locked();
-        g_last_guard.clear();
-        g_last_guard_ms = 0;
+        clear_guard_state_locked();
     }
     g_busy.store(false, std::memory_order_release);
     g_in_callback.store(false, std::memory_order_release);
@@ -1018,7 +1068,11 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             return;
         }
         if (g_match.last_tick && now >= g_match.last_tick && now - g_match.last_tick < kTickMinMs) {
-            log_guard_locked("early_return:tick_throttle", active_mode, token);
+            if (!g_last_tick_guard_ms || now < g_last_tick_guard_ms ||
+                now - g_last_tick_guard_ms >= kTickThrottleLogMs) {
+                g_last_tick_guard_ms = now;
+                log_guard_locked("early_return:tick_throttle", active_mode, token);
+            }
             return;
         }
         g_match.last_tick = now;
@@ -1102,8 +1156,7 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             } else {
                 if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
                     log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
-                    g_last_guard.clear();
-                    g_last_guard_ms = 0;
+                    clear_guard_state_locked();
                 }
                 m = MatchState{};
                 m.active = true;
