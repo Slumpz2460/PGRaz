@@ -35,6 +35,7 @@ static_assert(kShadowDustOffset==0x10,"ShadowAttributesProto stardust cost offse
 static_assert(kShadowCandyOffset==0x14,"ShadowAttributesProto candy cost offset");
 static_assert(PGR_GAME_BATCH_PURIFY_CPP_SHADOW_PURIFIED_MOVE_OFFSET==0x18,"ShadowAttributesProto purified move offset");
 static_assert(PGR_GAME_BATCH_PURIFY_CPP_SHADOW_SHADOW_MOVE_OFFSET==0x1C,"ShadowAttributesProto shadow move offset");
+constexpr int kPurifySuccess=1;
 constexpr int kPurifyErrorPokemonNotShadow=6;
 struct Failure {const char *where;};
 void require(bool ok,const char *where){if(!ok)throw Failure{where};}
@@ -641,23 +642,58 @@ bool promise_failed(Root &promise){
  bool v=false;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(promise.get(),f,&v);return v;
 }
 // Reads PurifyPokemonOutProto.Types.Status from a completed promise. Returns -1 when
-// the response is still pending or its status field is not readable.
+// the response is still pending or its class/status field is not readable.
 int purify_response_status(void *response){
  if(!response)return -1;
+ std::string class_name="unknown",detail="class mismatch";
  try{
   void *k=klass(response);
-  std::string class_name=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(k));
-  if(class_name.find("PurifyPokemonOutProto")==std::string::npos)return -1;
-  const char *names[]={"Status","status_","Result","result_"};
-  for(const char *name:names){
-   void *f=find_field(k,name);if(!f)continue;
-   if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
-   std::string type=typename_of(fn<void*(*)(void*)>(boot.meta.field_get_type)(f));
-   if(type!="System.Int32"&&type.find("Status")==std::string::npos&&type.find("Result")==std::string::npos)continue;
-   int value=0;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(response,f,&value);
-   return value;
+  class_name=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(k));
+  if(class_name.find("Purify")!=std::string::npos){
+   const char *names[]={"status_","Status","status","result_","Result","result"};
+   detail="status field missing";
+   for(const char *name:names){
+    void *f=find_field(k,name);if(!f)continue;
+    if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
+    void *ft=fn<void*(*)(void*)>(boot.meta.field_get_type)(f);
+    std::string type=typename_of(ft);
+    detail="unexpected status field type";
+    void *fk=fn<void*(*)(void*)>(boot.meta.class_from_type)(ft);
+    const bool is_enum=fk&&fn<bool(*)(void*)>(boot.meta.class_is_enum)(fk);
+    if(type!="System.Int32"&&!is_enum&&type.find("Status")==std::string::npos&&type.find("Result")==std::string::npos)continue;
+    int value=0;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(response,f,&value);
+    return value;
+   }
+   // Fallback for renamed backing fields: take a Status/Result enum, or the only enum field.
+   detail="no Status/Result enum field";
+   auto next=fn<void*(*)(void*,void**)>(exp("class_get_fields"));
+   void *it=nullptr,*first_enum=nullptr;int enum_count=0;
+   while(void *f=next(k,&it)){
+    if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
+    void *ft=fn<void*(*)(void*)>(boot.meta.field_get_type)(f);
+    std::string type=typename_of(ft);
+    if(type.find("Status")!=std::string::npos||type.find("Result")!=std::string::npos){
+     int value=0;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(response,f,&value);
+     return value;
+    }
+    void *fk=fn<void*(*)(void*)>(boot.meta.class_from_type)(ft);
+    if(fk&&fn<bool(*)(void*)>(boot.meta.class_is_enum)(fk)){if(!first_enum)first_enum=f;++enum_count;}
+   }
+   if(enum_count==1&&first_enum){
+    int value=0;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(response,first_enum,&value);
+    return value;
+   }
   }
- }catch(const Failure&){}
+ }catch(const Failure &e){
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PurifyPokemonOutProto status read failed: class=%s where=%s",class_name.c_str(),e.where);
+  return -1;
+ }
+ static uint64_t last_status_warn=0;
+ const uint64_t now=clock_ms();
+ if(!last_status_warn||now<last_status_warn||now-last_status_warn>=5000){
+  last_status_warn=now;
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PurifyPokemonOutProto status unreadable: class=%s status=-1 detail=%s",class_name.c_str(),detail.c_str());
+ }
  return -1;
 }
 int purify_promise_status(Root &promise){
@@ -920,7 +956,13 @@ void poll_request(){
   clear_uncertain(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.skipped;
   publish("running","Skipped: game reports Pokemon is not Shadow");return;
  }
- if(purified_now(batch.sending.id)){
+ if(purify_status>0&&purify_status!=kPurifySuccess&&purify_status!=kPurifyErrorPokemonNotShadow){
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PurifyPokemonOutProto status=%d error; skip id=%llu",
+      purify_status,(unsigned long long)batch.sending.id);
+  clear_uncertain(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.skipped;
+  publish("running","Skipped: game declined purify (status "+std::to_string(purify_status)+")");return;
+ }
+ if(purify_status==kPurifySuccess&&purified_now(batch.sending.id)){
   const std::string label=purified_label(batch.sending);
   constexpr size_t kMaxPurified=500;
   if(batch.purified.size()<kMaxPurified)batch.purified.push_back(label);
@@ -928,7 +970,13 @@ void poll_request(){
   publish(batch.canceled?"stopped":"running",
       batch.canceled?("Stopped after the in-flight purify: "+label):("Purify confirmed in inventory: "+label));return;
  }
- require(clock_ms()<batch.since+kConfirmMs,"purify not confirmed; inspect Pokemon before retrying");
+ if(clock_ms()>=batch.since+kConfirmMs){
+  bool shadow=true;
+  try{Root p=pokemon(batch.sending.id);if(p)shadow=shadow_state(p.get());}catch(const Failure&){}
+  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Purify timeout id=%llu purify_status=%d shadow_state=%d",
+      (unsigned long long)batch.sending.id,purify_status,shadow?1:0);
+  require(false,"purify not confirmed; inspect Pokemon before retrying");
+ }
 }
 
 // ---------- Auto-Purify ----------
@@ -955,12 +1003,25 @@ void auto_tick(const Permission &p){
        purify_status,(unsigned long long)autop.id);
    clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Skipped: game reports Pokemon is not Shadow");return;
   }
-  if(purified_now(autop.id)){
+  if(purify_status>0&&purify_status!=kPurifySuccess&&purify_status!=kPurifyErrorPokemonNotShadow){
+   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PurifyPokemonOutProto status=%d error; skip auto id=%llu",
+       purify_status,(unsigned long long)autop.id);
+   clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;
+   auto_status("running","Skipped: game declined purify (status "+std::to_string(purify_status)+")");return;
+  }
+  if(purify_status==kPurifySuccess&&purified_now(autop.id)){
    const std::string label=purified_label(autop.sending);
    clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;
    auto_status("running","Auto-purified "+label,label);return;
   }
-  require(now<autop.since+kConfirmMs,"auto-purify not confirmed; inspect Pokemon");return;
+  if(now>=autop.since+kConfirmMs){
+   bool shadow=true;
+   try{Root p=pokemon(autop.id);if(p)shadow=shadow_state(p.get());}catch(const Failure&){}
+   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Auto-purify timeout id=%llu purify_status=%d shadow_state=%d",
+       (unsigned long long)autop.id,purify_status,shadow?1:0);
+   require(false,"auto-purify not confirmed; inspect Pokemon");
+  }
+  return;
  }
  if(now<autop.next||pgr_evolve_transfer_busy()||pgr_evolution_busy())return;
  open_env();
