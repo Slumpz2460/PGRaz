@@ -840,8 +840,12 @@ void run_tick_body(uint64_t now) {
       if (pick >= 0) {
         void *action_target = held[pick].target();
         if (!action_target || !final_ok(now, local_epoch)) return;
+        void *charge_method = legacy[pick] ? g_cfg.m_legacy_charge : g_cfg.m_vnext_charge;
+        if (charge_method == nullptr)
+          charge_method = legacy[pick] ? g_cfg.m_vnext_charge : g_cfg.m_legacy_charge;
+        if (charge_method == nullptr) return;  // no charged method available: skip cleanly
         g_next_ms = now + kChargedMs;
-        invoke(legacy[pick] ? g_cfg.m_legacy_charge : g_cfg.m_vnext_charge, action_target, nullptr, &err);
+        invoke(charge_method, action_target, nullptr, &err);
         if (err) { if(stale(local_epoch)) return; g_failed = true; note_fault(g_mode); refresh_root_count(); return; }
         g_action_serial.fetch_add(1, std::memory_order_release);
         push_event(PGR_BATTLE_EVT_ACTION, g_mode, PGR_BATTLE_ACT_CHARGED);
