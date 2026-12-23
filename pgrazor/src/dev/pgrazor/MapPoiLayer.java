@@ -97,9 +97,9 @@ final class MapPoiLayer {
         if (closed) return; snapshots.setOpen(layers != 0);
         String snapshot = snapshots.read();
         if (!snapshot.equals(lastPois)) { lastPois = snapshot; try { pois = new JSONObject(snapshot).optJSONArray("points"); } catch (Exception e) { pois = null; } if (pois == null) pois = new JSONArray(); invalidate.run(); }
-        if (poiStatus != null) { String message = layers == 0 ? "Nearby layers off" : "Nearby locations loaded by the game (" + pois.length() + ")";
-            if (layers != 0 && snapshot.isEmpty()) message = "Waiting for nearby game locations";
-            else if (layers != 0) try { if (new JSONObject(snapshot).has("error")) message = "Nearby layers unavailable"; } catch (Exception ignored) {}
+        if (poiStatus != null) { String message = layers == 0 ? I18n.t("poi_layers_off") : I18n.format("poi_locations_loaded", pois.length());
+            if (layers != 0 && snapshot.isEmpty()) message = I18n.t("poi_waiting");
+            else if (layers != 0) try { if (new JSONObject(snapshot).has("error")) message = I18n.t("poi_unavailable"); } catch (Exception ignored) {}
             poiStatus.setText(message);
         }
         invalidate.run(); main.removeCallbacks(poiRefresh); main.postDelayed(poiRefresh, 1000);
@@ -271,16 +271,16 @@ final class MapPoiLayer {
         if (closed || hits.isEmpty()) return;
         if (hits.size() == 1) { showPoiDetails(hits.get(0)); return; }
         String[] labels = new String[hits.size()]; for (int i = 0; i < labels.length; i++) labels[i] = poiShortLabel(hits.get(i));
-        AlertDialog chooser = ChoiceList.attach(Theme.builder(dialogContext).setTitle("Nearby here (" + hits.size() + ")")
-            .setNegativeButton("Close", null).create(), labels, which -> showPoiDetails(hits.get(which)));
+        AlertDialog chooser = ChoiceList.attach(Theme.builder(dialogContext).setTitle(I18n.format("poi_nearby_here", hits.size()))
+            .setNegativeButton(I18n.t("close"), null).create(), labels, which -> showPoiDetails(hits.get(which)));
         chooser.setOnShowListener(d -> Theme.chrome(chooser));
         registerPoiDialog(chooser); chooser.show();
     }
     private String poiShortLabel(JSONObject point) {
         long now = System.currentTimeMillis();
-        if (point.optLong("raidEnd") > now) { String tier = point.optString("tier", ""); return "Raid" + (tier.isEmpty() ? "" : " " + tier) + (point.optBoolean("egg") ? " (egg)" : ""); }
-        if ("stop".equals(point.optString("kind"))) { String rocket = rocketName(point, now); return rocket == null ? "PokéStop" : "PokéStop · Team GO Rocket " + rocket; }
-        String team = point.optString("team", ""); return "Gym" + (team.isEmpty() ? "" : " (" + team + ")");
+        if (point.optLong("raidEnd") > now) { String tier = point.optString("tier", ""); return I18n.t("poi_raid") + (tier.isEmpty() ? "" : " " + tier) + (point.optBoolean("egg") ? " (egg)" : ""); }
+        if ("stop".equals(point.optString("kind"))) { String rocket = rocketName(point, now); return rocket == null ? I18n.t("poi_pokestop") : I18n.format("poi_rocket", rocket); }
+        String team = point.optString("team", ""); return team.isEmpty() ? I18n.t("poi_gym") : I18n.format("poi_team", team);
     }
     private void registerPoiDialog(AlertDialog dialog) {
         poiDialogs.add(dialog); dialog.setOnDismissListener(d -> poiDialogs.remove(dialog));
@@ -292,9 +292,9 @@ final class MapPoiLayer {
         int pad = dp(18); body.setPadding(pad, pad, pad, pad); body.setTextSize(14);
         final double latitude = initial.optDouble("lat", Double.NaN), longitude = initial.optDouble("lon", Double.NaN);
         final boolean valid = Double.isFinite(latitude) && Double.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
-        AlertDialog.Builder builder = Theme.builder(dialogContext).setTitle(poiTitle(initial)).setView(body).setNegativeButton("Close", null);
-        if (walk != null) builder.setNeutralButton("Walk", null);
-        if (teleport != null) builder.setPositiveButton("Teleport", null);
+        AlertDialog.Builder builder = Theme.builder(dialogContext).setTitle(poiTitle(initial)).setView(body).setNegativeButton(I18n.t("close"), null);
+        if (walk != null) builder.setNeutralButton(I18n.t("poi_walk"), null);
+        if (teleport != null) builder.setPositiveButton(I18n.t("worldmap_teleport"), null);
         final AlertDialog dialog = builder.create();
         dialog.setOnShowListener(d -> {
             Theme.chrome(dialog);

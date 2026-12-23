@@ -674,9 +674,9 @@ public final class LiveFeedDialog {
 
         /** Meaningful, text-independent accessibility label for a row's leading icon. */
         private String iconDescription(LiveFeedData.Entry e, long now) {
-            if (e == null || e.kind == null) return "Result";
+            if (e == null || e.kind == null) return I18n.t("feed_result");
             if (e.kind == LiveFeedData.Kind.RAID)
-                return e.raidHatchAt > now ? "Raid egg" : "Raid";
+                return e.raidHatchAt > now ? I18n.t("feed_raid_egg") : I18n.t("feed_raid");
             return kindLabel(e.kind) + " " + displayName(e);
         }
 
@@ -685,7 +685,7 @@ public final class LiveFeedDialog {
         private void openDetails(LiveFeedData.Entry e) {
             if (closed) return;
             long now = System.currentTimeMillis();
-            if (e.expired(now)) { toast("That result just expired."); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
+            if (e.expired(now)) { toast(I18n.t("feed_expired")); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
             LinearLayout body = new LinearLayout(ui);
             body.setOrientation(LinearLayout.VERTICAL);
             int pad = dp(18);
@@ -695,7 +695,7 @@ public final class LiveFeedDialog {
             LinearLayout actions = new LinearLayout(ui);
             actions.setOrientation(LinearLayout.HORIZONTAL);
             actions.setPadding(0, dp(14), 0, 0);
-            Button map = button("Map"), walk = button("Walk here"), teleport = button("Teleport");
+            Button map = button(I18n.t("feed_map")), walk = button(I18n.t("worldmap_walk_here")), teleport = button(I18n.t("worldmap_teleport"));
             actions.addView(map, new LinearLayout.LayoutParams(0, dp(48), 1));
             actions.addView(walk, new LinearLayout.LayoutParams(0, dp(48), 1));
             actions.addView(teleport, new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -712,8 +712,8 @@ public final class LiveFeedDialog {
                 walk.setOnClickListener(v -> applyMove(e, false, detail));
                 teleport.setOnClickListener(v -> {
                     if(closed)return;
-                    if(e.expired(System.currentTimeMillis())){toast("That result just expired.");return;}
-                    if(!CooldownState.valid(e.lat,e.lon)){toast("That result has no valid location.");return;}
+                    if(e.expired(System.currentTimeMillis())){toast(I18n.t("feed_expired"));return;}
+                    if(!CooldownState.valid(e.lat,e.lon)){toast(I18n.t("feed_no_location"));return;}
                     AlertDialog confirmation=TeleportDialog.confirm(activity,e.lat,e.lon,(lat,lon)->{
                         applyMove(e,true,detail);return true;
                     });
@@ -727,14 +727,14 @@ public final class LiveFeedDialog {
         private void applyMove(LiveFeedData.Entry e, boolean teleport, AlertDialog detail) {
             if (closed) return;
             long now = System.currentTimeMillis();
-            if (e.expired(now)) { toast("That result just expired."); detail.dismiss(); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
-            if (!Control.canEnable()) { toast("Location adapter is not ready."); return; }
+            if (e.expired(now)) { toast(I18n.t("feed_expired")); detail.dismiss(); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
+            if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return; }
             // Avoid hasWindowFocus() here: with this detail child open the game activity does not hold
             // window focus, so rely on it still being a live, non-finishing foreground activity.
             if (activity.isFinishing() || activity.isDestroyed()) return;
-            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast("That result has no valid location."); return; }
+            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast(I18n.t("feed_no_location")); return; }
             if (teleport) Control.teleport(e.lat, e.lon); else Control.walkTo(e.lat, e.lon);
-            toast(teleport ? "Teleported to the selected result." : "Walking to the selected result.");
+            toast(teleport ? I18n.t("feed_teleported") : I18n.t("feed_walking"));
             detail.dismiss();   // child
             dialog.dismiss();   // parent, after a confirmed action
         }
@@ -749,7 +749,7 @@ public final class LiveFeedDialog {
                     (lat, lon) -> { if (!Control.canEnable()) { toast("Location adapter is not ready."); return false; } Control.walkTo(lat, lon); return true; });
                 if (map != null) children.add(map); // dismissed with this dialog on close()
             } catch (RuntimeException ex) {
-                toast("Couldn't open the map for that result.");
+                toast(I18n.t("feed_map_failed"));
                 return;
             }
             detail.dismiss();
@@ -761,12 +761,12 @@ public final class LiveFeedDialog {
             String sub = displaySubtitle(e, now);
             if (sub != null && !sub.isEmpty()) sb.append(sub).append('\n');
             Double d = distCache.get(e);
-            if (d != null) sb.append("Distance: ").append(formatDistance(d)).append('\n');
+            if (d != null) sb.append(I18n.format("feed_distance", formatDistance(d))).append('\n');
             if (Double.isFinite(e.lat) && Double.isFinite(e.lon))
                 sb.append(String.format(Locale.US, "%.6f, %.6f\n", e.lat, e.lon));
             if (e.expiresAt > 0) {
                 long remaining = e.expiresAt - now;
-                sb.append(remaining > 0 ? "Expires in " + countdown(remaining) : "Expired").append('\n');
+                sb.append(remaining > 0 ? I18n.format("feed_expires_in", countdown(remaining)) : I18n.t("feed_expired_label")).append('\n');
             }
             return sb.toString().trim();
         }
@@ -874,24 +874,24 @@ public final class LiveFeedDialog {
     }
 
     private static String kindLabel(LiveFeedData.Kind kind) {
-        if (kind == null) return "Result";
+        if (kind == null) return I18n.t("feed_result");
         switch (kind) {
-            case POKEMON: return "Pokémon";
-            case STOP: return "PokéStop";
-            case GYM: return "Gym";
-            case RAID: return "Raid";
-            case STATION: return "Power Spot";
-            default: return "Result";
+            case POKEMON: return I18n.t("feed_pokemon");
+            case STOP: return I18n.t("poi_pokestop");
+            case GYM: return I18n.t("poi_gym");
+            case RAID: return I18n.t("feed_raid");
+            case STATION: return I18n.t("feed_power_spot");
+            default: return I18n.t("feed_result");
         }
     }
 
     private static String loginError(LiveFeedClient.FeedException fe) {
-        if (fe.status == 401) return "Incorrect username or password.";
+        if (fe.status == 401) return I18n.t("feed_auth_invalid");
         if (fe.status == 429) {
             long s = Math.max(fe.retryAfterMs, MIN_BACKOFF_MS) / 1000;
-            return "Too many attempts. Wait " + s + "s and try again.";
+            return I18n.format("feed_auth_throttled", s);
         }
-        return safeMessage(fe, "Sign-in failed. Please try again.");
+        return safeMessage(fe, I18n.t("feed_auth_failed"));
     }
 
     private static String safeMessage(LiveFeedClient.FeedException fe, String fallback) {

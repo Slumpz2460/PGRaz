@@ -29,6 +29,7 @@ class SettingsSearchTests(unittest.TestCase):
             subprocess.run(
                 [javac, '-encoding', 'UTF-8', '-d', work,
                  str(ROOT / 'src/dev/pgrazor/SettingsSearch.java'),
+                 str(ROOT / 'src/dev/pgrazor/I18n.java'),
                  str(ROOT / 'test/SettingsSearchTest.java')],
                 check=True, timeout=45)
             result = subprocess.run([java, '-cp', work, 'dev.pgrazor.SettingsSearchTest'],

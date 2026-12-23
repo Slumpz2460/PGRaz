@@ -29,10 +29,17 @@ final class SettingsSearch {
         private Entry(int id, String name, String description, String category, String group, int page) {
             this.id = id; this.name = name; this.description = description;
             this.category = category; this.group = group; this.page = page;
+            String english = I18n.englishEquivalent(name);
+            String englishCategory = I18n.englishEquivalent(category), englishGroup = I18n.englishEquivalent(group);
+            String englishDescription = describe(english, englishGroup, englishCategory);
             this.normalizedName = normalize(name);
             this.normalizedDescription = normalize(description);
+            // Active-locale text plus English fallback so English keywords always find the setting.
             this.haystack = this.normalizedName + ' ' + this.normalizedDescription + ' '
-                + normalize(category) + ' ' + normalize(group) + ' ' + normalize(synonyms(name));
+                + normalize(english) + ' ' + normalize(englishDescription) + ' '
+                + normalize(category) + ' ' + normalize(englishCategory) + ' '
+                + normalize(group) + ' ' + normalize(englishGroup) + ' '
+                + normalize(synonyms(english)) + ' ' + normalize(synonyms(name));
         }
     }
 
@@ -106,7 +113,11 @@ final class SettingsSearch {
 
     private static String describe(String name, String group, String category) {
         String text = DESCRIPTIONS.get(normalize(name));
-        if (text != null) return text;
+        if (text != null) {
+            String key = "desc_" + normalize(name).replaceAll("[^a-z0-9]+", "_");
+            String localized = I18n.t(key);
+            return localized.equals(key) ? text : localized;
+        }
         if ("quick menu entries".equals(normalize(group))) return "Show " + name + " in the quick menu.";
         if (group != null && !group.isEmpty()) return group + " option.";
         return category;
@@ -251,6 +262,7 @@ final class SettingsSearch {
         put(DESCRIPTIONS, "Research", "Auto-claim, delete and catch field research.");
         put(DESCRIPTIONS, "Halloween 2026", "Event preferences for Halloween 2026.");
         put(DESCRIPTIONS, "Go Wild November 2026", "Event preferences for GO Wild Area 2026.");
+        put(DESCRIPTIONS, "Language", "Choose the app language. Changes apply right away.");
         put(DESCRIPTIONS, "Dark theme", "Switch the whole interface between the dark and light palette.");
         put(DESCRIPTIONS, "UI scale", "Resize the joystick and map overlays.");
         put(DESCRIPTIONS, "Lucky Egg on Ultra and Best Friends", "Use a Lucky Egg to double the friendship XP when you reach Ultra or Best Friends.");
@@ -315,6 +327,7 @@ final class SettingsSearch {
         put(SYNONYMS, "Egg Preview", "egg hatch species ivs predict what will hatch");
         put(SYNONYMS, "Send & Open Gifts", "vivillon scatterbug postcard pin unpin medal");
         put(SYNONYMS, "Friends", "friend code add bulk pool share accept request prune remove inactive delete");
+        put(SYNONYMS, "Language", "language idioma язык 语言 locale");
         put(SYNONYMS, "Dark theme", "light mode appearance");
         put(SYNONYMS, "Bulk transfer any Pokémon", "mass transfer multi select multiselect batch release shiny lucky legendary mythical ultra beast mega special");
         put(SYNONYMS, "Conceal username", "hide trainer player name streamer incognito mask");

@@ -44,8 +44,8 @@ final class SettingsPanel {
     private final Host host;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final java.util.List<AlertDialog> itemDialogs = new java.util.ArrayList<>();
-    private final LinearLayout panel, content, body, home, results;
-    private final ScrollView bodyScroll;
+    private LinearLayout panel, content, body, home, results;
+    private ScrollView bodyScroll;
     private TextView coords, speedReadout, homeStatus;
     private View closeIcon, themeIcon, backIcon;
     private TextView title, versionLabel, discord;
@@ -111,7 +111,7 @@ final class SettingsPanel {
     private final CheckBox[] vgpChoices=new CheckBox[4];
     private CheckBox vgpStatusToggle, vgpCooldownStop;
     private TextView vgpTimer;
-    private static String timerLabel(){int m=Control.vgpTimerMinutes();return "Auto-off timer: "+(m==0?"Off":m<60||m%60!=0?m+" min":m/60+" h");}
+    private static String timerLabel(){int m=Control.vgpTimerMinutes();return I18n.format("vgp_timer_label",m==0?I18n.t("off"):m<60||m%60!=0?I18n.format("vgp_minutes",m):I18n.format("vgp_hours",m/60));}
     // Status / caption lines (muted, readiness driven).
     private TextView state, steeringStatus, spawnStatus, quickSummaryStatus, transferStatus, quickSpinStatus,
         buddyStatus, giftStatus, itemStatus, rocketStatus, battleStatus, quickBallStatus, ivStatus, cameraStatus, interactionStatus;
@@ -136,6 +136,11 @@ final class SettingsPanel {
     private LinearLayout cameraRoot, interactionRoot;
     private final java.util.List<TextView> groupHeads=new java.util.ArrayList<>();
     private final java.util.List<TextView> captions=new java.util.ArrayList<>();
+    private final java.util.List<CheckBox> languageChoices=new java.util.ArrayList<>();
+    private static final String[] LANGUAGE_TAGS={I18n.AUTO,"en","pt-BR","ru","zh"};
+    private static final String[] LANGUAGE_KEYS={"language_auto","language_en","language_pt","language_ru","language_zh"};
+    private String appliedLocale="", appliedSetting="";
+    private boolean rebuildingLanguage;
 
     private int dp(float x){return SettingsUi.dp(activity,x);}
     private int ink(){return Theme.ink();}
@@ -289,7 +294,7 @@ final class SettingsPanel {
     /** A clean close affix: a small X drawn inside a 48dp hitbox. */
     private final class CloseIcon extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        CloseIcon(Context c){super(c);setContentDescription("Close PGRazor settings");setFocusable(true);setClickable(true);
+        CloseIcon(Context c){super(c);setContentDescription(I18n.t("close_settings"));setFocusable(true);setClickable(true);
             setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(Theme.rippleColor()),null,rounded(0xffffffff,24)));}
         protected void onDraw(Canvas c){super.onDraw(c);float cx=getWidth()/2f,cy=getHeight()/2f,r=dp(8);paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeWidth(dp(2));paint.setColor(muted());c.drawLine(cx-r,cy-r,cx+r,cy+r,paint);c.drawLine(cx-r,cy+r,cx+r,cy-r,paint);}
     }
@@ -297,7 +302,7 @@ final class SettingsPanel {
     /** A drawn back chevron inside a 48dp hitbox; shown only while a category page is open. */
     private final class BackIcon extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        BackIcon(Context c){super(c);setContentDescription("Back to all settings");setFocusable(true);setClickable(true);
+        BackIcon(Context c){super(c);setContentDescription(I18n.t("back_all"));setFocusable(true);setClickable(true);
             setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(Theme.rippleColor()),null,rounded(0xffffffff,24)));}
         protected void onDraw(Canvas c){super.onDraw(c);float cx=getWidth()/2f,cy=getHeight()/2f,r=dp(7);paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);paint.setStrokeWidth(dp(2));paint.setColor(accent());
             Path p=new Path();p.moveTo(cx+r/2,cy-r);p.lineTo(cx-r/2,cy);p.lineTo(cx+r/2,cy+r);c.drawPath(p,paint);}
@@ -372,15 +377,41 @@ final class SettingsPanel {
 
     SettingsPanel(Activity activity, Host host) {
         this.activity = activity; this.host = host;
+        panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL);
+        // The settings panel is a full-screen modal: it consumes taps so the game behind it stays inert.
+        panel.setClickable(true);
+        // The column stops growing on tablets and stays centred instead of stretching rows across the screen.
+        panel.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,orr,ob)->updateContentWidth());
+        populate();
+    }
+
+    /** Clears per-build state so the whole body can be rebuilt in place after a language change. */
+    private void resetScene(){
+        pages.clear();homeRows.clear();pageTitles.clear();pageSummaries.clear();homeNames.clear();homeIcons.clear();
+        rowLists.clear();captions.clear();groupHeads.clear();searchTargets.clear();searchSeen.clear();
+        summaryGated.clear();ballGated.clear();spoofGated.clear();summaryNotes.clear();ballNotes.clear();
+        quickMenuGrips.clear();languageChoices.clear();
+        searchIndex=null;current=-1;homeScroll=0;searchQuery="";searchField=null;clearSearch=null;suppressSearch=false;lastContentWidth=-1;
+        statsCard=null;updateRow=null;coords=null;speedReadout=null;homeStatus=null;homeDot=null;title=null;versionLabel=null;discord=null;
+        searchBar=null;results=null;body=null;home=null;bodyScroll=null;updateTitle=null;updateDetail=null;
+        darkSwitch=null;acrylicSwitch=null;iconsOnlySwitch=null;quickMenuList=null;cameraSample=null;interactionCapture=null;
+        homeTarget=null;
+    }
+
+    /** Builds the whole settings body into the stable panel view. */
+    private void populate(){
+        resetScene();
         android.content.res.Configuration config=activity.getResources().getConfiguration();
         // Short windows (a phone in landscape) keep only the controls that navigate; version and
         // the community footer move out of the way so the scrolling body keeps a usable viewport.
         shortWindow=config.screenHeightDp>0&&config.screenHeightDp<480;
         int gutter=dp(SettingsUi.gutter(activity));
-        panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(gutter, dp(8), gutter, dp(12));
+        panel.setPadding(gutter, dp(8), gutter, dp(12));
         panel.setBackgroundColor(Theme.bg());
+        panel.removeAllViews();
         content = new LinearLayout(activity); content.setOrientation(LinearLayout.VERTICAL);
         panel.addView(content,new LinearLayout.LayoutParams(-1,-1));
+        appliedLocale=I18n.activeTag(); appliedSetting=Control.uiLanguage();
         // Full-screen settings header: back (on a category page), title, theme and close controls.
         LinearLayout header = new LinearLayout(activity); header.setOrientation(LinearLayout.HORIZONTAL); header.setGravity(Gravity.CENTER_VERTICAL); header.setMinimumHeight(dp(56));
         backIcon = new BackIcon(activity); backIcon.setVisibility(View.GONE); header.addView(backIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -394,7 +425,7 @@ final class SettingsPanel {
         versionLabel.setTypeface(Theme.mono());
         versionLabel.setSingleLine(true); versionLabel.setGravity(Gravity.CENTER_VERTICAL);
         versionLabel.setPadding(dp(4), dp(1), dp(6), 0);
-        versionLabel.setContentDescription("PGRazor version " + BuildVersion.NAME);
+        versionLabel.setContentDescription(I18n.format("version", BuildVersion.NAME));
         captions.add(versionLabel);
         titles.addView(versionLabel, new LinearLayout.LayoutParams(-2, -2));
         if(shortWindow)versionLabel.setVisibility(View.GONE);
@@ -414,10 +445,10 @@ final class SettingsPanel {
         searchField.setBackground(null);
         searchField.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, Theme.TYPE_BODY); searchField.setTextColor(ink()); searchField.setHintTextColor(Theme.faint());
         searchField.setIncludeFontPadding(false); searchField.setGravity(Gravity.CENTER_VERTICAL);
-        searchField.setHint("Search settings"); searchField.setSingleLine(true); searchField.setPadding(0,dp(8),0,dp(8)); searchField.setMinHeight(dp(48));
+        searchField.setHint(I18n.t("search")); searchField.setSingleLine(true); searchField.setPadding(0,dp(8),0,dp(8)); searchField.setMinHeight(dp(48));
         searchField.setInputType(InputType.TYPE_CLASS_TEXT);
         searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        searchField.setContentDescription("Search settings by name, description or category");
+        searchField.setContentDescription(I18n.t("search_desc"));
         searchBar.addView(searchField,new LinearLayout.LayoutParams(0,-2,1f));
         clearSearch = new SettingsUi.ClearGlyph(activity); clearSearch.setVisibility(View.GONE);
         searchBar.addView(clearSearch,new LinearLayout.LayoutParams(dp(48),dp(48)));
@@ -434,9 +465,9 @@ final class SettingsPanel {
         bodyScroll.addView(body, new ScrollView.LayoutParams(-1,-2));
         content.addView(bodyScroll, new LinearLayout.LayoutParams(-1,0,1));
 
-        discord = text("Join our Discord", (int)Theme.TYPE_META, accent());
+        discord = text(I18n.t("discord"), (int)Theme.TYPE_META, accent());
         discord.setGravity(Gravity.CENTER); discord.setMinimumHeight(dp(44)); discord.setPadding(dp(8),dp(8),dp(8),dp(8));
-        discord.setContentDescription("Join the PGRazor Discord community");
+        discord.setContentDescription(I18n.t("discord_desc"));
         discord.setClickable(true); discord.setFocusable(true);
         discord.setBackground(SettingsUi.pressable(activity));
         content.addView(discord, new LinearLayout.LayoutParams(-1,-2));
@@ -444,7 +475,7 @@ final class SettingsPanel {
         discord.setOnClickListener(v -> {
             try { activity.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://discord.gg/9QqfkDSQX3"))); }
             catch (android.content.ActivityNotFoundException unavailable) {
-                android.widget.Toast.makeText(activity, "No app available to open Discord links", android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(activity, I18n.t("discord_unavailable"), android.widget.Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -452,17 +483,18 @@ final class SettingsPanel {
         home = new LinearLayout(activity); home.setOrientation(LinearLayout.VERTICAL); body.addView(home);
         buildUpdateRow();
         buildTelemetryCard();
-        homeTarget=homeGroup("Play");
+        homeTarget=homeGroup(I18n.t("category_play"));
         buildLocationPage();
         buildCatchingPage();
         buildPokemonPage();
         buildGoPlusPage();
         buildBattlesPage();
         buildSocialPage();
-        homeTarget=homeGroup("Automation");
+        homeTarget=homeGroup(I18n.t("category_automation"));
         buildAutomationPage();
         buildEventsPage();
-        homeTarget=homeGroup("App");
+        homeTarget=homeGroup(I18n.t("category_app"));
+        buildLanguagePage();
         buildDisplayPage();
         buildAccountsPage();   // last: its Diagnostics group collects status lines created by the pages above
         homeTarget=null;
@@ -471,11 +503,24 @@ final class SettingsPanel {
 
         // Closing the full-screen settings panel simply returns to the game (or the quick menu on the next tap).
         closeIcon.setOnClickListener(v -> { hideKeyboard(); hide(); });
-        // The settings panel is a full-screen modal now; it consumes taps so the game behind it stays inert.
-        panel.setClickable(true);
-        // The column stops growing on tablets and stays centred instead of stretching rows across the screen.
-        panel.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,orr,ob)->updateContentWidth());
         updateContentWidth();
+    }
+
+    /** Rebuilds the settings body right away when the language setting or resolved locale changes. */
+    private void rebuildForLanguage(){
+        if(rebuildingLanguage)return;
+        rebuildingLanguage=true;
+        try{
+            int pageIndex=current;
+            String query=searchField==null?"":searchField.getText().toString();
+            populate();
+            applyTheme();
+            if(pageIndex>=0&&pageIndex<pages.size())open(pageIndex);else open(-1);
+            if(!query.trim().isEmpty()){
+                suppressSearch=true;searchField.setText(query);suppressSearch=false;searchQuery="";applySearch(query);
+            }
+            refresh();
+        }finally{rebuildingLanguage=false;}
     }
 
     private void updateContentWidth(){
@@ -521,7 +566,7 @@ final class SettingsPanel {
     }
 
     private void buildLocationPage() {
-        LinearLayout loc = page(MenuIcon.TELEPORT, "Location & Map");
+        LinearLayout loc = page(MenuIcon.TELEPORT, I18n.t("page_location"));
         LinearLayout core = group(loc, "Location & movement");
         locationSwitch=switchRow(core,"Location spoofing");locationSwitch.setChecked(Control.desiredEnabled());
         locationSwitch.setOnCheckedChangeListener((v,checked)->{if(checked==Control.desiredEnabled())return;host.releaseJoystick(true);if(!checked)stopTravelAutomation();Control.setLocationSpoofing(checked);host.refresh();});
@@ -593,7 +638,7 @@ final class SettingsPanel {
     }
 
     private void buildCatchingPage() {
-        LinearLayout page = page(MenuIcon.CATCH, "Catch & Collect");
+        LinearLayout page = page(MenuIcon.CATCH, I18n.t("page_catching"));
         unavailableNote(page, true);
 
         // ----- Quick catch (gated by catch-summary support) -----
@@ -793,7 +838,7 @@ final class SettingsPanel {
     }
 
     private void buildPokemonPage() {
-        LinearLayout page = page(MenuIcon.BOX, "Pokémon & Transfer");
+        LinearLayout page = page(MenuIcon.BOX, I18n.t("page_pokemon"));
         unavailableNote(page, false);
 
         // ----- Transfer on catch (gated by catch-summary support) -----
@@ -881,7 +926,7 @@ final class SettingsPanel {
     }
 
     private void buildGoPlusPage() {
-        LinearLayout page = page(MenuIcon.BAG, "Autopilot");
+        LinearLayout page = page(MenuIcon.BAG, I18n.t("page_autopilot"));
         unavailableNote(page, false);
 
         LinearLayout vgpC=group(page,"Autopilot");
@@ -936,7 +981,7 @@ final class SettingsPanel {
     }
 
     private void buildBattlesPage() {
-        LinearLayout page = page(MenuIcon.BATTLE, "Battles");
+        LinearLayout page = page(MenuIcon.BATTLE, I18n.t("page_battles"));
         unavailableNote(page, false);
         LinearLayout battleC = plain(page); summaryGated.add(battleC);
         LinearLayout all = group(battleC, "All battles");
@@ -1030,7 +1075,7 @@ final class SettingsPanel {
     }
 
     private void buildSocialPage() {
-        LinearLayout page = page(MenuIcon.HEART, "Buddy, Eggs & Friends");
+        LinearLayout page = page(MenuIcon.HEART, I18n.t("page_social"));
         unavailableNote(page, false);
 
         LinearLayout buddyC=group(page,"Buddy Emotion Engine"); summaryGated.add((View)buddyC.getParent());
@@ -1074,7 +1119,7 @@ final class SettingsPanel {
 
     private void buildAutomationPage() {
         // One-shot manual tasks; mirrors the quick-menu Automation hub, plus Research.
-        LinearLayout page = page(MenuIcon.AUTOMATION, "Automation");
+        LinearLayout page = page(MenuIcon.AUTOMATION, I18n.t("page_automation"));
         LinearLayout tasks = group(page, "One-shot tasks");
         caption(tasks, "Each task runs when you start it.");
         launch(tasks, "EZ Button Dailies", () -> EzDailiesDialog.show(activity));
@@ -1096,15 +1141,38 @@ final class SettingsPanel {
     }
 
     private void buildEventsPage() {
-        LinearLayout page = page(MenuIcon.EVENTS, "Events");
+        LinearLayout page = page(MenuIcon.EVENTS, I18n.t("page_events"));
         LinearLayout events = group(page, "Event settings");
         caption(events, "Settings for limited-time events.");
         launch(events, "Halloween 2026", () -> dev.pgrazor.events.EventPanel.showHalloween(activity, Control.darkTheme()));
         launch(events, "Go Wild November 2026", () -> dev.pgrazor.events.EventPanel.showGoWild(activity, Control.darkTheme()));
     }
 
+    private void buildLanguagePage() {
+        LinearLayout page = page(MenuIcon.SETTINGS, I18n.t("page_language"));
+        LinearLayout langGroup = group(page, I18n.t("group_language"));
+        for(int i=0;i<LANGUAGE_TAGS.length;i++){
+            final String tag=LANGUAGE_TAGS[i];
+            CheckBox choice=new CheckBox(activity);
+            choice.setText(I18n.t(LANGUAGE_KEYS[i]));
+            choice.setTextSize((int)Theme.TYPE_BODY);
+            choice.setChecked(tag.equals(Control.uiLanguage()));
+            choice.setPadding(dp(10),dp(6),dp(10),dp(8));
+            choice.setContentDescription(I18n.t(LANGUAGE_KEYS[i]));
+            choice.setOnCheckedChangeListener((b,checked)->{
+                if(rebuildingLanguage)return;
+                if(checked){
+                    if(!tag.equals(Control.uiLanguage())){ Control.setUiLanguage(tag); host.refresh(); }
+                }else if(tag.equals(Control.uiLanguage())) b.setChecked(true);
+            });
+            langGroup.addView(choice);
+            languageChoices.add(choice);
+        }
+        caption(page, I18n.t("language_note"));
+    }
+
     private void buildDisplayPage() {
-        LinearLayout page = page(MenuIcon.SETTINGS, "Display & Performance");
+        LinearLayout page = page(MenuIcon.SETTINGS, I18n.t("page_display"));
         LinearLayout look = group(page, "Interface");
         darkSwitch = switchRow(look, "Dark theme"); darkSwitch.setChecked(Control.darkTheme());
         darkSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.darkTheme())return; Control.setDarkTheme(checked); host.applyTheme(); });
@@ -1176,31 +1244,31 @@ final class SettingsPanel {
     }
 
     private void buildAccountsPage() {
-        LinearLayout page = page(MenuIcon.ACCOUNTS, "Accounts & Backup");
-        LinearLayout data = group(page, "Account & data");
-        launch(data, "Accounts", () -> AccountsDialog.show(activity));
-        launch(data, "Export / import settings", () -> {
+        LinearLayout page = page(MenuIcon.ACCOUNTS, I18n.t("page_accounts"));
+        LinearLayout data = group(page, I18n.t("group_account_data"));
+        launch(data, I18n.t("label_accounts"), () -> AccountsDialog.show(activity));
+        launch(data, I18n.t("label_export_import"), () -> {
             if(PgAssets.rooted())new SettingsBackup(activity).show();
             else activity.startActivity(new Intent(activity,LogActivity.class).putExtra("settingsBackup",true));
         });
-        launch(data, "Run log / export", () -> LogActivity.open(activity));
-        LinearLayout live = group(page, "Live map");
-        caption(live, "Shares your spoofed position and catches on the PGRazor live map.");
-        launch(live, "Live map sharing", () -> LiveShare.show(activity));
+        launch(data, I18n.t("label_run_log"), () -> LogActivity.open(activity));
+        LinearLayout live = group(page, I18n.t("group_live_map"));
+        caption(live, I18n.t("label_live_map_caption"));
+        launch(live, I18n.t("label_live_map_sharing"), () -> LiveShare.show(activity));
 
         // ----- Diagnostics (status plumbing kept out of everyday settings) -----
-        LinearLayout diag = section(page, "Diagnostics", false);
+        LinearLayout diag = section(page, I18n.t("group_diagnostics"), false);
         state = caption(diag, Control.connection);
         for(TextView status:new TextView[]{steeringStatus,spawnStatus,quickSummaryStatus,transferStatus,quickSpinStatus,buddyStatus,giftStatus,itemStatus,rocketStatus,battleStatus,quickBallStatus}){
             ((ViewGroup)status.getParent()).removeView(status);diag.addView(status);
         }
         cameraRoot = new LinearLayout(activity); cameraRoot.setOrientation(LinearLayout.VERTICAL); diag.addView(cameraRoot);
         cameraStatus = caption(cameraRoot, ""); cameraStatus.setMaxLines(3); cameraStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        cameraSample = button("Sample camera (10s)"); cameraRoot.addView(cameraSample);
+        cameraSample = button(I18n.t("button_sample_camera")); cameraRoot.addView(cameraSample);
         cameraSample.setOnClickListener(v -> { if (Control.requestCameraSample()) { host.releaseJoystick(false); host.refresh(); } });
         interactionRoot = new LinearLayout(activity); interactionRoot.setOrientation(LinearLayout.VERTICAL); diag.addView(interactionRoot);
         interactionStatus = caption(interactionRoot, ""); interactionStatus.setMaxLines(3); interactionStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        interactionCapture = button("Capture catch/spin (60s)"); interactionRoot.addView(interactionCapture);
+        interactionCapture = button(I18n.t("button_capture_interaction")); interactionRoot.addView(interactionCapture);
         interactionCapture.setOnClickListener(v -> {
             if (Control.interactionDiagnosticRunning()) Control.requestInteractionStop();
             else if (Control.requestInteractionTrace()) host.releaseJoystick(false);
@@ -1212,7 +1280,7 @@ final class SettingsPanel {
     private static String active(Object... pairs){
         StringBuilder out=new StringBuilder();
         for(int i=0;i+1<pairs.length;i+=2)if(Boolean.TRUE.equals(pairs[i+1])){if(out.length()>0)out.append(" · ");out.append(pairs[i]);}
-        return out.length()==0?"All off":out.toString();
+        return out.length()==0?I18n.t("all_off"):out.toString();
     }
     private void summary(int index,String value){TextView view=pageSummaries.get(index);if(!value.contentEquals(view.getText()))view.setText(value);}
     /** First on the home screen and hidden until a newer release is found: one tap downloads and installs it. */
@@ -1388,14 +1456,14 @@ final class SettingsPanel {
         if(hits.isEmpty()){
             LinearLayout card=new LinearLayout(activity);card.setOrientation(LinearLayout.VERTICAL);
             card.setBackground(SettingsUi.cardBackground(activity));card.setTag(SettingsUi.TAG_CARD,Boolean.TRUE);card.setPadding(dp(16),dp(16),dp(16),dp(12));
-            TextView empty=text("No settings found",(int)Theme.TYPE_BODY,ink());empty.setTypeface(Theme.medium());card.addView(empty);
-            TextView hint=text("Try a feature or keyword, for example auto ball, cooldown or IV.",(int)Theme.TYPE_META,muted());
+            TextView empty=text(I18n.t("no_settings_found"),(int)Theme.TYPE_BODY,ink());empty.setTypeface(Theme.medium());card.addView(empty);
+            TextView hint=text(I18n.t("search_hint"),(int)Theme.TYPE_META,muted());
             hint.setPadding(0,dp(4),0,dp(10));card.addView(hint);
-            Button clear=button("Clear search");clear.setOnClickListener(v->searchField.setText(""));card.addView(clear);
+            Button clear=button(I18n.t("clear_search"));clear.setOnClickListener(v->searchField.setText(""));card.addView(clear);
             results.addView(card);
             return;
         }
-        TextView count=text(hits.size()==1?"1 setting":hits.size()<=60?hits.size()+" settings":hits.size()+" settings · first 60",(int)Theme.TYPE_MICRO,Theme.faint());
+        TextView count=text(hits.size()==1?I18n.t("settings_count_one"):hits.size()<=60?I18n.format("settings_count_many",hits.size()):I18n.format("settings_count_limited",hits.size()),(int)Theme.TYPE_MICRO,Theme.faint());
         count.setTypeface(Theme.mono());
         results.addView(count);
         int limit=Math.min(hits.size(),60);
@@ -1489,7 +1557,7 @@ final class SettingsPanel {
         for(MenuIcon icon:homeIcons)icon.invalidate();
         if(backIcon!=null)backIcon.invalidate();
         if(closeIcon!=null)closeIcon.invalidate();
-        if(themeIcon!=null){themeIcon.setContentDescription(Control.darkTheme()?"Switch to light theme":"Switch to dark theme");themeIcon.invalidate();}
+        if(themeIcon!=null){themeIcon.setContentDescription(Control.darkTheme()?I18n.t("theme_to_light"):I18n.t("theme_to_dark"));themeIcon.invalidate();}
     }
 
     private static int telemetryColor(){
@@ -1542,6 +1610,7 @@ final class SettingsPanel {
         dialog.show();styleTree(form);
     }
     void refresh() {
+        if(!appliedLocale.equals(I18n.activeTag())||!appliedSetting.equals(Control.uiLanguage())){ rebuildForLanguage(); return; }
         Updater.check(activity);
         refreshHome();
         darkSwitch.setChecked(Control.darkTheme());

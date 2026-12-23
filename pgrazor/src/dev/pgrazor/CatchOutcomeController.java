@@ -37,11 +37,11 @@ final class CatchOutcomeController {
 
     /** Visible text for a natively confirmed outcome; anything else is rejected. */
     static String text(String outcome) {
-        if("transferred".equals(outcome))return "Transferred";
-        if("transfer-error".equals(outcome))return "Transfer Error";
-        if("caught".equals(outcome))return "Caught";
-        if("broke-free".equals(outcome))return "Not caught - broke free";
-        if("fled".equals(outcome))return "Not caught - fled";
+        if("transferred".equals(outcome))return I18n.t("outcome_transferred");
+        if("transfer-error".equals(outcome))return I18n.t("outcome_transfer_error");
+        if("caught".equals(outcome))return I18n.t("outcome_caught");
+        if("broke-free".equals(outcome))return I18n.t("outcome_broke_free");
+        if("fled".equals(outcome))return I18n.t("outcome_fled");
         return null;
     }
     private boolean outcomeAllowed(String outcome) {
