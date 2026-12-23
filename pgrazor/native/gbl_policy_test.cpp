@@ -1,0 +1,205 @@
+// Focused host tests for dynamic league rules/priority/team ranking and smart type switching.
+#include "gbl_league.h"
+#include "gbl_switch.h"
+#include <cstdio>
+#include <cstring>
+
+using namespace pgr_gbl_league;
+using namespace pgr_gbl_switch;
+
+namespace {
+int failures = 0;
+void check(bool ok, const char *what) {
+    if (!ok) { std::printf("FAIL %s\n", what); ++failures; }
+}
+enum { NORMAL = 1, FIGHTING, FLYING, POISON, GROUND, ROCK, BUG, GHOST, STEEL, FIRE, WATER, GRASS, ELECTRIC, PSYCHIC, ICE, DRAGON, DARK, FAIRY };
+Move move(int type, double power, double energy, double seconds, bool charged) {
+    Move m; m.type = type; m.power = power; m.energy = energy; m.seconds = seconds; m.charged = charged; m.known = true; return m;
+}
+}
+
+int main() {
+    // Dynamic rule discovery: metadata first, label/CP fallback only when missing.
+    LeagueInfo great;
+    great.label = "Great League";
+    finalize(great);
+    check(great.cp_cap == 1500 && !great.mega_allowed, "great fallback cap");
+    LeagueInfo ultra;
+    ultra.label = "Ultra League";
+    finalize(ultra);
+    check(ultra.cp_cap == 2500, "ultra fallback cap");
+    LeagueInfo custom;
+    custom.label = "Spring Cup (1500 CP)";
+    custom.cp_cap = 1500; custom.allowed_mask = type_bit(WATER) | type_bit(GRASS); custom.rules_from_metadata = true;
+    finalize(custom);
+    check(custom.allowed_mask == (type_bit(WATER) | type_bit(GRASS)), "metadata type allowlist preserved");
+    LeagueInfo mega;
+    mega.label = "Mega Edition Ultra";
+    finalize(mega);
+    check(mega.mega_allowed && mega.cp_cap == 2500, "mega edition allows Mega Evolution");
+    LeagueInfo bare;
+    bare.label = "Remix 1750";
+    finalize(bare);
+    check(bare.cp_cap == 1750, "CP cap parsed from label");
+    LeagueInfo meta_types;
+    meta_types.label = "Great League";
+    meta_types.allowed_mask = type_bit(WATER); meta_types.rules_from_metadata = true;
+    finalize(meta_types);
+    check(meta_types.cp_cap == 1500 && meta_types.allowed_mask == type_bit(WATER),
+          "CP cap falls back to label when metadata only supplied types");
+    check(parse_cp_cap("Season 2026 Cup") == 0, "season year is not a CP cap");
+    check(parse_cp_cap("2025") == 0, "bare year is not a CP cap");
+    check(parse_cp_cap("Season 2026 (1500 CP)") == 1500, "explicit CP cap wins over year");
+    check(parse_cp_cap("2026 CP Cup") == 2026, "explicit CP context allows a number");
+
+    // Priority: Master > Ultra > Great > open cup; locked/future/non-interactable skipped.
+    LeagueInfo list[5];
+    list[0] = great;
+    list[1] = ultra;
+    LeagueInfo master; master.label = "Master League"; master.cp_cap = 0; finalize(master);
+    list[2] = master;
+    LeagueInfo cup = custom; cup.cp_cap = 1750; cup.label = "Little Cup"; cup.allowed_mask = 0; finalize(cup);
+    list[3] = cup;
+    LeagueInfo locked = master; locked.label = "Master Premier"; locked.locked = true; finalize(locked);
+    list[4] = locked;
+    check(pick_league(list, 5) == 2, "master wins priority and locked skipped");
+    list[2].locked = true;
+    check(pick_league(list, 5) == 1, "ultra next");
+    list[1].interactable = false;
+    check(pick_league(list, 5) == 0, "great next");
+    list[0].future = true;
+    check(pick_league(list, 5) == 3, "open cup fallback");
+
+    // Eligibility: CP cap, Mega exemption in Mega editions, type allow/ban.
+    LeagueInfo gl; gl.label = "Great League"; finalize(gl);
+    TeamCandidate c;
+    c.species = 65; c.dex_id = 65; c.cp = 1400; c.type[0] = PSYCHIC; c.species_rank = 50; c.iv_rank = 50;
+    check(eligible(c, gl), "under cap is eligible");
+    c.cp = 1600;
+    check(!eligible(c, gl), "over cap rejected");
+    c.cp = 1400;
+    c.mega_evolved = true;
+    check(!eligible(c, gl), "Mega-Evolved rejected when league does not allow Mega");
+    LeagueInfo ml; ml.label = "Mega Edition Great"; finalize(ml);
+    check(eligible(c, ml), "Mega-Evolved exempt in Mega edition");
+    c.mega_evolved = false;
+    c.cp = 1600;
+    check(!eligible(c, ml), "non-Mega still capped in Mega edition");
+    LeagueInfo water_cup; water_cup.label = "Water Cup"; water_cup.cp_cap = 1500; water_cup.allowed_mask = type_bit(WATER); finalize(water_cup);
+    TeamCandidate w = c; w.cp = 1200; w.mega_evolved = false; w.type[0] = WATER;
+    check(eligible(w, water_cup), "allowed type passes cup");
+    TeamCandidate fire = w; fire.type[0] = FIRE;
+    check(!eligible(fire, water_cup), "disallowed type rejected");
+    LeagueInfo ban_cup = water_cup;
+    ban_cup.banned_species.push_back(65);
+    check(!eligible(w, ban_cup), "banned species rejected");
+    LeagueInfo form_cup = water_cup;
+    w.form = 1234;
+    form_cup.banned_forms.push_back(1234);
+    check(!eligible(w, form_cup), "banned form rejected");
+    w.form = 0;
+
+    // Team weighting: PvP meta rank ahead of raw IV rank.
+    TeamCandidate meta_mon = w; meta_mon.species_rank = 20; meta_mon.iv_rank = 3000;
+    TeamCandidate iv_mon = w; iv_mon.species_rank = 900; iv_mon.iv_rank = 1;
+    check(candidate_score(meta_mon, water_cup) > candidate_score(iv_mon, water_cup), "meta viability beats rank-1 IV on weak species");
+    TeamCandidate cands[3] = {fire, iv_mon, meta_mon};
+    int order[3] = {-1, -1, -1};
+    const int n = rank_team(cands, 3, water_cup, order, 3);
+    check(n == 2 && order[0] == 2 && order[1] == 1, "ranking filters cup and orders meta first");
+    // Unique-species leagues deduplicate by dex id even with different forms/CP.
+    TeamCandidate dedup[3] = {meta_mon, meta_mon, iv_mon};
+    dedup[1].form = 7; dedup[1].dex_id = 65;
+    dedup[0].species_rank = 20; dedup[1].species_rank = 25;
+    dedup[2].dex_id = 66; dedup[2].species = 66;
+    LeagueInfo unique_cup = water_cup; unique_cup.unique_species = true;
+    int uorder[3] = {-1, -1, -1};
+    const int un = rank_team(dedup, 3, unique_cup, uorder, 3);
+    check(un == 2 && uorder[0] == 0 && uorder[1] == 2, "unique species dedup keeps best form");
+
+    // Type matrix: single resist (0.625) is not a hard block; double resist (0.390625) is.
+    const int fire_type[2] = {FIRE, 0};
+    check(move_matchup(WATER, fire_type) == Matchup::Weak, "water super effective vs fire");
+    check(move_matchup(FIRE, fire_type) == Matchup::Resisted, "fire single resisted by fire is not hard block");
+    check(!hard_blocked(FIRE, fire_type), "single resisted is not a hard block");
+    const int flying_ground[2] = {FLYING, GROUND};
+    check(!hard_blocked(ELECTRIC, flying_ground), "electric 0.625x vs flying/ground is single resist, not hard block");
+    const int ground_grass[2] = {GROUND, GRASS};
+    check(hard_blocked(ELECTRIC, ground_grass), "electric 0.244x vs ground/grass is double resisted");
+    check(move_matchup(ELECTRIC, ground_grass) == Matchup::DoubleResisted, "double resisted classification");
+    check(stab(WATER, (const int[2]){WATER, FLYING}) == 1.2, "STAB 1.2 when move type matches");
+    check(stab(WATER, (const int[2]){FIRE, 0}) == 1.0, "no STAB off-type");
+
+    // Switching: bench counter beats bad lead, energy carryover holds, switch-timer lock blocks,
+    // low HP allows a panic switch, cooldown prevents thrashing.
+    SwitchContext ctx;
+    ctx.active_type[0] = GRASS; ctx.active_type[1] = 0;
+    ctx.active_attack = 180; ctx.active_attack = 180; ctx.active_defense = 150;
+    ctx.active_hp = 120; ctx.active_max_hp = 150; ctx.active_energy = 10;
+    ctx.active_fast = move(GRASS, 10, 8, 1.0, false);
+    ctx.active_charged[0] = move(GRASS, 90, 60, 2.5, true);
+    ctx.foe_type[0] = FIRE; ctx.foe_type[1] = 0;
+    ctx.foe_attack = 200; ctx.foe_defense = 150; ctx.foe_hp = 140; ctx.foe_max_hp = 140;
+    ctx.now_ms = 100000;
+    BenchMon bench[2];
+    bench[0].index = 1; bench[0].hp = 140; bench[0].max_hp = 150; bench[0].type[0] = WATER;
+    bench[0].attack = 200; bench[0].defense = 160; bench[0].fast = move(WATER, 12, 10, 1.0, false);
+    bench[0].charged[0] = move(WATER, 110, 55, 2.4, true); bench[0].known = true;
+    bench[1].index = 2; bench[1].hp = 30; bench[1].max_hp = 150; bench[1].type[0] = GRASS;
+    bench[1].attack = 180; bench[1].defense = 150; bench[1].fast = move(GRASS, 10, 8, 1.0, false);
+    bench[1].known = true;
+    Policy policy;
+    Decision d = decide(ctx, bench, 2, policy);
+    check(d.swap_index == 0 && d.party_index == 1, "water bench swaps into fire foe");
+    check(d.swap_score > d.active_score, "swap score logged above active score");
+    check(d.foe_types[0] == FIRE && d.foe_types[1] == 0, "foe_types surfaced");
+    // Switch-timer lock after a recent charge blocks swaps.
+    ctx.last_charge_ms = ctx.now_ms - 500;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && std::strcmp(d.why, "switch_timer_lock") == 0 && d.cooldown_ms > 0, "switch lock blocks swap after charged move");
+    // Cooldown after a recent swap blocks more swaps (no thrashing).
+    ctx.last_charge_ms = 0;
+    ctx.last_switch_ms = ctx.now_ms - 1000;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && d.cooldown_ms > 0, "swap cooldown blocks thrash");
+    // Energy carryover: within 2 fast moves of a lethal charged attack, stay.
+    ctx.last_switch_ms = 0;
+    ctx.active_energy = 46;  // needs 14 more -> within 2 fast moves of 60
+    ctx.active_charged[0] = move(GRASS, 120, 60, 2.5, true);
+    ctx.foe_hp = 40;  // the carried charged attack is lethal; water bench would be better but energy wins
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && std::strcmp(d.why, "energy carryover") == 0, "energy carryover holds charged attack");
+    // Guaranteed faint before firing overrides carryover.
+    ctx.guaranteed_faint = true;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index >= 0, "guaranteed faint allows swap despite energy");
+    // Low HP panic swap allowed even without margin.
+    ctx.guaranteed_faint = false;
+    ctx.active_hp = 10;
+    ctx.active_energy = 0;
+    bench[1].type[0] = GRASS; bench[1].fast = move(GRASS, 10, 8, 1.0, false);
+    bench[1].charged[0] = move(GRASS, 90, 60, 2.5, true); bench[1].hp = 30;
+    // Low-HP swaps still respect energy carryover unless the active is guaranteed to faint.
+    ctx.active_hp = 10;
+    ctx.active_energy = 46;
+    ctx.foe_hp = 40;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && std::strcmp(d.why, "energy carryover") == 0, "low HP still respects energy carryover");
+    ctx.active_energy = 0;
+    ctx.foe_hp = 140;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index == 0, "low HP allows panic swap to best bench");
+    // Live game switch timer blocks normal swaps but never a fainted forced switch.
+    ctx.active_hp = 120;
+    ctx.game_switch_timer_ms = 30000;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index < 0 && d.cooldown_ms >= 30000 && std::strcmp(d.why, "game_switch_timer") == 0,
+          "game switch timer blocks normal swap");
+    ctx.active_hp = 0;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index == 0 && std::strcmp(d.why, "fainted") == 0, "fainted active bypasses switch timer");
+
+    if (failures) { std::printf("gbl_policy_test: %d failure(s)\n", failures); return 1; }
+    std::printf("gbl_policy_test: OK\n");
+    return 0;
+}

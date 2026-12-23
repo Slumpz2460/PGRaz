@@ -540,6 +540,9 @@ void emit_gym_cooldown(uint64_t tid) {
 // GBL Auto PvP runs in the shared VNext combat UI, so its charged-move and minigame hooks
 // are gated the same way as a Rocket battle while an Auto PvP session is busy.
 extern "C" bool pgr_autopvp_busy(void) __attribute__((weak));
+// Optional strong hook supplied by smart_battle.cpp so GBL telemetry can read the live
+// BattleState even when the Rocket swap UI has never opened.
+extern "C" void pgr_smart_battle_observe_state(void *battle_state) __attribute__((weak));
 bool gbl_auto_battle_active() {
     return pgr_autopvp_busy != nullptr && pgr_autopvp_busy();
 }
@@ -670,6 +673,7 @@ void hook_shared_vn_observe(void *self,void *battle_state,void *method){
  auto orig=reinterpret_cast<Fn3Ptr>(load_original(HK_SHARED_VN_OBSERVE));FrameGuard frame;uint64_t tid=0;
  if(!observation_allowed(&tid)){orig(self,battle_state,method);return;}PinnedArgs pins{self,battle_state};
  if(pins.valid&&observation_allowed(&tid)){
+  if(pgr_smart_battle_observe_state)pgr_smart_battle_observe_state(pins.get(1));
   if(rocket_gate(&tid))g_rocket_combat->observe(PGR_RC_OBS_CHARGE,pins.get(0),0,tid);
   if(battle_gate(&tid))g_battles->observe(PGR_BATTLE_OBS_CHARGE,pins.get(0),0,tid);drain_leaf_events(tid);
  }orig(pins.get(0),pins.get(1),method);

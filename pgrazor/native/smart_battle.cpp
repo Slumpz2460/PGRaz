@@ -399,7 +399,7 @@ void *hook_grunt(void *self,int character,const void *m){
 // ---- In battle -------------------------------------------------------------------------------
 using Start=void(*)(void*,const void*);
 std::atomic<Start> gym_start_original{nullptr},vnext_start_original{nullptr};
-Root gym_ui,vnext_ui;
+Root gym_ui,vnext_ui,observed_state;
 void hook_gym_start(void *self,const void *m){
  gym_start_original.load(std::memory_order_acquire)(self,m);
  if(self&&owner.load(std::memory_order_acquire)==uint64_t(gettid())){try{gym_ui=Root(self);}catch(...){}}
@@ -518,6 +518,85 @@ void step_gym(uint64_t now){
 void *battle_state_of(void *control){
  void *director=at<void*>(control,typed(klass(control),"IBattleDirector"));if(!director)return nullptr;
  return call(director,"get_CurrentState");
+}
+bool alive_obj(void *o){
+ if(!o)return false;
+ static void *m=nullptr;
+ try{if(!m)m=method(cls("UnityEngine","Object"),"op_Implicit",1);void *args[]={o};return unbox<bool>(invoke(m,nullptr,args));}
+ catch(...){return false;}
+}
+// GBL does not open the Rocket swap UI, so SwapUIVNext.Start never runs. Find the live
+// CombatVNextGuiController (same class dailies.cpp uses) and read its battle state instead.
+void *active_vnext_control(){
+ static void *gui_class=nullptr;
+ if(!gui_class){try{gui_class=cls("Niantic.Holoholo.Combat.UI","CombatVNextGuiController");}catch(...){return nullptr;}}
+ if(!gui_class)return nullptr;
+ try{
+  void *find=method(cls("UnityEngine","Object"),"FindObjectsOfType",1);
+  Root type=type_object(gui_class);void *args[]={type.get()};
+  Root arr(invoke(find,nullptr,args));if(!arr)return nullptr;
+  const size_t n=fn<size_t(*)(void*)>(exp("array_length"))(arr.get());
+  for(size_t i=0;i<n&&i<16;++i){
+   void *o=reinterpret_cast<void**>(static_cast<char*>(arr.get())+32)[i];
+   if(!o||!alive_obj(o))continue;
+   bool active=true;
+   try{void *go=call(o,"get_gameObject");if(go)active=unbox<bool>(call(go,"get_activeInHierarchy"));}catch(...){}
+   if(active)return o;
+  }
+ }catch(...){}
+ return nullptr;
+}
+// Fallback field scan for BattleDirector / BattleState references when the obfuscated
+// field name is not "IBattleDirector" on the live controller.
+void *state_from_fields(void *obj,int depth){
+ if(!obj||depth>2)return nullptr;
+ void *k=nullptr;try{k=klass(obj);}catch(...){return nullptr;}
+ void *(*next)(void*,void**)=nullptr;
+ try{next=fn<void*(*)(void*,void**)>(exp("class_get_fields"));}catch(...){return nullptr;}
+ void *iter=nullptr;
+ for(int i=0;i<128;++i){
+  void *f=nullptr;try{f=next(k,&iter);}catch(...){break;}
+  if(!f)break;
+  try{
+   if(fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x10)continue;
+   void *ft=fn<void*(*)(void*)>(boot.meta.field_get_type)(f);
+   const std::string tn=typename_of(ft);
+   const bool director=tn.find("BattleDirector")!=std::string::npos;
+   const bool state_type=tn.find("BattleState")!=std::string::npos;
+   if(!director&&!state_type)continue;
+   void *tc=nullptr;try{tc=fn<void*(*)(void*)>(boot.meta.class_from_type)(ft);}catch(...){}
+   if(tc&&fn<bool(*)(void*)>(boot.meta.class_is_valuetype)(tc))continue;
+   void *value=at<void*>(obj,field_offset(f));if(!value)continue;
+   if(state_type){
+    try{const std::string cn=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(klass(value)));
+     if(cn.find("BattleState")!=std::string::npos)return value;}catch(...){}
+   }
+   if(director){
+    try{void *state=call(value,"get_CurrentState");if(state)return state;}catch(...){}
+   }
+   try{void *state=battle_state_of(value);if(state)return state;}catch(...){}
+   if(depth<2){void *state=state_from_fields(value,depth+1);if(state)return state;}
+  }catch(const Failure&){}
+  catch(...){}
+ }
+ return nullptr;
+}
+// Prefers the SwapUIVNext control (Rocket), then the live CombatVNextGuiController (GBL),
+// then the last BattleState forwarded by CombatHost's shared VNext observer.
+void *resolve_vnext_state(){
+ void *ui=vnext_ui.get();
+ if(ui&&alive_obj(ui)){
+  try{void *state=battle_state_of(ui);if(state)return state;}catch(...){}
+  try{void *state=state_from_fields(ui,0);if(state)return state;}catch(...){}
+ }
+ if(void *found=active_vnext_control()){
+  try{Root gui(found);
+   void *state=battle_state_of(gui.get());if(state)return state;
+   state=state_from_fields(gui.get(),0);if(state)return state;
+  }catch(...){}
+ }
+ try{void *state=observed_state.get();if(state)return state;}catch(...){}
+ return nullptr;
 }
 void *dict_first(void *dict){void *found=nullptr;each_entry(dict,[&](uint64_t,void *v){if(!found)found=v;});return found;}
 void *state_for(void *dict,uint64_t id){void *found=nullptr;each_entry(dict,[&](uint64_t key,void *v){if(key==id)found=v;});return found;}
@@ -878,6 +957,16 @@ bool side_from_state(void *st,SideInfo &out){
 }
 }  // namespace
 
+// Weakly called by CombatHost's shared VNext observer (combat_host.cpp). Roots the live
+// BattleState so GBL telemetry works even before SwapUIVNext.Start has ever run.
+extern "C" void pgr_smart_battle_observe_state(void *battle_state) {
+ if (!battle_state || !boot.runtime.gchandle_new) return;
+ try {
+  if (observed_state.get() != battle_state) observed_state = Root(battle_state);
+ } catch (...) {
+ }
+}
+
 bool pgr_smart_battle_enabled(){return enabled.load(std::memory_order_acquire)&&!fill_only.load(std::memory_order_acquire);}
 
 int pgr_smart_battle_pick_prompt(void *const *buttons,int count){
@@ -1006,13 +1095,62 @@ void pgr_smart_battle_prepare(uint64_t tid,const PgrSharedMetadataOutput *metada
  catch(...){}
 }
 
+// Reads a live switch timer from the VNext state/actor when the game exposes one. Field names
+// change across updates, so this only accepts numeric fields with switch/swap and timer/cooldown
+// words; anything else leaves the local lock in charge.
+uint64_t read_switch_timer_ms(void *state, void *actor){
+ uint64_t best=0;
+ void *get_fields=dlsym(boot.handle,"il2cpp_class_get_fields");
+ void *get_fname=dlsym(boot.handle,"il2cpp_field_get_name");
+ if(!get_fields||!get_fname||!boot.meta.field_get_flags||!boot.meta.field_get_type||!boot.meta.field_get_offset)return 0;
+ auto next=reinterpret_cast<void *(*)(void *, void **)>(get_fields);
+ auto fname=reinterpret_cast<const char *(*)(void *)>(get_fname);
+ for(void *o: {state,actor}){
+  if(!o)continue;
+  void *k=nullptr;try{k=klass(o);}catch(const Failure&){continue;}
+  if(!k)continue;
+  void *iter=nullptr;
+  for(int n=0;n<256;++n){
+   void *f=nullptr;try{f=next(k,&iter);}catch(...){break;}
+   if(!f)break;
+   int flags=0;try{flags=fn<int(*)(void*)>(boot.meta.field_get_flags)(f);}catch(...){continue;}
+   if(flags&0x10)continue;
+   const char *raw=fname(f);if(!raw)continue;
+   std::string lo;for(const char *c=raw;*c;++c)lo+=char(*c>='A'&&*c<='Z'?*c-'A'+'a':*c);
+   const bool sw=lo.find("switch")!=std::string::npos||lo.find("swap")!=std::string::npos;
+   const bool timer=lo.find("timer")!=std::string::npos||lo.find("time")!=std::string::npos||
+                    lo.find("cooldown")!=std::string::npos||lo.find("remaining")!=std::string::npos||
+                    lo.find("lock")!=std::string::npos;
+   if(!sw||!timer)continue;
+   std::string type;try{type=typename_of(fn<void*(*)(void*)>(boot.meta.field_get_type)(f));}catch(...){continue;}
+   size_t off=0;try{off=fn<size_t(*)(void*)>(boot.meta.field_get_offset)(f);}catch(...){continue;}
+   if(off<0x10||off>=0x1000)continue;
+   double value=0;
+   if(type=="System.Int32")value=double(at<int32_t>(o,off));
+   else if(type=="System.UInt32")value=double(at<uint32_t>(o,off));
+   else if(type=="System.Int64")value=double(at<int64_t>(o,off));
+   else if(type=="System.Single")value=at<float>(o,off);
+   else continue;
+   if(!(value>0))continue;
+   uint64_t ms=0;
+   if(value<=120)ms=uint64_t(value*1000.0);
+   else if(value<=120000)ms=uint64_t(value);
+   else if(value>1e12&&value<1e16){const uint64_t now=clock_ms();const uint64_t stamp=uint64_t(value);if(stamp>now&&stamp-now<=120000)ms=stamp-now;}
+   if(ms>best&&ms<=120000)best=ms;
+  }
+ }
+ return best;
+}
+
 int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
  if(!out||out->version!=1||out->size!=sizeof(PgrGblTelemetry))return -1;
  out->valid=0;out->combat_active=0;out->charge_choice=-2;out->shield_choice=-1;
+ out->foe_fast_type=0;out->foe_fast_power=0;out->foe_fast_energy=0;out->foe_fast_ms=0;
+ for(int i=0;i<2;++i){out->foe_charge_type[i]=0;out->foe_charge_power[i]=0;out->foe_charge_energy[i]=0;out->foe_charge_ms[i]=0;}
+ out->switch_timer_ms=0;out->guaranteed_faint=0;
  if(!initialized||!vf.display||!vf.pstate||!tables_ready())return 0;
  try{
-  void *ui=vnext_ui.get();if(!ui)return 0;
-  void *state=battle_state_of(ui);if(!state)return 0;
+  void *state=resolve_vnext_state();if(!state)return 0;
   void *sk=klass(state);
   void *received=fn<void*(*)(void*,const char*)>(boot.meta.class_get_field_from_name)(sk,"HasReceivedStateForBattle");
   if(received&&!at<bool>(state,field_offset(received)))return 0;
@@ -1030,12 +1168,48 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
   out->valid=1;out->combat_active=1;
   out->hp=me.side.hp;out->max_hp=me.side.max_hp;out->energy=me.side.energy;out->shields=me.side.shields;
   out->foe_hp=foe.side.hp;out->foe_max_hp=foe.side.max_hp;out->foe_energy=foe.side.energy;out->foe_shields=foe.side.shields;
+  out->foe_type[0]=foe.side.type[0];out->foe_type[1]=foe.side.type[1];
+  {const Move fm=foe.side.fast;out->foe_fast_type=fm.known?fm.type:0;out->foe_fast_power=fm.known?int(fm.power):0;
+   out->foe_fast_energy=fm.known?int(fm.energy):0;out->foe_fast_ms=fm.known?int(fm.seconds*1000+0.5):0;}
+  for(int i=0;i<2;++i){const Move cm=foe.charged[i]>0?move_of(foe.charged[i]):Move{};
+   out->foe_charge_type[i]=cm.known?cm.type:0;out->foe_charge_power[i]=cm.known?int(cm.power):0;
+   out->foe_charge_energy[i]=cm.known?int(cm.energy):0;out->foe_charge_ms[i]=cm.known?int(cm.seconds*1000+0.5):0;}
+  out->active_type[0]=me.side.type[0];out->active_type[1]=me.side.type[1];
+  out->active_attack=me.side.attack;out->active_defense=me.side.defense;
+  out->active_fast_type=me.side.fast.type;out->active_fast_power=int(me.side.fast.power);
+  out->active_fast_energy=int(me.side.fast.energy);out->active_fast_ms=int(me.side.fast.seconds*1000+0.5);
+  for(int i=0;i<2;++i){const Move m=move_of(me.charged[i]);out->active_charge_type[i]=m.type;
+   out->active_charge_power[i]=int(m.power);out->active_charge_energy[i]=int(m.energy);out->active_charge_ms[i]=int(m.seconds*1000+0.5);}
+  // Surviving bench from the local actor's Roster map, for smart type-based switching.
+  if(void *roster=at<void*>(actor,off(klass(actor),"Roster"))){
+   each_entry(roster,[&](uint64_t id,void *pokemon_state){
+    if(id==active_id||out->bench_count>=PGR_GBL_BENCH_MAX||!pokemon_state)return;
+    SideInfo b;if(!side_from_state(pokemon_state,b)||b.side.hp<=0||b.side.max_hp<=0)return;
+    const int slot=out->bench_count++;
+    out->bench_index[slot]=slot;out->bench_id[slot]=id;
+    out->bench_hp[slot]=b.side.hp;out->bench_max_hp[slot]=b.side.max_hp;
+    out->bench_type[slot][0]=b.side.type[0];out->bench_type[slot][1]=b.side.type[1];
+    out->bench_attack[slot]=b.side.attack;out->bench_defense[slot]=b.side.defense;
+    out->bench_fast_type[slot]=b.side.fast.type;out->bench_fast_power[slot]=int(b.side.fast.power);
+    out->bench_fast_energy[slot]=int(b.side.fast.energy);out->bench_fast_ms[slot]=int(b.side.fast.seconds*1000+0.5);
+    const Move c=move_of(b.charged[0]);out->bench_charge_type[slot]=c.type;
+    out->bench_charge_power[slot]=int(c.power);out->bench_charge_energy[slot]=int(c.energy);
+    out->bench_charge_ms[slot]=int(c.seconds*1000+0.5);
+   });
+  }
+  out->switch_timer_ms=int(read_switch_timer_ms(state,actor));
   const int incoming=incoming_charged_id(foe);out->incoming_charged_id=incoming;
   pgr_tactics::Option options[2];
   for(int i=0;i<2;++i){options[i].move=move_of(me.charged[i]);options[i].ready=options[i].move.known&&me.side.energy>=options[i].move.energy;}
   const pgr_tactics::Choice charge=pgr_tactics::choose_charge(pgr_tactics::kPvp,options,2,me.side,foe.side);
   out->charge_choice=charge.index;
   if(incoming>0){const pgr_tactics::Move move=move_of(incoming);const pgr_tactics::ShieldChoice shield=pgr_tactics::choose_shield(me.side,foe.side,move,me.side.shields);out->shield_choice=shield.use;}
+  // Guaranteed faint before our own charged move can fire: the foe already has a lethal charged
+  // attack queued and neither of our charged moves is ready to press first.
+  if(me.side.hp>0&&incoming>0&&!options[0].ready&&!options[1].ready){
+   const pgr_tactics::Move move=move_of(incoming);
+   if(move.known&&move.charged&&pgr_tactics::damage(move,foe.side,me.side)>=me.side.hp)out->guaranteed_faint=1;
+  }
   return 0;
  }catch(const Failure&){}
  catch(...){}

@@ -1,9 +1,14 @@
 #include "gbl_autopvp.h"
 
 #include "combat_host.h"
+#include "gbl_league.h"
+#include "gbl_switch.h"
 #include "runtime_bootstrap.h"
 #include "runtime_metadata.h"
+#include "scene_cache.h"
+#include "shared_metadata.h"
 #include "smart_battle.h"
+#include "pvp_rank.h"
 
 #include <algorithm>
 #include <atomic>
@@ -36,9 +41,14 @@ extern "C" void pgr_gbl_report_match_end(int result) __attribute__((weak));
 namespace pgr_gbl {
 namespace {
 
+using namespace pgr_shared_meta;
+
 constexpr uint64_t kTickMinMs = 100;
 constexpr uint64_t kTapCooldownMs = 240;
 constexpr uint64_t kChargeCooldownMs = 900;
+constexpr uint64_t kChargeAttemptCooldownMs = 1500;  // dailies.cpp: re-check/pause window after a charged press
+constexpr uint64_t kChargeRecheckMs = 1500;
+constexpr uint64_t kFastTapPauseMs = 5000;
 constexpr uint64_t kShieldCooldownMs = 1600;
 constexpr uint64_t kQuitFirstDelayMs = 450;
 constexpr uint64_t kQuitRetryMinMs = 1800;
@@ -49,7 +59,14 @@ constexpr uint64_t kWatchdogMs = 180000;
 constexpr uint64_t kGuardHeartbeatMs = 15000;
 constexpr uint64_t kTickThrottleLogMs = 5000;
 constexpr uint64_t kUiActionMs = 650;
-constexpr int64_t kGreatLeagueId = 1;
+constexpr uint64_t kChargeSwitchLockMs = 2000;
+// GBL switch timer is 60 seconds after a switch. A live timer from the game overrides this lock
+// when it is available; fainted forced switches bypass it.
+constexpr uint64_t kSwitchCooldownMs = 60000;
+constexpr uint64_t kDecisionLogMs = 800;
+constexpr uint64_t kSwapOpenGiveUpMs = 4500;
+constexpr uint64_t kSwapRetryMs = 350;
+constexpr uint64_t kSwapFailBackoffMs = 4000;
 
 uint64_t clock_ms() {
     timespec t{};
@@ -69,11 +86,20 @@ struct MatchState {
     uint64_t last_tick = 0;
     uint64_t last_tap = 0;
     uint64_t last_charge = 0;
+    uint64_t charge_ms = 0;       // last charged-move press (dailies.cpp charge_ms)
+    bool charge_check = false;    // 1500 ms re-check of the pressed display (dailies.cpp charge_check)
     uint64_t last_shield = 0;
+    uint64_t last_switch = 0;
     uint64_t last_quit = 0;
     uint64_t last_claim = 0;
     int last_incoming = 0;
     int quit_attempts = 0;
+    bool swap_pending = false;
+    uint64_t swap_target = 0;
+    int swap_slot = -1;
+    uint64_t swap_since = 0;
+    uint64_t swap_next = 0;
+    uint64_t swap_fail_until = 0;  // short back-off after a swap UI timeout (never the 60s timer)
 };
 
 std::mutex g_mu;
@@ -92,6 +118,16 @@ std::string g_last_guard;
 uint64_t g_last_guard_ms = 0;
 uint64_t g_last_tick_guard_ms = 0;
 std::map<std::string, uint64_t> g_guard_seen_ms;
+std::string g_league_summary;
+std::string g_league_json;
+std::string g_last_league_log;
+pgr_gbl_league::LeagueInfo g_active_league;
+bool g_active_league_valid = false;
+const void *g_party_widget = nullptr;
+int64_t g_party_league_id = 0;
+uint64_t g_party_rank_ms = 0;
+bool g_party_rank_done = false;
+const PgrSharedMetadataOutput *g_metadata = nullptr;
 
 const char *mode_name(Mode mode) {
     switch (mode) {
@@ -167,15 +203,67 @@ void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
         now - it->second < kGuardHeartbeatMs) {
         return;
     }
+    if (g_guard_seen_ms.size() > 64) g_guard_seen_ms.clear();
     g_guard_seen_ms[key] = now;
     g_last_guard = reason ? reason : "none";
     g_last_guard_ms = now;
     log_entry("Guard", mode, token, reason, busy_flags_locked());
 }
+void log_action_locked(const char *action_name, const char *path, const char *detail,
+                       Mode mode, uint64_t token) {
+    if (!__android_log_print) return;
+    const std::string key = "action:" + std::to_string(int(mode)) + ":" + std::to_string(token) +
+                            ":" + action_name + ":" + detail;
+    const uint64_t now = clock_ms();
+    auto it = g_guard_seen_ms.find(key);
+    if (it != g_guard_seen_ms.end() && it->second && now >= it->second &&
+        now - it->second < kGuardHeartbeatMs) return;
+    if (g_guard_seen_ms.size() > 64) g_guard_seen_ms.clear();
+    g_guard_seen_ms[key] = now;
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "op=Action mode=%d(%s) sessionToken=%llu action=%s path=%s detail=%s "
+                  "busyFlags=0x%x guardReason=%s CombatStateV2=n/a ICombatChallengeService=n/a",
+                  int(mode), mode_name(mode), static_cast<unsigned long long>(token),
+                  action_name ? action_name : "NONE", path ? path : "unknown",
+                  detail ? detail : "unknown", busy_flags_locked(), "native_dispatch");
+    __android_log_print(4, "PGRazorGBL", "%s", line);
+}
+
+// Throttled PGRazorGBL decision log: energy, shield prompt, decision, switch timer and action path.
+void log_decision_locked(const char *decision, int energy, int shield_prompt, int shield_choice,
+                         uint64_t switch_timer_ms, const char *path, double swap_score,
+                         int foe0, int foe1, uint64_t cooldown_ms, const char *detail,
+                         Mode mode, uint64_t token) {
+    if (!__android_log_print) return;
+    const uint64_t now = clock_ms();
+    const std::string key = std::string("decision:") + (decision ? decision : "?") + ":" +
+                            (path ? path : "?") + ":" + std::to_string(shield_prompt) + ":" +
+                            std::to_string(energy / 25) + ":" + std::to_string(int(swap_score * 4.0));
+    auto it = g_guard_seen_ms.find(key);
+    if (it != g_guard_seen_ms.end() && it->second && now >= it->second && now - it->second < kDecisionLogMs)
+        return;
+    if (g_guard_seen_ms.size() > 96) g_guard_seen_ms.clear();
+    g_guard_seen_ms[key] = now;
+    char line[640];
+    std::snprintf(line, sizeof(line),
+                  "op=Decision mode=%d(%s) sessionToken=%llu energy=%d shieldPrompt=%d shieldChoice=%d "
+                  "decision=%s switchTimerMs=%llu path=%s swap_score=%.2f foe_types=%d/%d "
+                  "cooldown_ms=%llu detail=%s CombatStateV2=n/a ICombatChallengeService=n/a",
+                  int(mode), mode_name(mode), static_cast<unsigned long long>(token), energy,
+                  shield_prompt, shield_choice, decision ? decision : "NONE",
+                  static_cast<unsigned long long>(switch_timer_ms), path ? path : "unknown",
+                  swap_score, foe0, foe1, static_cast<unsigned long long>(cooldown_ms),
+                  detail ? detail : "none");
+    __android_log_print(4, "PGRazorGBL", "%s", line);
+}
+
+void clear_pressed_charge();
 
 void clear_match_locked() {
     g_match = MatchState{};
     g_matches_ended.clear();
+    clear_pressed_charge();
 }
 
 void clear_ui_stage_locked();
@@ -241,6 +329,10 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
         }
         return Action::NONE;
     }
+    const bool charge_check_wait = m.charge_ms && now >= m.charge_ms &&
+                                   now - m.charge_ms < kChargeRecheckMs;
+    const bool fast_tap_pause = m.charge_ms && now >= m.charge_ms &&
+                                now - m.charge_ms < kFastTapPauseMs;
     if (t.valid) {
         // Shield prompt: the VNext observer reports an incoming charged move when
         // one is queued. One decision per incoming move, with a debounce.
@@ -251,14 +343,15 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
             return t.shield_choice > 0 ? Action::SHIELD_YES : Action::SHIELD_NO;
         }
         if (t.energy >= 0 && t.charge_choice >= 0 && t.charge_choice <= 1 &&
-            now - m.last_charge >= kChargeCooldownMs) {
+            !charge_check_wait && now - m.last_charge >= kChargeAttemptCooldownMs) {
             cooldown = kChargeCooldownMs;
             return t.charge_choice == 0 ? Action::CHARGE_1 : Action::CHARGE_2;
         }
     }
     // Tap the fast-attack zone when no charged move is selected (or the state is
-    // not readable yet but combat is active).
-    if (now - m.last_tap >= kTapCooldownMs) {
+    // not readable yet but combat is active). Never cut into the charged move
+    // minigame for 5000 ms after a press (same as dailies.cpp / Rocket).
+    if (!fast_tap_pause && now - m.last_tap >= kTapCooldownMs) {
         cooldown = kTapCooldownMs;
         return Action::TAP_FAST;
     }
@@ -303,6 +396,10 @@ void clear_ui_stage_locked() {
     g_ui_party_clicks = 0;
     g_ui_party_clicked = 0;
     g_ui_hub_attempts = 0;
+    g_party_widget = nullptr;
+    g_party_rank_done = false;
+    g_party_league_id = 0;
+    g_party_rank_ms = 0;
 }
 
 std::string ui_set_stage(const std::string &stage) {
@@ -364,6 +461,15 @@ struct UiRoot {
     explicit operator bool() const { return get() != nullptr; }
 };
 
+// Rooted charged-attack display pressed last, guarded by its own mutex so set/clear from the
+// Unity owner tick and mode resets cannot free a handle that is in use.
+std::mutex g_pressed_mu;
+UiRoot g_pressed_charge;
+void clear_pressed_charge() {
+    std::lock_guard<std::mutex> lock(g_pressed_mu);
+    g_pressed_charge.reset();
+}
+
 void *ui_klass(void *o) {
     ui_require(o != nullptr, "null object");
     return ui_fn<void *(*)(void *)>(g_boot.runtime.object_get_class)(o);
@@ -388,6 +494,24 @@ void *ui_cls(const char *ns, const char *name) {
     void *klass = const_cast<void *>(out.klass);
     cache[key] = klass;
     return klass;
+}
+void *ui_cls_or_null(const char *ns, const char *name) {
+    try {
+        return ui_cls(ns, name);
+    } catch (const UiFailure &) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+std::string ui_typename(void *type);
+std::string ui_object_type_name(void *o) {
+    if (!o) return "null";
+    try {
+        return ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(ui_klass(o)));
+    } catch (...) {
+        return "unknown";
+    }
 }
 
 std::string ui_typename(void *type) {
@@ -497,6 +621,7 @@ void *ui_type_object(void *k) {
 }
 
 UiRoot ui_find_active(void *k) {
+    if (!k) return UiRoot();
     static void *find = nullptr;
     if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfType", 1);
     void *args[] = {ui_type_object(k)};
@@ -518,6 +643,7 @@ int32_t ui_gui_state(void *gui) {
 }
 
 UiRoot ui_screen(void *k, bool opening_too = false) {
+    if (!k) return UiRoot();
     static void *find = nullptr;
     if (!find) find = ui_method(ui_cls("UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1);
     void *args[] = {ui_type_object(k)};
@@ -661,22 +787,119 @@ void ui_click_panel(void *panel) {
     ui_invoke_delegate(handler, "OnClick");
 }
 
-std::string ui_panel_text(void *panel) {
-    if (!panel) return {};
-    void *field = ui_find_field(ui_klass(panel), "Text");
-    if (!field) return {};
-    void *text_object = ui_read<void *>(panel, field);
-    if (!text_object) return {};
+std::string ui_text_component_value(void *component) {
+    if (!component || !ui_alive(component)) return {};
     try {
-        std::string value = ui_text(ui_call(text_object, "get_text"));
-        if (!value.empty()) return value;
+        return ui_text(ui_call(component, "get_text"));
     } catch (const UiFailure &) {
+    } catch (...) {
     }
+    return {};
+}
+
+// Text of a component or any UnityEngine.UI.Text / TextMeshPro child, like dailies.cpp
+// component_text(). Game builds rename the panel fields, but the label text component stays.
+std::string ui_component_text(void *component) {
+    if (!component || !ui_alive(component)) return {};
+    std::string direct = ui_text_component_value(component);
+    if (!direct.empty()) return direct;
     try {
-        return ui_text(text_object);
+        void *go = ui_call(component, "get_gameObject");
+        void *target = go ? go : component;
+        static const char *text_classes[][2] = {
+            {"UnityEngine.UI", "Text"},
+            {"TMPro", "TMP_Text"},
+            {"TMPro", "TextMeshProUGUI"}};
+        for (const auto &pair : text_classes) {
+            void *k = ui_cls_or_null(pair[0], pair[1]);
+            if (!k) continue;
+            try {
+                UiRoot type(ui_type_object(k));
+                bool inactive = false;
+                void *args[] = {type.get(), &inactive};
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentInChildren", 2)) {
+                    std::string value = ui_text_component_value(ui_invoke(m, target, args));
+                    if (!value.empty()) return value;
+                }
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentInChildren", 1)) {
+                    std::string value = ui_text_component_value(ui_invoke(m, target, args));
+                    if (!value.empty()) return value;
+                }
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentsInChildren", 2)) {
+                    UiRoot arr(ui_invoke(m, target, args));
+                    if (arr) {
+                        const size_t n = ui_array_length(arr.get());
+                        for (size_t i = 0; i < n && i < 16; ++i) {
+                            std::string value = ui_text_component_value(ui_element(arr.get(), i));
+                            if (!value.empty()) return value;
+                        }
+                    }
+                }
+                if (void *m = ui_method_or_null(ui_klass(target), "GetComponentsInChildren", 1)) {
+                    UiRoot arr(ui_invoke(m, target, args));
+                    if (arr) {
+                        const size_t n = ui_array_length(arr.get());
+                        for (size_t i = 0; i < n && i < 16; ++i) {
+                            std::string value = ui_text_component_value(ui_element(arr.get(), i));
+                            if (!value.empty()) return value;
+                        }
+                    }
+                }
+            } catch (const UiFailure &) {
+            } catch (...) {
+            }
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+std::string ui_text_field_or_component(void *object, void *field) {
+    if (!object || !field) return {};
+    try {
+        const std::string type =
+            ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(field));
+        void *value = ui_read<void *>(object, field);
+        if (!value) return {};
+        if (type == "System.String") return ui_text(value);
+        return ui_component_text(value);
     } catch (const UiFailure &) {
         return {};
+    } catch (...) {
+        return {};
     }
+}
+
+std::string ui_panel_text(void *panel) {
+    if (!panel) return {};
+    try {
+        const char *field_names[] = {"Text", "text", "Label", "label", "Title", "title",
+                                    "leagueName", "LeagueName", "displayName", "DisplayName",
+                                    "nameText", "NameText", "name", "Name"};
+        for (const char *name : field_names) {
+            void *field = ui_find_field(ui_klass(panel), name);
+            if (!field) continue;
+            std::string value = ui_text_field_or_component(panel, field);
+            if (!value.empty()) return value;
+        }
+        std::string component = ui_component_text(panel);
+        if (!component.empty()) return component;
+        if (void *data_field = ui_find_field(ui_klass(panel), "data")) {
+            void *data = ui_read<void *>(panel, data_field);
+            if (data) {
+                const char *data_names[] = {"displayName", "DisplayName", "name", "Name", "title", "Title"};
+                for (const char *name : data_names) {
+                    void *field = ui_find_field(ui_klass(data), name);
+                    if (!field) continue;
+                    std::string value = ui_text_field_or_component(data, field);
+                    if (!value.empty()) return value;
+                }
+            }
+        }
+    } catch (const UiFailure &) {
+    } catch (...) {
+    }
+    return {};
 }
 
 bool ui_panel_future(void *panel) {
@@ -745,6 +968,303 @@ bool ui_manual_leave_prompt() {
     return cached;
 }
 
+bool ui_object_active(void *o) {
+    if (!o || !ui_alive(o)) return false;
+    try {
+        void *k = ui_klass(o);
+        void *go_cls = ui_cls_or_null("UnityEngine", "GameObject");
+        if (go_cls && ui_fn<bool (*)(void *, void *)>(g_boot.meta.class_is_assignable_from)(go_cls, k)) {
+            if (void *m = ui_method_or_null(k, "get_activeInHierarchy", 0))
+                return ui_unbox<bool>(ui_invoke(m, o));
+        }
+        if (void *go = ui_call(o, "get_gameObject")) {
+            if (void *m = ui_method_or_null(ui_klass(go), "get_activeInHierarchy", 0))
+                return ui_unbox<bool>(ui_invoke(m, go));
+        }
+    } catch (const UiFailure &) {
+    } catch (...) {
+    }
+    try {
+        if (void *m = ui_method_or_null(ui_klass(o), "get_activeSelf", 0))
+            return ui_unbox<bool>(ui_invoke(m, o));
+    } catch (const UiFailure &) {
+    }
+    // Unknown component state must never look active (that would mark unlocked leagues locked).
+    return false;
+}
+
+bool ui_read_int_list(void *list, std::vector<int> &out) {
+    if (!list || out.size() > 256) return false;
+    void *count_m = ui_method_or_null(ui_klass(list), "get_Count", 0);
+    if (!count_m) return false;
+    int count = 0;
+    try { count = int(ui_unbox<int32_t>(ui_invoke(count_m, list))); } catch (const UiFailure &) { return false; }
+    if (count <= 0 || count > 256) return false;
+    void *item_m = ui_method_or_null(ui_klass(list), "get_Item", 1);
+    if (!item_m) return false;
+    bool any = false;
+    for (int i = 0; i < count; ++i) {
+        void *args[] = {&i};
+        int64_t value = 0;
+        try {
+            void *item = ui_invoke(item_m, list, args);
+            if (!item || !ui_boxed_number(item, value)) continue;
+        } catch (const UiFailure &) {
+            continue;
+        }
+        if (value > 0 && value < 100000) { out.push_back(int(value)); any = true; }
+    }
+    return any;
+}
+
+uint32_t ui_list_type_mask(void *list) {
+    uint32_t mask = 0;
+    if (!list) return 0;
+    void *count_m = ui_method_or_null(ui_klass(list), "get_Count", 0);
+    if (!count_m) return 0;
+    const int count = int(ui_unbox<int32_t>(ui_invoke(count_m, list)));
+    if (count <= 0 || count > 32) return 0;
+    for (int i = 0; i < count; ++i) {
+        void *args[] = {&i};
+        int64_t value = 0;
+        try {
+            void *item = ui_invoke(ui_method(ui_klass(list), "get_Item", 1), list, args);
+            if (!item || !ui_boxed_number(item, value)) continue;
+        } catch (const UiFailure &) {
+            continue;
+        }
+        mask |= pgr_gbl_league::type_bit(int(value));
+    }
+    return mask;
+}
+
+// Reads live CombatLeague rule fields where exposed. Every field is optional: missing fields keep
+// the fallback parser's answers.
+void ui_read_rule_fields(void *object, pgr_gbl_league::LeagueInfo &info, int depth = 0) {
+    if (!object || depth > 2) return;
+    void *k = nullptr;
+    try { k = ui_klass(object); } catch (const UiFailure &) { return; }
+    auto next = reinterpret_cast<void *(*)(void *, void **)>(dlsym(g_boot.handle, "il2cpp_class_get_fields"));
+    auto field_name = reinterpret_cast<const char *(*)(void *)>(dlsym(g_boot.handle, "il2cpp_field_get_name"));
+    if (!next) {
+        static bool warned = false;
+        if (!warned && __android_log_print) {
+            warned = true;
+            __android_log_print(4, "PGRazorGBL", "op=LeagueDiscovery field-iteration-unavailable; using known-name probes");
+        }
+    }
+    std::vector<void *> children;
+    if (next) {
+        void *iter = nullptr;
+        try {
+            while (void *f = next(k, &iter)) {
+                if (ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(f) & 0x10) continue;
+                std::string name = field_name ? field_name(f) : "";
+                if (name.empty()) continue;
+                std::string lo = pgr_gbl_league::lower(name);
+                void *type = ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(f);
+                std::string type_name;
+                try { type_name = ui_typename(type); } catch (const UiFailure &) { continue; }
+                const bool numeric = type_name == "System.Int32" || type_name == "System.UInt32" ||
+                                     type_name == "System.Int64" || type_name == "System.UInt64" ||
+                                     type_name == "System.Boolean";
+                const bool list = type_name.find("List") != std::string::npos ||
+                                  type_name.find("RepeatedField") != std::string::npos;
+                void *type_class = nullptr;
+                try { type_class = ui_fn<void *(*)(void *)>(g_boot.meta.class_from_type)(type); } catch (const UiFailure &) {}
+                const bool value_type = type_class &&
+                    ui_fn<bool (*)(void *)>(g_boot.meta.class_is_valuetype)(type_class);
+                if (type_name == "System.String" || type_name == "System.Object") {
+                    // Reference scalars are never rule containers.
+                }
+                int64_t number = 0;
+                const bool have_number = numeric && ui_field_number(object, f, number);
+                if ((lo.find("maxcp") != std::string::npos || lo.find("cpcap") != std::string::npos ||
+                     lo.find("cplimit") != std::string::npos ||
+                     (lo.find("cp") != std::string::npos &&
+                      (lo.find("max") != std::string::npos || lo.find("cap") != std::string::npos ||
+                       lo.find("limit") != std::string::npos))) && have_number && number > 0 && number <= 100000) {
+                    info.cp_cap = int(number);
+                    info.cp_cap_known = true;
+                    info.rules_from_metadata = true;
+                } else if (lo.find("mega") != std::string::npos &&
+                           (lo.find("allow") != std::string::npos || lo.find("enable") != std::string::npos ||
+                            lo.find("legal") != std::string::npos) && have_number) {
+                    info.mega_allowed = number != 0;
+                    info.rules_from_metadata = true;
+                } else if (lo.find("unique") != std::string::npos && have_number) {
+                    info.unique_species = number != 0;
+                } else if ((lo.find("ban") != std::string::npos || lo.find("exclude") != std::string::npos ||
+                            lo.find("forbid") != std::string::npos) &&
+                           (lo.find("species") != std::string::npos || lo.find("pokemon") != std::string::npos ||
+                            lo.find("dex") != std::string::npos || lo.find("form") != std::string::npos)) {
+                    std::vector<int> &target = lo.find("form") != std::string::npos ? info.banned_forms : info.banned_species;
+                    if (list) {
+                        void *value = nullptr;
+                        try { value = ui_read<void *>(object, f); } catch (const UiFailure &) {}
+                        if (ui_read_int_list(value, target)) info.rules_from_metadata = true;
+                    } else if (have_number && number > 0 && number < 100000) {
+                        target.push_back(int(number));
+                        info.rules_from_metadata = true;
+                    }
+                } else if (lo.find("allow") != std::string::npos && lo.find("type") != std::string::npos) {
+                    if (list) {
+                        void *value = ui_read<void *>(object, f);
+                        const uint32_t mask = ui_list_type_mask(value);
+                        if (mask) { info.allowed_mask = mask; info.rules_from_metadata = true; }
+                    } else if (have_number) {
+                        uint32_t mask = uint32_t(number);
+                        // A compact enum list can be a repeating uint; accept it as a mask.
+                        if (mask) { info.allowed_mask = mask; info.rules_from_metadata = true; }
+                    }
+                } else if ((lo.find("ban") != std::string::npos || lo.find("exclude") != std::string::npos) &&
+                           lo.find("type") != std::string::npos) {
+                    if (list) {
+                        void *value = ui_read<void *>(object, f);
+                        const uint32_t mask = ui_list_type_mask(value);
+                        if (mask) { info.banned_mask = mask; info.rules_from_metadata = true; }
+                    } else if (have_number) {
+                        uint32_t mask = uint32_t(number);
+                        if (mask) { info.banned_mask = mask; info.rules_from_metadata = true; }
+                    }
+                } else if (lo == "data" || lo == "league" || lo == "proto" || lo == "leaguedata" ||
+                           lo == "leaguemeta" || lo == "rules" || type_name.find("CombatLeague") != std::string::npos) {
+                    if (!numeric && !list && !value_type && type_name != "System.String") {
+                        try { if (void *child = ui_read<void *>(object, f)) children.push_back(child); }
+                        catch (const UiFailure &) {}
+                    }
+                }
+            }
+        } catch (const UiFailure &) {
+        }
+    }
+    // Known-name probes for builds where field iteration fails.
+    if (info.cp_cap <= 0) {
+        const char *cp_names[] = {"maxCp", "maxCP", "MaxCp", "cpCap", "CpCap", "cpLimit", "CpLimit"};
+        for (const char *name : cp_names) {
+            void *f = ui_find_field(k, name);
+            int64_t number = 0;
+            if (f && ui_field_number(object, f, number) && number > 0 && number <= 100000) {
+                info.cp_cap = int(number);
+                info.rules_from_metadata = true;
+                break;
+            }
+        }
+    }
+    if (!info.mega_allowed) {
+        const char *mega_names[] = {"megaAllowed", "allowMega", "megaEnable", "MegaAllowed", "megaEvolvedAllowed"};
+        for (const char *name : mega_names) {
+            void *f = ui_find_field(k, name);
+            int64_t number = 0;
+            if (f && ui_field_number(object, f, number)) {
+                info.mega_allowed = number != 0;
+                info.rules_from_metadata = true;
+                break;
+            }
+        }
+    }
+    if (info.banned_species.empty()) {
+        const char *names[] = {"bannedSpecies", "bannedSpecies_", "bannedPokemon", "bannedPokemon_", "bannedDex", "bannedPokedex"};
+        for (const char *name : names) {
+            void *f = ui_find_field(k, name);
+            if (!f) continue;
+            try {
+                const std::string type = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(f));
+                if (type.find("List") != std::string::npos || type.find("RepeatedField") != std::string::npos ||
+                    type.find("[]") != std::string::npos) {
+                    void *value = ui_read<void *>(object, f);
+                    if (ui_read_int_list(value, info.banned_species)) { info.rules_from_metadata = true; break; }
+                } else {
+                    int64_t number = 0;
+                    if (ui_field_number(object, f, number) && number > 0) {
+                        info.banned_species.push_back(int(number));
+                        info.rules_from_metadata = true;
+                        break;
+                    }
+                }
+            } catch (const UiFailure &) {
+            }
+        }
+    }
+    if (info.banned_forms.empty()) {
+        const char *names[] = {"bannedForms", "bannedForms_", "bannedForm", "bannedForm_", "excludedForms"};
+        for (const char *name : names) {
+            void *f = ui_find_field(k, name);
+            if (!f) continue;
+            try {
+                const std::string type = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(f));
+                if (type.find("List") != std::string::npos || type.find("RepeatedField") != std::string::npos ||
+                    type.find("[]") != std::string::npos) {
+                    void *value = ui_read<void *>(object, f);
+                    if (ui_read_int_list(value, info.banned_forms)) { info.rules_from_metadata = true; break; }
+                } else {
+                    int64_t number = 0;
+                    if (ui_field_number(object, f, number) && number > 0) {
+                        info.banned_forms.push_back(int(number));
+                        info.rules_from_metadata = true;
+                        break;
+                    }
+                }
+            } catch (const UiFailure &) {
+            }
+        }
+    }
+    for (void *child : children) ui_read_rule_fields(child, info, depth + 1);
+}
+
+std::string ui_json_escape(const std::string &text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (c >= 32) out += c;
+    }
+    return out;
+}
+
+std::string ui_json_int_array(const std::vector<int> &values) {
+    std::string out;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (i) out += ",";
+        out += std::to_string(values[i]);
+    }
+    return out;
+}
+
+void ui_publish_leagues(const pgr_gbl_league::LeagueInfo *leagues, int count, int selected) {
+    const std::string summary = pgr_gbl_league::leagues_summary(leagues, count, selected);
+    std::string json = "{\"summary\":\"" + ui_json_escape(summary) + "\",\"leagues\":[";
+    for (int i = 0; i < count; ++i) {
+        if (i) json += ",";
+        const auto &l = leagues[i];
+        json += "{\"label\":\"" + ui_json_escape(l.label) + "\",\"id\":" +
+                std::to_string(l.league_id) + ",\"cpCap\":" + std::to_string(l.cp_cap) +
+                ",\"megaAllowed\":" + (l.mega_allowed ? "true" : "false") +
+                ",\"allowedTypes\":" + std::to_string(l.allowed_mask) +
+                ",\"bannedTypes\":" + std::to_string(l.banned_mask) +
+                ",\"bannedSpecies\":[" + ui_json_int_array(l.banned_species) + "]" +
+                ",\"bannedForms\":[" + ui_json_int_array(l.banned_forms) + "]" +
+                ",\"uniqueSpecies\":" + (l.unique_species ? "true" : "false") +
+                ",\"open\":" + ((!l.locked && l.interactable && !l.future) ? "true" : "false") +
+                ",\"priority\":" + std::to_string(l.priority) +
+                ",\"metadata\":" + (l.rules_from_metadata ? "true" : "false") + "}";
+    }
+    json += "]}";
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        if (g_league_summary != summary || g_league_json != json) {
+            g_league_summary = summary;
+            g_league_json = json;
+            changed = g_last_league_log != summary;
+            if (changed) g_last_league_log = summary;
+        }
+    }
+    if (changed && __android_log_print) {
+        __android_log_print(4, "PGRazorGBL", "op=LeagueDiscovery selected=%d leagues=%s", selected,
+                            summary.c_str());
+    }
+}
+
 std::string ui_setup_league(uint64_t now) {
     UiRoot widget = ui_live(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget"));
     if (!widget) {
@@ -762,52 +1282,1118 @@ std::string ui_setup_league(uint64_t now) {
             have_current = ui_object_league_id(value, current);
         }
     }
-    // Safe fallback: the configured league is already selected, continue to the party/queue button.
-    if (have_current && current == kGreatLeagueId) return {};
 
     UiRoot panels = ui_find_active(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeaguePanel"));
-    void *first = nullptr;
-    void *target = nullptr;
+    pgr_gbl_league::LeagueInfo leagues[16];
+    void *panel_ptrs[16] = {nullptr};
+    int count = 0;
+    int selected = -1;
     if (panels) {
         const size_t n = ui_array_length(panels.get());
-        for (size_t i = 0; i < n && i < 16; ++i) {
+        for (size_t i = 0; i < n && i < 16 && count < 16; ++i) {
             void *panel = ui_element(panels.get(), i);
-            if (!panel || !ui_alive(panel) || ui_panel_future(panel)) continue;
-            if (!first) first = panel;
-            std::string label = ui_panel_text(panel);
-            for (char &c : label) c = char(std::tolower(static_cast<unsigned char>(c)));
-            if (label.find("great") != std::string::npos) {
-                target = panel;
-                break;
+            if (!panel || !ui_alive(panel)) continue;
+            pgr_gbl_league::LeagueInfo info;
+            info.label = ui_panel_text(panel);
+            if (info.label.empty()) {
+                const char *name_fields[] = {"displayName", "DisplayName", "name", "Name", "title", "Title"};
+                for (const char *name : name_fields) {
+                    void *f = ui_find_field(ui_klass(panel), name);
+                    if (!f) continue;
+                    info.label = ui_text_field_or_component(panel, f);
+                    if (!info.label.empty()) break;
+                }
+            }
+            info.future = ui_panel_future(panel);
+            if (void *lock_icon = ui_find_field(ui_klass(panel), "leagueLockIcon")) {
+                try {
+                    void *icon = ui_read<void *>(panel, lock_icon);
+                    if (icon && ui_object_active(icon)) info.locked = true;
+                } catch (const UiFailure &) {
+                }
+            }
+            if (void *button_field = ui_find_field(ui_klass(panel), "leagueBackgroundButton")) {
+                try {
+                    void *button = ui_read<void *>(panel, button_field);
+                    if (!button || !ui_alive(button)) info.interactable = false;
+                    else if (void *m = ui_method_or_null(ui_klass(button), "IsInteractable", 0))
+                        info.interactable = ui_unbox<bool>(ui_invoke(m, button));
+                } catch (const UiFailure &) {
+                }
             }
             int64_t id = 0;
-            if (void *field = ui_find_field(ui_klass(panel), "data")) {
-                void *data = ui_read<void *>(panel, field);
-                if (ui_object_league_id(data, id) && id == kGreatLeagueId) {
-                    target = panel;
-                    break;
+            if (void *data_field = ui_find_field(ui_klass(panel), "data")) {
+                try {
+                    void *data = ui_read<void *>(panel, data_field);
+                    if (ui_object_league_id(data, id)) info.league_id = id;
+                    if (data) ui_read_rule_fields(data, info);
+                } catch (const UiFailure &) {
                 }
+            }
+            if (void *id_field = ui_find_field(ui_klass(panel), "leagueId")) {
+                int64_t palette_id = 0;
+                if (ui_field_number(panel, id_field, palette_id)) {
+                    if (!info.league_id) info.league_id = palette_id;
+                } else {
+                    try {
+                        void *value = ui_read<void *>(panel, id_field);
+                        if (!info.league_id && ui_object_league_id(value, palette_id)) info.league_id = palette_id;
+                    } catch (const UiFailure &) {
+                    }
+                }
+            }
+            ui_read_rule_fields(panel, info);
+            pgr_gbl_league::finalize(info);
+            leagues[count] = info;
+            panel_ptrs[count] = panel;
+            ++count;
+        }
+        selected = pgr_gbl_league::pick_league(leagues, count);
+        if (count > 0) {
+            ui_publish_leagues(leagues, count, selected);
+            int active = selected;
+            if (have_current) {
+                for (int i = 0; i < count; ++i) {
+                    if (leagues[i].league_id && leagues[i].league_id == current) { active = i; break; }
+                }
+            }
+            if (active >= 0) {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                g_active_league = leagues[active];
+                g_active_league_valid = true;
             }
         }
     }
+    // The highest-priority open league is already selected: continue to party/queue.
+    if (have_current && selected >= 0 && leagues[selected].league_id && current == leagues[selected].league_id)
+        return {};
+    if (selected < 0 && have_current && count == 0) return {};  // no panels exposed: keep current
+
     bool can_click = true;
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked > 8000) {
             g_ui_league_clicks = 0;
         }
+        if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked < 1200) {
+            return "league_pick_pending";
+        }
         if (g_ui_league_clicks >= 3) can_click = false;
     }
     if (!can_click) return "league_wait";
-    void *chosen = target ? target : first;
+    void *chosen = selected >= 0 ? panel_ptrs[selected] : nullptr;
+    if (!chosen) {
+        for (int i = 0; i < count; ++i) {
+            if (!leagues[i].locked && leagues[i].interactable && !leagues[i].future) {
+                chosen = panel_ptrs[i];
+                break;
+            }
+        }
+    }
     if (!chosen) return "league_no_panels";
+    if (selected >= 0) {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        g_active_league = leagues[selected];
+        g_active_league_valid = true;
+    }
     ui_click_panel(chosen);
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         ++g_ui_league_clicks;
         g_ui_league_clicked = now;
     }
-    return target ? "league_selected" : "league_fallback_selected";
+    return selected >= 0 ? "league_selected" : "league_fallback_selected";
+}
+
+
+// ----- Dynamic GBL team selection -----------------------------------------------------------
+bool ui_current_league(pgr_gbl_league::LeagueInfo &out) {
+    std::lock_guard<std::mutex> lock(g_ui_mu);
+    if (!g_active_league_valid) return false;
+    out = g_active_league;
+    return true;
+}
+
+bool ui_read_int_field(void *o, const char *name, int &out) {
+    if (!o) return false;
+    try {
+        void *f = ui_find_field(ui_klass(o), name);
+        if (!f) return false;
+        int64_t v = 0;
+        if (!ui_field_number(o, f, v)) return false;
+        out = int(v);
+        return true;
+    } catch (const UiFailure &) {
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool ui_read_bool_field(void *o, const char *name, bool &out) {
+    int v = 0;
+    if (!ui_read_int_field(o, name, v)) return false;
+    out = v != 0;
+    return true;
+}
+
+bool ui_read_u64_field(void *o, const char *name, uint64_t &out) {
+    if (!o) return false;
+    try {
+        void *f = ui_find_field(ui_klass(o), name);
+        if (!f) return false;
+        out = ui_read<uint64_t>(o, f);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Resolves a live game service interface from the scene context, exactly as the Purify and
+// Smart Battle modules do. Uses the optional metadata handles provided by feature 56.
+UiRoot ui_resolve_service(const char *ns, const char *name) {
+    ui_ensure_boot();
+    if (!g_metadata || g_metadata->version != 2u || g_metadata->size != sizeof(PgrSharedMetadataOutput))
+        return {};
+    void *map_class = const_cast<void *>(g_metadata->opt_handles[pgr_shared_meta::H_IL_MAP]);
+    void *find_method = const_cast<void *>(g_metadata->opt_handles[pgr_shared_meta::H_IL_FIND_M]);
+    void *container_method = const_cast<void *>(g_metadata->opt_handles[pgr_shared_meta::H_IL_CONTAINER_M]);
+    void *resolve_method = const_cast<void *>(g_metadata->opt_handles[pgr_shared_meta::H_IL_RESOLVE_M]);
+    if (!map_class || !find_method || !container_method || !resolve_method) return {};
+    UiRoot map(pgr_scene_map(map_class, find_method));
+    if (!map) return {};
+    void *container_ex = nullptr;
+    UiRoot container(ui_fn<void *(*)(void *, void *, void **, void **)>(g_boot.runtime.runtime_invoke)(
+        container_method, map.get(), nullptr, &container_ex));
+    if (container_ex || !container) return {};
+    void *contract = ui_cls_or_null(ns, name);
+    if (!contract) return {};
+    UiRoot target(contract ? ui_type_object(contract) : nullptr);
+    if (!target) return {};
+    void *args[] = {target.get()};
+    void *ex = nullptr;
+    void *value = ui_fn<void *(*)(void *, void *, void **, void **)>(g_boot.runtime.runtime_invoke)(
+        resolve_method, container.get(), args, &ex);
+    if (ex || !value) return {};
+    return UiRoot(value);
+}
+
+std::string ui_norm_key(const char *raw) {
+    std::string out;
+    if (!raw) return out;
+    for (const char *c = raw; *c; ++c) {
+        const unsigned char ch = static_cast<unsigned char>(*c);
+        if (std::isalnum(ch)) out += char(std::tolower(ch));
+    }
+    return out;
+}
+
+const std::map<int, std::string> &ui_form_names() {
+    static bool loaded = false;
+    static std::map<int, std::string> names;
+    if (!loaded) {
+        loaded = true;
+        void *display = ui_cls_or_null("Holoholo.Rpc", "PokemonDisplayProto");
+        if (display) {
+            try {
+                void *form_field = ui_find_field(display, "Form");
+                if (form_field) {
+                    void *enum_class = ui_fn<void *(*)(void *)>(g_boot.meta.class_from_type)(
+                        ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(form_field));
+                    if (enum_class) {
+                        auto next = ui_fn<void *(*)(void *, void **)>(ui_exp("class_get_fields"));
+                        auto fname = ui_fn<const char *(*)(void *)>(ui_exp("field_get_name"));
+                        void *iter = nullptr;
+                        while (void *f = next(enum_class, &iter)) {
+                            const int flags = ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(f);
+                            if ((flags & 0x8050) != 0x8050) continue;
+                            const char *raw = fname(f);
+                            if (!raw) continue;
+                            int value = 0;
+                            ui_fn<void (*)(void *, void *)>(g_boot.runtime.field_static_get_value)(f, &value);
+                            if (value > 0) names[value] = ui_norm_key(raw);
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+        }
+    }
+    return names;
+}
+
+bool ui_mega_form(int form) {
+    if (form <= 0) return false;
+    const auto &names = ui_form_names();
+    const auto it = names.find(form);
+    return it != names.end() && it->second.find("mega") != std::string::npos;
+}
+
+int pvp_species_for_dex(int dex, int form) {
+    int fallback = -1;
+    const int n = pgr_pvp::species_count();
+    std::string form_key;
+    if (form > 0) {
+        const auto &names = ui_form_names();
+        const auto it = names.find(form);
+        if (it != names.end()) form_key = it->second;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (pgr_pvp::species_dex(i) != dex) continue;
+        if (!form_key.empty() && ui_norm_key(pgr_pvp::species_key(i)) == form_key) return i;
+        if (pgr_pvp::species_base(i) && fallback < 0) fallback = i;
+    }
+    if (fallback >= 0) return fallback;
+    for (int i = 0; i < n; ++i) {
+        if (pgr_pvp::species_dex(i) == dex) return i;
+    }
+    return -1;
+}
+
+bool ui_species_types(void *gm, void *proto, int species, int form, int &type1, int &type2) {
+    static std::map<int64_t, std::pair<int, int>> cache;
+    const int64_t key = (int64_t(species) << 16) | (int64_t(form) & 0xffff);
+    const auto hit = cache.find(key);
+    if (hit != cache.end()) {
+        type1 = hit->second.first;
+        type2 = hit->second.second;
+        return type1 > 0;
+    }
+    type1 = 0;
+    type2 = 0;
+    if (!gm || !proto) return false;
+    try {
+        void *m = ui_method_or_null(ui_klass(proto), "GetPokemonSettings", 2);
+        if (!m) return false;
+        bool flag = false;
+        void *args[] = {gm, &flag};
+        void *settings = ui_invoke(m, proto, args);
+        if (!settings) return false;
+        int a = 0, b = 0;
+        ui_read_int_field(settings, "type1_", a);
+        ui_read_int_field(settings, "type2_", b);
+        if (a > 0) cache[key] = {a, b};
+        type1 = a;
+        type2 = b;
+        return a > 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+// Finds a reflectively exposed party-selection method on the party widget that takes one
+// PokemonProto. If the game exposes such a method, invoke it for the ranked picks.
+int ui_apply_party_picks(void *party, const std::vector<uint64_t> &ids,
+                         const std::vector<void *> &protos, std::string &detail) {
+    detail = "no-selection-method";
+    if (!party || ids.empty() || ids.size() != protos.size()) return 0;
+    void *k = nullptr;
+    try { k = ui_klass(party); } catch (const UiFailure &) { return 0; }
+    if (!k) return 0;
+    void *selected_method = nullptr;
+    std::string method_name;
+    try {
+        auto next = ui_fn<void *(*)(void *, void **)>(ui_exp("class_get_methods"));
+        void *iter = nullptr;
+        while (void *m = next(k, &iter)) {
+            const char *raw = ui_fn<const char *(*)(void *)>(g_boot.meta.method_get_name)(m);
+            if (!raw) continue;
+            const std::string name = pgr_gbl_league::lower(raw);
+            if (name.find("select") == std::string::npos && name.find("choose") == std::string::npos &&
+                name.find("setparty") == std::string::npos)
+                continue;
+            if (ui_fn<unsigned (*)(void *)>(g_boot.meta.method_get_param_count)(m) != 1) continue;
+            void *param = ui_fn<void *(*)(void *, uint32_t)>(g_boot.meta.method_get_param)(m, 0);
+            if (!param) continue;
+            if (ui_typename(param).find("PokemonProto") == std::string::npos) continue;
+            selected_method = m;
+            method_name = raw;
+            break;
+        }
+    } catch (...) {
+    }
+    int applied = 0;
+    if (selected_method) {
+        for (size_t i = 0; i < protos.size(); ++i) {
+            if (!protos[i]) continue;
+            try {
+                void *args[] = {protos[i]};
+                ui_invoke(selected_method, party, args);
+                ++applied;
+            } catch (const UiFailure &) {
+            }
+        }
+        if (applied) detail = method_name;
+        return applied;
+    }
+    // Fallback: party slot buttons often live in a List/array field on the widget. Match a
+    // button's UInt64 id (or nested PokemonProto id) to a ranked pick and press its Select/Click
+    // method only when the button reports itself interactable.
+    try {
+        auto next = ui_fn<void *(*)(void *, void **)>(ui_exp("class_get_fields"));
+        void *iter = nullptr;
+        for (int fi = 0; fi < 96; ++fi) {
+            void *field = next(k, &iter);
+            if (!field) break;
+            if (ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(field) & 0x10) continue;
+            const std::string ftype = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(field));
+            const bool list_like = (ftype.find("List") != std::string::npos || ftype.find("[]") != std::string::npos) &&
+                                   ftype.find("System.String") == std::string::npos &&
+                                   ftype.find("System.Byte") == std::string::npos;
+            if (!list_like) continue;
+            void *list = nullptr;
+            try { list = ui_read<void *>(party, field); } catch (const UiFailure &) { continue; }
+            if (!list) continue;
+            void *lk = nullptr;
+            try { lk = ui_klass(list); } catch (const UiFailure &) { continue; }
+            void *cm = ui_method_or_null(lk, "get_Count", 0);
+            void *im = ui_method_or_null(lk, "get_Item", 1);
+            if (!cm || !im) continue;
+            int count = 0;
+            try { count = int(ui_unbox<int32_t>(ui_invoke(cm, list))); } catch (const UiFailure &) { continue; }
+            if (count <= 0 || count > 16) continue;
+            for (int i = 0; i < count; ++i) {
+                void *args[] = {&i};
+                void *el = nullptr;
+                try { el = ui_invoke(im, list, args); } catch (const UiFailure &) { continue; }
+                if (!el) continue;
+                bool alive = true;
+                try { alive = ui_alive(el); } catch (...) { alive = true; }
+                if (!alive) continue;
+                void *ek = nullptr;
+                try { ek = ui_klass(el); } catch (const UiFailure &) { continue; }
+                uint64_t el_id = 0;
+                bool found_id = false;
+                for (const char *name : {"id_", "pokemonId_", "PokemonId", "pokemon", "pokemonProto", "proto"}) {
+                    void *idf = ui_find_field(ek, name);
+                    if (!idf) continue;
+                    const std::string t = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(idf));
+                    try {
+                        if (t == "System.UInt64") {
+                            const uint64_t v = ui_read<uint64_t>(el, idf);
+                            if (v) { el_id = v; found_id = true; break; }
+                        } else if (t.find("PokemonProto") != std::string::npos) {
+                            void *proto = ui_read<void *>(el, idf);
+                            if (proto) {
+                                uint64_t pid = 0;
+                                if (ui_read_u64_field(proto, "id_", pid) && pid) { el_id = pid; found_id = true; break; }
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+                if (!found_id) continue;
+                bool wanted = false;
+                for (uint64_t pick : ids) wanted = wanted || pick == el_id;
+                if (!wanted) continue;
+                bool ok = true;
+                try {
+                    if (void *im2 = ui_method_or_null(ek, "get_Interactable", 0))
+                        ok = ui_unbox<bool>(ui_invoke(im2, el));
+                } catch (const UiFailure &) {
+                }
+                if (!ok) continue;
+                for (const char *mname : {"Select", "Choose", "OnSelect", "Toggle", "OnClicked", "OnClick"}) {
+                    try {
+                        if (void *m = ui_method_or_null(ek, mname, 0)) {
+                            ui_invoke(m, el);
+                            ++applied;
+                            break;
+                        }
+                    } catch (const UiFailure &) {
+                    }
+                }
+            }
+        }
+    } catch (...) {
+    }
+    if (applied) detail = "party-list";
+    return applied;
+}
+
+bool ui_rank_party_for_league(void *party, const pgr_gbl_league::LeagueInfo &league,
+                              const char *mode_name_str) {
+    UiRoot bag = ui_resolve_service("Niantic.Holoholo", "IPokemonBag");
+    UiRoot gm = ui_resolve_service("", "IGameMasterData");
+    if (!bag || !gm) {
+        if (__android_log_print)
+            __android_log_print(4, "PGRazorGBL", "op=TeamRank mode=%s status=services-unavailable", mode_name_str);
+        return false;
+    }
+    UiRoot all;
+    try { all = UiRoot(ui_call(bag.get(), "get_AllPokemon")); } catch (const UiFailure &) {}
+    if (!all) return false;
+    void *list_k = nullptr;
+    try { list_k = ui_klass(all.get()); } catch (const UiFailure &) { return false; }
+    void *count_m = ui_method_or_null(list_k, "get_Count", 0);
+    void *item_m = ui_method_or_null(list_k, "get_Item", 1);
+    if (!count_m || !item_m) return false;
+    int count = 0;
+    try { count = int(ui_unbox<int32_t>(ui_invoke(count_m, all.get()))); } catch (const UiFailure &) { return false; }
+    if (count <= 0 || count > 30000) return false;
+    const int pvp_league = pgr_gbl_league::pvp_league_for_cap(league.cp_cap);
+    std::vector<pgr_gbl_league::TeamCandidate> candidates;
+    std::vector<uint64_t> ids;
+    std::vector<void *> protos;
+    candidates.reserve(size_t(count));
+    ids.reserve(size_t(count));
+    protos.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        void *args[] = {&i};
+        void *p = nullptr;
+        try { p = ui_invoke(item_m, all.get(), args); } catch (const UiFailure &) { continue; }
+        if (!p) continue;
+        bool egg = false, bad = false, fusion = false;
+        if (ui_read_bool_field(p, "isEgg_", egg) && egg) continue;
+        if (ui_read_bool_field(p, "isBad_", bad) && bad) continue;
+        if (ui_read_bool_field(p, "isFusion_", fusion) && fusion) {
+            int species_check = 0;
+            ui_read_int_field(p, "pokemonId_", species_check);
+            if (species_check == 643 || species_check == 644 || species_check == 791 || species_check == 792) continue;
+        }
+        try {
+            void *k = ui_klass(p);
+            for (const char *fort_name : {"deployedFortId_", "deployedStationId_"}) {
+                void *f = ui_find_field(k, fort_name);
+                if (!f) continue;
+                void *text = ui_read<void *>(p, f);
+                if (text && !ui_text(text).empty()) { p = nullptr; break; }
+            }
+        } catch (...) {
+        }
+        if (!p) continue;
+        uint64_t id = 0;
+        int species = 0, cp = 0, atk = 0, def = 0, sta = 0;
+        if (!ui_read_u64_field(p, "id_", id) || !id) continue;
+        if (!ui_read_int_field(p, "pokemonId_", species) || species <= 0) continue;
+        ui_read_int_field(p, "cp_", cp);
+        ui_read_int_field(p, "individualAttack_", atk);
+        ui_read_int_field(p, "individualDefense_", def);
+        ui_read_int_field(p, "individualStamina_", sta);
+        int form = 0, alignment = 0;
+        void *display = nullptr;
+        try {
+            void *df = ui_find_field(ui_klass(p), "pokemonDisplay_");
+            if (df) display = ui_read<void *>(p, df);
+        } catch (...) {
+        }
+        if (display) {
+            ui_read_int_field(display, "Form", form);
+            ui_read_int_field(display, "Alignment", alignment);
+        }
+        bool shadow = alignment == 1;
+        try {
+            void *m = ui_method_or_null(ui_klass(p), "get_IsShadowPokemon", 0);
+            if (m) {
+                void *boxed = ui_invoke(m, p);
+                if (boxed) shadow = ui_unbox<bool>(boxed);
+            }
+        } catch (...) {
+        }
+        int type1 = 0, type2 = 0;
+        if (!ui_species_types(gm.get(), p, species, form, type1, type2)) continue;
+        const int pvp_species = pvp_species_for_dex(species, form);
+        if (pvp_species < 0) continue;
+        pgr_gbl_league::TeamCandidate c;
+        c.species = pvp_species;
+        c.dex_id = species;
+        c.form = form;
+        c.shadow = shadow;
+        c.mega_evolved = ui_mega_form(form);
+        c.cp = cp;
+        c.type[0] = type1;
+        c.type[1] = type2;
+        pgr_gbl_league::fill_pvp_ranks(c, shadow, pvp_league, atk, def, sta);
+        candidates.push_back(c);
+        ids.push_back(id);
+        protos.push_back(p);
+    }
+    if (candidates.empty()) {
+        if (__android_log_print)
+            __android_log_print(4, "PGRazorGBL", "op=TeamRank mode=%s status=no-eligible-candidates bag=%d",
+                                mode_name_str, count);
+        return false;
+    }
+    int order[3] = {-1, -1, -1};
+    const int want = std::min<int>(3, int(candidates.size()));
+    const int n = pgr_gbl_league::rank_team(candidates.data(), int(candidates.size()), league, order, want);
+    std::string picked;
+    std::vector<uint64_t> picked_ids;
+    std::vector<void *> picked_protos;
+    for (int i = 0; i < n; ++i) {
+        const int idx = order[i];
+        if (idx < 0 || idx >= int(candidates.size())) continue;
+        if (!picked.empty()) picked += ",";
+        picked += pgr_pvp::species_name(candidates[idx].species);
+        picked += "#" + std::to_string(candidates[idx].dex_id);
+        picked += "(" + std::to_string(candidates[idx].cp) + "cp)";
+        picked_ids.push_back(ids[size_t(idx)]);
+        picked_protos.push_back(protos[size_t(idx)]);
+    }
+    std::string applied_detail;
+    const int applied = ui_apply_party_picks(party, picked_ids, picked_protos, applied_detail);
+    if (__android_log_print)
+        __android_log_print(4, "PGRazorGBL",
+                            "op=TeamRank mode=%s league=%s cap=%d allowed=0x%x banned=0x%x bannedSpecies=%zu "
+                            "bannedForms=%zu unique=%d bag=%d eligible=%zu picked=%d [%s] apply=%s applied=%d",
+                            mode_name_str, league.label.c_str(), league.cp_cap, league.allowed_mask,
+                            league.banned_mask, league.banned_species.size(), league.banned_forms.size(),
+                            league.unique_species ? 1 : 0, count, candidates.size(), n, picked.c_str(),
+                            applied_detail.c_str(), applied);
+    return n > 0;
+}
+
+// ----- Pass / out-of-passes modal guard -------------------------------------
+struct PassModalGuard {
+    uintptr_t modal_class = 0;
+    bool dismissed = false;
+    uint64_t dismissed_ms = 0;
+    std::string last_stage = "none";
+};
+PassModalGuard g_pass_modal;
+
+bool ui_is_pass_modal_name(const std::string &raw) {
+    std::string name;
+    name.reserve(raw.size());
+    for (char c : raw) name += char(std::tolower(static_cast<unsigned char>(c)));
+    if (name.find("pass") == std::string::npos && name.find("ticket") == std::string::npos) return false;
+    if (name.find("combatleague") != std::string::npos || name.find("leaguewidget") != std::string::npos ||
+        name.find("leaguemonitor") != std::string::npos) return false;
+    const char *needles[] = {
+        "outof", "out_of", "nopass", "no_pass", "noraid", "no_raid", "no pass",
+        "empty", "insufficient", "expired", "unavailable", "required", "need",
+        "purchase", "shop", "store", "buy", "raidpass", "battlepass", "premium"
+    };
+    for (const char *needle : needles) if (name.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+void* ui_pass_modal_dismiss_method(void *k) {
+    const char *names[] = {"Dismiss", "OnDismiss", "HandleDismiss", "Close", "OnClose",
+                           "OnBackButtonPressed", "DismissClicked", "OnDismissClicked",
+                           "OnCloseClicked", "CloseClicked"};
+    for (const char *name : names) {
+        if (void *m = ui_method_or_null(k, name, 0)) return m;
+    }
+    return nullptr;
+}
+
+// Returns an empty string when no pass modal is open. Otherwise dismisses a
+// pass/out-of-passes modal at most once and then pauses (never repeats clicks).
+std::string ui_guard_pass_modal(uint64_t now) {
+    void *gui_cls = ui_cls_or_null("Niantic.Holoholo.NUI", "GuiController");
+    if (!gui_cls) return {};
+    UiRoot guis = ui_find_active(gui_cls);
+    if (!guis) {
+        g_pass_modal.modal_class = 0;
+        g_pass_modal.dismissed = false;
+        return {};
+    }
+    const size_t n = ui_array_length(guis.get());
+    for (size_t i = 0; i < n && i < 32; ++i) {
+        void *o = ui_element(guis.get(), i);
+        if (!o || !ui_alive(o)) continue;
+        int32_t state = 0;
+        try { state = ui_gui_state(o); } catch (const UiFailure &) { continue; }
+        if (state != 2 && state != 1) continue;
+        const std::string type_name = ui_object_type_name(o);
+        if (!ui_is_pass_modal_name(type_name)) continue;
+        void *modal_cls = nullptr;
+        try { modal_cls = ui_klass(o); } catch (const UiFailure &) { continue; }
+        const uintptr_t cls_key = reinterpret_cast<uintptr_t>(modal_cls);
+        if (g_pass_modal.modal_class != cls_key) {
+            g_pass_modal.modal_class = cls_key;
+            g_pass_modal.dismissed = false;
+            g_pass_modal.dismissed_ms = 0;
+        }
+        if (g_pass_modal.dismissed) {
+            if (g_pass_modal.last_stage != "pass_modal_paused") {
+                g_pass_modal.last_stage = "pass_modal_paused";
+                if (__android_log_print)
+                    __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=pass_modal_paused modal=%s", type_name.c_str());
+            }
+            return "pass_modal_paused";
+        }
+        void *dismiss = ui_pass_modal_dismiss_method(modal_cls);
+        if (!dismiss) {
+            g_pass_modal.dismissed = true;
+            g_pass_modal.dismissed_ms = now;
+            g_pass_modal.last_stage = "pass_modal_paused";
+            if (__android_log_print)
+                __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=pass_modal_paused:no_dismiss modal=%s", type_name.c_str());
+            return "pass_modal_paused";
+        }
+        try {
+            ui_invoke(dismiss, o);
+        } catch (...) {
+            g_pass_modal.dismissed = true;
+            g_pass_modal.dismissed_ms = now;
+            g_pass_modal.last_stage = "pass_modal_paused";
+            return "pass_modal_paused";
+        }
+        g_pass_modal.dismissed = true;
+        g_pass_modal.dismissed_ms = now;
+        g_pass_modal.last_stage = "pass_modal_dismiss";
+        if (__android_log_print)
+            __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=pass_modal_dismiss modal=%s", type_name.c_str());
+        return "pass_modal_dismiss";
+    }
+    g_pass_modal.modal_class = 0;
+    g_pass_modal.dismissed = false;
+    g_pass_modal.last_stage = "none";
+    return {};
+}
+
+// ----- Native vNext / smart-battle action dispatch --------------------------
+struct NativeDispatch {
+    bool ok = false;
+    bool pending = false;  // swap UI is opening / buttons not ready: keep the swap menu and retry
+    std::string path;
+    std::string detail;
+};
+
+bool native_metadata_ready() {
+    return g_metadata && g_metadata->version == 2u &&
+           g_metadata->size == sizeof(PgrSharedMetadataOutput) &&
+           g_metadata->optional[OPT_ROCKET] == PGR_SHARED_OPT_AVAILABLE;
+}
+void *native_handle(int idx) {
+    if (!native_metadata_ready() || idx < 0 || idx >= int(pgr_shared_meta::PGR_OPT_HANDLE_COUNT)) return nullptr;
+    return const_cast<void *>(g_metadata->opt_handles[idx]);
+}
+void *native_class(int idx) {
+    if (!native_metadata_ready() || idx < 0 || idx >= int(pgr_shared_meta::kOptClassCount)) return nullptr;
+    return const_cast<void *>(g_metadata->opt_classes[idx]);
+}
+
+void set_pressed_charge(void *object) {
+    std::lock_guard<std::mutex> lock(g_pressed_mu);
+    g_pressed_charge.reset();
+    if (object) g_pressed_charge = UiRoot(object);
+}
+
+// dailies.cpp 1500 ms re-check: true when the pressed display is still alive and reports
+// IsCharged. still=false with true means the energy was spent (press accepted).
+bool pressed_charge_still(bool &still) {
+    still = false;
+    std::lock_guard<std::mutex> lock(g_pressed_mu);
+    void *object = g_pressed_charge.get();
+    if (!object || !ui_alive(object)) return false;
+    void *charged_m = native_handle(H_RK_VN_CHARGED_M);
+    if (!charged_m) return false;
+    try {
+        still = ui_unbox<bool>(ui_invoke(charged_m, object));
+        return true;
+    } catch (const UiFailure &) {
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool native_input_blocked() {
+    if (!native_metadata_ready()) return false;
+    void *blocked_m = native_handle(H_RK_VN_BLOCKED_M);
+    if (!blocked_m) return false;
+    void *gui_cls = native_class(OC_RVUI);
+    if (!gui_cls) gui_cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
+    if (!gui_cls) return false;
+    ui_ensure_boot();
+    UiRoot gui = ui_live(gui_cls);
+    if (!gui) return false;
+    try {
+        return ui_unbox<bool>(ui_invoke(blocked_m, gui.get()));
+    } catch (const UiFailure &) {
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
+NativeDispatch native_dispatch_fast(uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "vnext";
+    void *rvui_cls = native_class(OC_RVUI);
+    if (!rvui_cls) rvui_cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
+    UiRoot gui = ui_live(rvui_cls);
+    if (!gui) { r.detail = "vnext-gui-missing"; return r; }
+    void *gesture_field = native_handle(H_RK_VN_GESTURE);
+    void *fast_method = native_handle(H_RK_VN_FAST_M);
+    void *tap_field = native_handle(H_RK_VN_TAP);
+    if (!gesture_field || !fast_method || !tap_field) { r.detail = "vnext-handles-missing"; return r; }
+    void *gesture = ui_read<void *>(gui.get(), gesture_field);
+    if (!gesture || !ui_alive(gesture)) { r.detail = "vnext-gesture-missing"; return r; }
+    void *enabled_field = native_handle(H_RK_VN_ENABLED);
+    if (enabled_field) {
+        try {
+            if (!ui_read<uint8_t>(gesture, enabled_field)) { r.detail = "vnext-gesture-disabled"; return r; }
+        } catch (const UiFailure &) {
+        }
+    }
+    void *tap = ui_read<void *>(gesture, tap_field);
+    if (!tap) { r.detail = "vnext-tap-missing"; return r; }
+    void *args[] = {tap};
+    ui_invoke(fast_method, gesture, args);
+    r.ok = true;
+    r.detail = "fast-ok";
+    out_ms = clock_ms();
+    return r;
+}
+
+NativeDispatch native_dispatch_charge(int wanted_charge, uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "vnext";
+    void *charge_cls = native_class(OC_RVCHARGE);
+    if (!charge_cls) charge_cls = ui_cls_or_null("Niantic.Holoholo.VNext", "ChargeAttackDisplayVNext");
+    void *charge_method = native_handle(H_RK_VN_CHARGE_M);
+    if (!charge_cls || !charge_method) { r.detail = "vnext-charge-handles-missing"; return r; }
+    UiRoot buttons = ui_find_active(charge_cls);
+    if (!buttons) { r.detail = "vnext-charge-buttons-missing"; return r; }
+    void *charged_m = native_handle(H_RK_VN_CHARGED_M);
+    void *visible_m = native_handle(H_RK_VN_VISIBLE_M);
+    void *button_field = native_handle(H_RK_VN_BUTTON);
+    void *interactable_m = native_handle(H_RK_INTERACTABLE_M);
+    const size_t n = ui_array_length(buttons.get());
+    UiRoot all_objs[8];
+    void *all_ptrs[8] = {nullptr};
+    bool ready_flags[8] = {false};
+    int ready_index[8] = {-1};
+    int all_n = 0;
+    int ready_n = 0;
+    for (size_t i = 0; i < n && i < 16 && all_n < 8; ++i) {
+        void *o = ui_element(buttons.get(), i);
+        if (!o || !ui_alive(o)) continue;
+        bool charged = true, visible = true, can_press = true;
+        try {
+            if (!ui_object_active(o)) continue;
+            if (charged_m) charged = ui_unbox<bool>(ui_invoke(charged_m, o));
+            if (visible_m && charged) visible = ui_unbox<bool>(ui_invoke(visible_m, o));
+        } catch (const UiFailure &) { continue; }
+        can_press = charged && visible;
+        if (can_press && button_field) {
+            void *button = ui_read<void *>(o, button_field);
+            if (!button || !ui_alive(button)) can_press = false;
+            else if (interactable_m) {
+                try { can_press = ui_unbox<bool>(ui_invoke(interactable_m, button)); }
+                catch (const UiFailure &) { can_press = false; }
+            }
+        }
+        all_objs[all_n] = UiRoot(o);
+        all_ptrs[all_n] = all_objs[all_n].get();
+        ready_flags[all_n] = can_press && all_ptrs[all_n] != nullptr;
+        if (ready_flags[all_n]) ready_index[ready_n++] = all_n;
+        ++all_n;
+    }
+    if (ready_n <= 0) { r.detail = "vnext-charge-not-ready"; return r; }
+    // Same Smart charge selection as dailies.cpp / Rocket: pgr_smart_battle_pick_charge
+    // answers -2 when Smart battling/tables are unavailable, -1 to keep fast attacking,
+    // or a display index to press. Fall back to the telemetry choice on -2 only.
+    const int smart = pgr_smart_battle_pick_charge(all_ptrs, ready_flags, all_n, PGR_TACTICS_TRAINING);
+    if (smart == -1) { r.detail = "smart-charge-hold"; return r; }
+    int pick = -1;
+    if (smart >= 0 && smart < all_n && ready_flags[smart]) pick = smart;
+    if (pick < 0) {
+        int idx = wanted_charge;
+        if (idx < 0 || idx >= ready_n) idx = 0;
+        pick = ready_index[idx];
+    }
+    if (pick < 0 || pick >= all_n) { r.detail = "vnext-charge-target-missing"; return r; }
+    void *target = all_ptrs[pick];
+    if (!target) { r.detail = "vnext-charge-target-missing"; return r; }
+    ui_invoke(charge_method, target);
+    try { set_pressed_charge(target); } catch (...) {}
+    r.ok = true;
+    r.detail = pick == 0 ? "charge-1-ok" : "charge-2-ok";
+    out_ms = clock_ms();
+    return r;
+}
+
+NativeDispatch native_dispatch_shield(bool use_shield, uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "smart_battle";
+    void *shield_cls = native_class(OC_RSHIELD);
+    if (!shield_cls) shield_cls = ui_cls_or_null("Niantic.Holoholo.Combat.InputChallenge", "ShieldModalGuiController");
+    if (!shield_cls) { r.detail = "shield-class-missing"; return r; }
+    UiRoot modal = ui_screen(shield_cls, true);
+    if (!modal) modal = ui_live(shield_cls);
+    if (!modal) { r.detail = "shield-modal-missing"; return r; }
+    try {
+        const int32_t state = ui_gui_state(modal.get());
+        if (state == 0) { r.detail = "shield-modal-closed"; return r; }
+    } catch (const UiFailure &) {
+    }
+    if (!use_shield) {
+        r.ok = true;
+        r.detail = "shield-declined-ok";
+        out_ms = clock_ms();
+        return r;
+    }
+    void *shield_method = native_handle(H_RK_SHIELD_M);
+    if (!shield_method) { r.detail = "shield-method-missing"; return r; }
+    void *shields_field = native_handle(H_RK_SHIELDS);
+    if (shields_field) {
+        try {
+            if (ui_read<int32_t>(modal.get(), shields_field) <= 0) { r.detail = "shield-count-zero"; return r; }
+        } catch (const UiFailure &) {
+        }
+    }
+    void *button_field = native_handle(H_RK_BUTTON);
+    if (button_field) {
+        void *button = ui_read<void *>(modal.get(), button_field);
+        if (!button || !ui_alive(button)) { r.detail = "shield-button-missing"; return r; }
+        void *interactable_m = native_handle(H_RK_INTERACTABLE_M);
+        if (interactable_m) {
+            try { if (!ui_unbox<bool>(ui_invoke(interactable_m, button))) { r.detail = "shield-button-disabled"; return r; } }
+            catch (const UiFailure &) {}
+        }
+    }
+    ui_invoke(shield_method, modal.get());
+    r.ok = true;
+    r.detail = "shield-ok";
+    out_ms = clock_ms();
+    return r;
+}
+
+// Best-effort native swap through the VNext swap UI (SwapUIVNext or the faint swap prompt).
+// Never uses shell input or InputManager.injectInputEvent. Returns pending=true while the menu
+// is opening or the buttons are not ready so the caller can retry without crashing the tick.
+NativeDispatch native_dispatch_swap(uint64_t target_id, int fallback_slot, uint64_t &out_ms) {
+    NativeDispatch r;
+    r.path = "smart_battle";
+    if (!target_id && fallback_slot < 0) { r.detail = "swap-no-target"; return r; }
+    try {
+        UiRoot root = ui_live(ui_cls_or_null("Niantic.Holoholo.VNext", "SwapUIVNext"));
+        if (!root) root = ui_live(ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextSwapPromptWidget"));
+        if (!root) root = ui_live(ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextSwapWidget"));
+        if (!root) { r.detail = "swap-ui-missing"; return r; }
+        auto is_open = [&]() -> bool {
+            try {
+                if (void *m = ui_method_or_null(ui_klass(root.get()), "get_IsOpen", 0))
+                    return ui_unbox<bool>(ui_invoke(m, root.get()));
+                if (void *m = ui_method_or_null(ui_klass(root.get()), "get_IsVisible", 0))
+                    return ui_unbox<bool>(ui_invoke(m, root.get()));
+            } catch (const UiFailure &) {
+            }
+            return true;
+        };
+        if (!is_open()) {
+            const char *openers[] = {"Open", "Show", "OpenSwap", "ShowSwapUI", "ShowSwap", "OnClick"};
+            bool opened = false;
+            for (const char *name : openers) {
+                try {
+                    if (void *m = ui_method_or_null(ui_klass(root.get()), name, 0)) {
+                        ui_invoke(m, root.get());
+                        opened = true;
+                        break;
+                    }
+                } catch (const UiFailure &) {
+                }
+            }
+            if (!opened) { r.detail = "swap-ui-closed"; return r; }
+            r.pending = true;
+            r.detail = "swap-ui-opening";
+            return r;
+        }
+        // Find a List/array of swap buttons (SwapButtonVNext in current builds, SwapButton in older).
+        void *list_field = nullptr;
+        try {
+            auto next = ui_fn<void *(*)(void *, void **)>(ui_exp("class_get_fields"));
+            void *iter = nullptr;
+            while (void *f = next(ui_klass(root.get()), &iter)) {
+                if (ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(f) & 0x10) continue;
+                const std::string type = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(f));
+                if ((type.find("List") != std::string::npos || type.find("[]") != std::string::npos) &&
+                    type.find("SwapButton") != std::string::npos) {
+                    list_field = f;
+                    break;
+                }
+            }
+        } catch (const UiFailure &) {
+        }
+        if (!list_field) { r.detail = "swap-list-missing"; return r; }
+        void *list = nullptr;
+        try { list = ui_read<void *>(root.get(), list_field); } catch (const UiFailure &) {}
+        if (!list) { r.pending = true; r.detail = "swap-list-null"; return r; }
+        void *count_m = ui_method_or_null(ui_klass(list), "get_Count", 0);
+        void *count_p = ui_method_or_null(ui_klass(list), "get_Length", 0);
+        void *item_m = ui_method_or_null(ui_klass(list), "get_Item", 1);
+        if (!item_m) item_m = ui_method_or_null(ui_klass(list), "Get", 1);
+        if (!item_m) { r.pending = true; r.detail = "swap-list-methods-missing"; return r; }
+        int count = 0;
+        try {
+            if (count_m) count = int(ui_unbox<int32_t>(ui_invoke(count_m, list)));
+            else if (count_p) count = int(ui_unbox<int32_t>(ui_invoke(count_p, list)));
+        } catch (const UiFailure &) { return r; }
+        if (count <= 0) { r.pending = true; r.detail = "swap-buttons-not-ready"; return r; }
+        if (count > 16) count = 16;
+        struct Slot {
+            void *button = nullptr;
+            uint64_t id = 0;
+            bool interactable = true;
+        };
+        std::vector<Slot> slots;
+        slots.reserve(size_t(count));
+        for (int i = 0; i < count; ++i) {
+            void *args[] = {&i};
+            void *button = nullptr;
+            try { button = ui_invoke(item_m, list, args); } catch (const UiFailure &) { continue; }
+            if (!button || !ui_alive(button)) continue;
+            void *bk = nullptr;
+            try { bk = ui_klass(button); } catch (const UiFailure &) { continue; }
+            if (!bk) continue;
+            // Skip the active/fainted party slots using their overlay GameObjects.
+            auto overlay_shown = [&](const char *name) -> bool {
+                void *f = ui_find_field(bk, name);
+                if (!f) return false;
+                try {
+                    void *go = ui_read<void *>(button, f);
+                    return go && ui_object_active(go);
+                } catch (const UiFailure &) { return false; }
+            };
+            if (overlay_shown("faintedOverlay") || overlay_shown("activePokemonBackground")) continue;
+            Slot slot;
+            slot.button = button;
+            try {
+                if (void *m = ui_method_or_null(bk, "get_Interactable", 0))
+                    slot.interactable = ui_unbox<bool>(ui_invoke(m, button));
+                else if (void *f = ui_find_field(bk, "interactable"))
+                    slot.interactable = ui_read<bool>(button, f);
+            } catch (const UiFailure &) {
+            }
+            try {
+                auto next = ui_fn<void *(*)(void *, void **)>(ui_exp("class_get_fields"));
+                void *iter = nullptr;
+                while (void *f = next(bk, &iter)) {
+                    if (ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(f) & 0x10) continue;
+                    const std::string ftype = ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(f));
+                    uint64_t value = 0;
+                    if (ftype == "System.UInt64") {
+                        value = ui_read<uint64_t>(button, f);
+                    } else if (ftype.find("PokemonProto") != std::string::npos) {
+                        void *proto = ui_read<void *>(button, f);
+                        if (proto) ui_read_u64_field(proto, "id_", value);
+                    }
+                    if (value) { slot.id = value; break; }
+                }
+            } catch (const UiFailure &) {
+            } catch (...) {
+            }
+            slots.push_back(slot);
+        }
+        if (slots.empty()) { r.pending = true; r.detail = "swap-buttons-not-ready"; return r; }
+        int pick = -1;
+        if (target_id) {
+            for (int i = 0; i < int(slots.size()); ++i) {
+                if (slots[size_t(i)].id == target_id) { pick = i; break; }
+            }
+        }
+        if (pick < 0 && fallback_slot >= 0 && fallback_slot < int(slots.size())) pick = fallback_slot;
+        if (pick < 0) { r.detail = "swap-target-missing"; return r; }
+        if (!slots[size_t(pick)].interactable) { r.pending = true; r.detail = "swap-button-disabled"; return r; }
+        void *button = slots[size_t(pick)].button;
+        void *bk = nullptr;
+        try { bk = ui_klass(button); } catch (const UiFailure &) { bk = nullptr; }
+        if (!bk) { r.pending = true; r.detail = "swap-button-unavailable"; return r; }
+        const char *methods[] = {"Swap", "OnSwapButtonClicked", "OnClicked", "OnClick", "Select", "Click"};
+        bool invoked = false;
+        for (const char *name : methods) {
+            try {
+                if (void *swap_m = ui_method_or_null(bk, name, 0)) {
+                    ui_invoke(swap_m, button);
+                    invoked = true;
+                    break;
+                }
+            } catch (const UiFailure &) {
+            }
+        }
+        if (!invoked) { r.detail = "swap-method-missing"; return r; }
+        r.ok = true;
+        r.detail = "swap-ok";
+        out_ms = clock_ms();
+        return r;
+    } catch (const UiFailure &failure) {
+        r.pending = true;
+        r.detail = std::string("swap-ui-error:") + (failure.where ? failure.where : "unknown");
+        return r;
+    } catch (...) {
+        r.pending = true;
+        r.detail = "swap-exception";
+        return r;
+    }
+}
+
+// Best-effort close of a swap menu that never became usable, so it cannot cover the battle UI.
+void native_dismiss_swap_ui() {
+    try {
+        UiRoot root = ui_live(ui_cls_or_null("Niantic.Holoholo.VNext", "SwapUIVNext"));
+        if (!root) root = ui_live(ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextSwapPromptWidget"));
+        if (!root) root = ui_live(ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextSwapWidget"));
+        if (!root) return;
+        const char *methods[] = {"Close", "Hide", "Dismiss", "OnClose", "CloseSwap", "HideSwapUI"};
+        for (const char *name : methods) {
+            try {
+                if (void *m = ui_method_or_null(ui_klass(root.get()), name, 0)) {
+                    ui_invoke(m, root.get());
+                    return;
+                }
+            } catch (const UiFailure &) {
+            }
+        }
+    } catch (...) {
+    }
+}
+
+NativeDispatch dispatch_native_combat(Action action, const Telemetry &telemetry) {
+    NativeDispatch out;
+    if (!native_metadata_ready()) { out.detail = "metadata-unavailable"; return out; }
+    if (action != Action::TAP_FAST && action != Action::CHARGE_1 && action != Action::CHARGE_2 &&
+        action != Action::SHIELD_YES && action != Action::SHIELD_NO && action != Action::SWAP) {
+        out.detail = "not-combat-action"; return out;
+    }
+    try {
+        ui_ensure_boot();
+        uint64_t ignored = 0;
+        switch (action) {
+            case Action::TAP_FAST:
+                return native_dispatch_fast(ignored);
+            case Action::CHARGE_1:
+                return native_dispatch_charge(0, ignored);
+            case Action::CHARGE_2:
+                return native_dispatch_charge(1, ignored);
+            case Action::SHIELD_YES:
+                return native_dispatch_shield(true, ignored);
+            case Action::SHIELD_NO:
+                return native_dispatch_shield(false, ignored);
+            case Action::SWAP:
+                return native_dispatch_swap(0, -1, ignored);
+            default:
+                break;
+        }
+    } catch (const UiFailure &failure) {
+        out.path = "vnext";
+        out.detail = std::string("ui-error:") + (failure.where ? failure.where : "unknown");
+        return out;
+    } catch (...) {
+        out.path = "vnext";
+        out.detail = "native-dispatch-exception";
+        return out;
+    }
+    (void)telemetry;
+    return out;
+}
+
+const char *action_name(Action action) {
+    switch (action) {
+        case Action::TAP_FAST: return "TAP_FAST";
+        case Action::CHARGE_1: return "CHARGE_1";
+        case Action::CHARGE_2: return "CHARGE_2";
+        case Action::SHIELD_YES: return "SHIELD_YES";
+        case Action::SHIELD_NO: return "SHIELD_NO";
+        case Action::QUIT_MATCH: return "QUIT_MATCH";
+        case Action::CLAIM_REWARD: return "CLAIM_REWARD";
+        case Action::SWAP: return "SWAP";
+        default: return "NONE";
+    }
 }
 
 // One navigation action per call; returns the current state name for throttled logs.
@@ -823,6 +2409,12 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
     try {
         ui_ensure_boot();
         if (ui_battle_present()) return ui_set_stage("battle");
+
+        // Out-of-passes / no-raid-passes modals: dismiss once, then pause without runaway clicks.
+        {
+            std::string pass_stage = ui_guard_pass_modal(now);
+            if (!pass_stage.empty()) return ui_set_stage(pass_stage);
+        }
 
         // Set-result screen left open after the last match. Missing, inactive or throwing
         // controllers must not poison the stage or block the league/queue steps below.
@@ -868,9 +2460,52 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
                 if (g_ui_party_clicked && now >= g_ui_party_clicked && now - g_ui_party_clicked > 8000) {
                     g_ui_party_clicks = 0;
                 }
+                if (g_ui_party_clicked && now >= g_ui_party_clicked && now - g_ui_party_clicked < 1200) {
+                    return ui_set_stage("party_confirm_pending");
+                }
                 if (g_ui_party_clicks >= 3) can_click = false;
             }
             if (!can_click) return ui_set_stage("party_wait");
+            // Rank and pick the best legal party once per party screen before submitting. Any
+            // reflection/discovery failure is contained here so SubmitButtonPressed always runs.
+            {
+                pgr_gbl_league::LeagueInfo league;
+                const bool have_league = ui_current_league(league);
+                if (have_league) {
+                    bool run_rank = false;
+                    {
+                        std::lock_guard<std::mutex> lock(g_ui_mu);
+                        if (!g_party_rank_done || g_party_widget != party.get() ||
+                            g_party_league_id != league.league_id ||
+                            (g_party_rank_ms && now >= g_party_rank_ms && now - g_party_rank_ms > 30000)) {
+                            run_rank = true;
+                            g_party_widget = party.get();
+                            g_party_league_id = league.league_id;
+                            g_party_rank_ms = now;
+                            g_party_rank_done = true;
+                        }
+                    }
+                    if (run_rank) {
+                        const char *mode_name_str = "auto";
+                        {
+                            std::lock_guard<std::mutex> lock(g_mu);
+                            if (g_mode == Mode::AUTO_LOSS) mode_name_str = "loss";
+                            else if (g_mode == Mode::SCHEDULED) mode_name_str = "scheduled";
+                            else if (g_mode == Mode::AUTO_WIN) mode_name_str = "win";
+                        }
+                        try {
+                            ui_rank_party_for_league(party.get(), league, mode_name_str);
+                        } catch (const UiFailure &failure) {
+                            if (__android_log_print)
+                                __android_log_print(4, "PGRazorGBL", "op=TeamRank status=ui_error:%s",
+                                                    failure.where ? failure.where : "unknown");
+                        } catch (...) {
+                            if (__android_log_print)
+                                __android_log_print(4, "PGRazorGBL", "op=TeamRank status=exception");
+                        }
+                    }
+                }
+            }
             ui_call(party.get(), "SubmitButtonPressed");
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
@@ -883,6 +2518,10 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
             std::lock_guard<std::mutex> lock(g_ui_mu);
             g_ui_party_clicks = 0;
             g_ui_party_clicked = 0;
+            g_party_widget = nullptr;
+            g_party_rank_done = false;
+            g_party_league_id = 0;
+            g_party_rank_ms = 0;
         }
 
         // GBL battle entry / queue buttons.
@@ -1013,6 +2652,7 @@ void set_mode_impl(Mode mode, uint64_t session_token) {
             clear_match_locked();
             g_busy.store(false, std::memory_order_release);
             clear_ui_stage_locked();
+            g_metadata = nullptr;
         }
         clear_guard_state_locked();
         flags = busy_flags_locked();
@@ -1153,6 +2793,7 @@ void reset_for_test() {
         clear_match_locked();
         clear_ui_stage_locked();
         clear_guard_state_locked();
+        g_metadata = nullptr;
     }
     g_busy.store(false, std::memory_order_release);
     g_in_callback.store(false, std::memory_order_release);
@@ -1160,7 +2801,6 @@ void reset_for_test() {
 }
 
 void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
-    (void)metadata;
     if (!tid) {
         Mode m; uint64_t t; unsigned f;
         { std::lock_guard<std::mutex> lock(g_mu); m = g_mode; t = g_token; f = busy_flags_locked(); }
@@ -1201,6 +2841,11 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         g_match.last_tick = now;
     }
 
+    if (metadata) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_metadata = metadata;
+    }
+
     // Prepare the read-only VNext observer without enabling Smart battling.
     pgr_smart_battle_prepare(tid, metadata);
 
@@ -1222,6 +2867,53 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         telemetry.incoming_charged_id = raw.incoming_charged_id;
         telemetry.charge_choice = raw.charge_choice;
         telemetry.shield_choice = raw.shield_choice;
+        telemetry.foe_type[0] = raw.foe_type[0];
+        telemetry.foe_type[1] = raw.foe_type[1];
+        telemetry.foe_fast_type = raw.foe_fast_type;
+        telemetry.foe_fast_power = raw.foe_fast_power;
+        telemetry.foe_fast_energy = raw.foe_fast_energy;
+        telemetry.foe_fast_ms = raw.foe_fast_ms;
+        for (int i = 0; i < 2; ++i) {
+            telemetry.foe_charge_type[i] = raw.foe_charge_type[i];
+            telemetry.foe_charge_power[i] = raw.foe_charge_power[i];
+            telemetry.foe_charge_energy[i] = raw.foe_charge_energy[i];
+            telemetry.foe_charge_ms[i] = raw.foe_charge_ms[i];
+        }
+        telemetry.switch_timer_ms = raw.switch_timer_ms;
+        telemetry.guaranteed_faint = raw.guaranteed_faint;
+        telemetry.active_type[0] = raw.active_type[0];
+        telemetry.active_type[1] = raw.active_type[1];
+        telemetry.active_attack = raw.active_attack;
+        telemetry.active_defense = raw.active_defense;
+        telemetry.active_fast_type = raw.active_fast_type;
+        telemetry.active_fast_power = raw.active_fast_power;
+        telemetry.active_fast_energy = raw.active_fast_energy;
+        telemetry.active_fast_ms = raw.active_fast_ms;
+        for (int i = 0; i < 2; ++i) {
+            telemetry.active_charge_type[i] = raw.active_charge_type[i];
+            telemetry.active_charge_power[i] = raw.active_charge_power[i];
+            telemetry.active_charge_energy[i] = raw.active_charge_energy[i];
+            telemetry.active_charge_ms[i] = raw.active_charge_ms[i];
+        }
+        telemetry.bench_count = std::max(0, std::min<int>(raw.bench_count, 5));
+        for (int i = 0; i < telemetry.bench_count; ++i) {
+            telemetry.bench_index[i] = raw.bench_index[i];
+            telemetry.bench_id[i] = raw.bench_id[i];
+            telemetry.bench_hp[i] = raw.bench_hp[i];
+            telemetry.bench_max_hp[i] = raw.bench_max_hp[i];
+            telemetry.bench_type[i][0] = raw.bench_type[i][0];
+            telemetry.bench_type[i][1] = raw.bench_type[i][1];
+            telemetry.bench_attack[i] = raw.bench_attack[i];
+            telemetry.bench_defense[i] = raw.bench_defense[i];
+            telemetry.bench_fast_type[i] = raw.bench_fast_type[i];
+            telemetry.bench_fast_power[i] = raw.bench_fast_power[i];
+            telemetry.bench_fast_energy[i] = raw.bench_fast_energy[i];
+            telemetry.bench_fast_ms[i] = raw.bench_fast_ms[i];
+            telemetry.bench_charge_type[i] = raw.bench_charge_type[i];
+            telemetry.bench_charge_power[i] = raw.bench_charge_power[i];
+            telemetry.bench_charge_energy[i] = raw.bench_charge_energy[i];
+            telemetry.bench_charge_ms[i] = raw.bench_charge_ms[i];
+        }
     }
 
     bool combat_scope = false;
@@ -1253,10 +2945,52 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     const bool combat = telemetry.valid || telemetry.combat_active || combat_scope || ui_battle;
     const bool manual_leave_prompt = combat && ui_manual_leave_prompt();
 
+    bool input_blocked = false;
+    if (combat && !manual_leave_prompt) {
+        try { input_blocked = native_input_blocked(); } catch (...) { input_blocked = false; }
+    }
+    // dailies.cpp 1500 ms re-check: if the pressed charged display is still charged (energy
+    // not spent / input held), clear the 5000 ms fast-tap pause so it is tried again.
+    bool charge_check_due = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        charge_check_due = g_match.active && g_match.charge_check && g_match.charge_ms && now >= g_match.charge_ms &&
+                           now - g_match.charge_ms >= kChargeRecheckMs;
+    }
+    if (charge_check_due) {
+        bool still = false;
+        const bool evaluated = pressed_charge_still(still);
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (g_mode == active_mode && g_token == token && g_match.active) {
+                MatchState &m = g_match;
+                m.charge_check = false;
+                if (evaluated && still) m.charge_ms = now > kFastTapPauseMs ? now - kFastTapPauseMs : 0;
+                if (__android_log_print) {
+                    const char *detail = evaluated ? (still ? "still_charged_retry" : "energy_spent")
+                                                   : "display_unavailable";
+                    log_decision_locked("CHARGE_CHECK", telemetry.energy,
+                                        telemetry.incoming_charged_id > 0 ? 1 : 0, telemetry.shield_choice,
+                                        0, "charge_check", 0.0, telemetry.foe_type[0], telemetry.foe_type[1],
+                                        0, detail, active_mode, token);
+                }
+            }
+        }
+        clear_pressed_charge();
+    }
+
     Action action = Action::NONE;
     bool report = false;
     bool awaiting_combat = false;
     bool drive_ui = false;
+    bool do_swap = false;
+    int swap_slot = -1;
+    uint64_t swap_target = 0;
+    double swap_score = 0.0;
+    uint64_t swap_cooldown_ms = 0;
+    const char *swap_why = "";
+    std::string skip_why;
+    int swap_foe0 = telemetry.foe_type[0], swap_foe1 = telemetry.foe_type[1];
     int completion_result = -1;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -1269,10 +3003,14 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         if (!m.active) {
             if (!combat || host_stopping || host_failed) {
                 awaiting_combat = true;
+                // Always drive the pre-battle UI while combat telemetry is unavailable;
+                // never stall on CombatStateV2=n/a / ICombatChallengeService=n/a or a
+                // stopped/disabled combat host from another feature.
+                drive_ui = true;
                 if (host_stopping) {
-                    log_guard_locked("guard:combat_host_stopping", active_mode, token);
+                    log_guard_locked("guard:combat_host_stopping:bypass_prebattle", active_mode, token);
                 } else if (host_failed) {
-                    log_guard_locked("guard:combat_host_failed", active_mode, token);
+                    log_guard_locked("guard:combat_host_failed:bypass_prebattle", active_mode, token);
                 }
                 // Missing CombatStateV2 / ICombatChallengeService telemetry must never block
                 // entering or navigating the GBL menu: keep driving the game UI while waiting.
@@ -1318,6 +3056,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (!combat && m.last_claim && now >= m.last_claim && now - m.last_claim >= kClaimCooldownMs) {
                 g_matches_ended.emplace_back(Action::CLAIM_REWARD, token);
                 m = MatchState{};
+                clear_pressed_charge();
                 g_busy.store(false, std::memory_order_release);
             }
         } else if (m.active) {
@@ -1328,18 +3067,160 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 m.last_tap = now;
                 m.last_charge = now;
                 m.last_shield = now;
+                m.charge_ms = 0;
+                m.charge_check = false;
+                clear_pressed_charge();
                 log_guard_locked("guard:manual_leave_prompt", active_mode, token);
             } else {
-            if (action == Action::NONE) {
+            bool swap_wait = false;
+            if (m.swap_pending) {
+                if (now >= m.swap_since && now - m.swap_since > kSwapOpenGiveUpMs) {
+                    // Swap menu never became usable: stop retrying, log once, and back off briefly
+                    // without arming the full 60-second switch timer on a UI failure.
+                    m.swap_pending = false;
+                    m.swap_target = 0;
+                    m.swap_slot = -1;
+                    m.swap_fail_until = now + kSwapFailBackoffMs;
+                    swap_why = "swap-timeout";
+                } else if (now < m.swap_next) {
+                    // Wait between retries without tapping or re-deciding.
+                    action = Action::NONE;
+                    swap_wait = true;
+                    swap_why = "swap-retry-wait";
+                } else {
+                    do_swap = true;
+                    swap_target = m.swap_target;
+                    swap_slot = m.swap_slot;
+                    swap_why = "swap-retry";
+                    swap_cooldown_ms = kSwitchCooldownMs;
+                    action = Action::NONE;
+                }
+            }
+            if (!do_swap && !swap_wait && action == Action::NONE) {
                 uint64_t cooldown = 0;
                 action = choose_action(telemetry, want_win, shield_policy, m, now, cooldown);
+                if (action == Action::NONE && (telemetry.valid || telemetry.combat_active)) {
+                    if (m.charge_ms && now >= m.charge_ms && now - m.charge_ms < kFastTapPauseMs)
+                        skip_why = "fast_tap_pause_after_charge";
+                    else if (m.charge_ms && now >= m.charge_ms && now - m.charge_ms < kChargeRecheckMs)
+                        skip_why = "charge_check_wait";
+                    else if (want_win && telemetry.valid && telemetry.charge_choice == -1)
+                        skip_why = "charge_not_optimal_yet";
+                    else if (want_win && telemetry.valid && telemetry.energy >= 0 &&
+                             (telemetry.charge_choice == -2 || telemetry.charge_choice > 1))
+                        skip_why = "charge_unknown";
+                    else if (now - m.last_tap < kTapCooldownMs)
+                        skip_why = "tap_cooldown";
+                    else
+                        skip_why = "no_ready_input";
+                }
             }
-            if (action == Action::TAP_FAST) m.last_tap = now;
-            else if (action == Action::CHARGE_1 || action == Action::CHARGE_2) m.last_charge = now;
+            if (action == Action::TAP_FAST && want_win && telemetry.valid && telemetry.bench_count > 0 &&
+                now >= m.swap_fail_until) {
+                // Smart type-based switching: score surviving bench on offensive + defensive
+                // matchups, with cooldown, switch-timer lock and energy-carryover guards.
+                pgr_gbl_switch::SwitchContext ctx;
+                ctx.active_type[0] = telemetry.active_type[0];
+                ctx.active_type[1] = telemetry.active_type[1];
+                ctx.active_attack = telemetry.active_attack > 0 ? telemetry.active_attack : 170.0;
+                ctx.active_defense = telemetry.active_defense > 0 ? telemetry.active_defense : 170.0;
+                ctx.active_hp = telemetry.hp;
+                ctx.active_max_hp = telemetry.max_hp;
+                ctx.active_energy = telemetry.energy;
+                ctx.active_shields = telemetry.shields;
+                ctx.active_fast.type = telemetry.active_fast_type;
+                ctx.active_fast.power = telemetry.active_fast_power;
+                ctx.active_fast.energy = telemetry.active_fast_energy;
+                ctx.active_fast.seconds = telemetry.active_fast_ms > 0 ? telemetry.active_fast_ms / 1000.0 : 1.0;
+                ctx.active_fast.known = telemetry.active_fast_type != 0;
+                for (int i = 0; i < 2; ++i) {
+                    ctx.active_charged[i].type = telemetry.active_charge_type[i];
+                    ctx.active_charged[i].power = telemetry.active_charge_power[i];
+                    ctx.active_charged[i].energy = telemetry.active_charge_energy[i];
+                    ctx.active_charged[i].seconds = telemetry.active_charge_ms[i] > 0
+                        ? telemetry.active_charge_ms[i] / 1000.0 : 2.0;
+                    ctx.active_charged[i].known = telemetry.active_charge_type[i] != 0;
+                    ctx.active_charged[i].charged = true;
+                }
+                ctx.foe_type[0] = telemetry.foe_type[0];
+                ctx.foe_type[1] = telemetry.foe_type[1];
+                ctx.foe_fast.type = telemetry.foe_fast_type;
+                ctx.foe_fast.power = telemetry.foe_fast_power;
+                ctx.foe_fast.energy = telemetry.foe_fast_energy;
+                ctx.foe_fast.seconds = telemetry.foe_fast_ms > 0 ? telemetry.foe_fast_ms / 1000.0 : 1.0;
+                ctx.foe_fast.known = telemetry.foe_fast_type != 0;
+                for (int i = 0; i < 2; ++i) {
+                    ctx.foe_charged[i].type = telemetry.foe_charge_type[i];
+                    ctx.foe_charged[i].power = telemetry.foe_charge_power[i];
+                    ctx.foe_charged[i].energy = telemetry.foe_charge_energy[i];
+                    ctx.foe_charged[i].seconds = telemetry.foe_charge_ms[i] > 0
+                        ? telemetry.foe_charge_ms[i] / 1000.0 : 2.0;
+                    ctx.foe_charged[i].known = telemetry.foe_charge_type[i] != 0;
+                    ctx.foe_charged[i].charged = true;
+                }
+                ctx.foe_hp = telemetry.foe_hp;
+                ctx.foe_max_hp = telemetry.foe_max_hp;
+                ctx.foe_shields = telemetry.foe_shields;
+                ctx.now_ms = now;
+                ctx.last_switch_ms = m.last_switch;
+                ctx.last_charge_ms = m.last_charge;
+                ctx.last_shield_ms = m.last_shield;
+                ctx.game_switch_timer_ms = telemetry.switch_timer_ms > 0 ? uint64_t(telemetry.switch_timer_ms) : 0;
+                ctx.guaranteed_faint = telemetry.hp <= 0 || telemetry.guaranteed_faint != 0;
+                pgr_gbl_switch::BenchMon bench[5];
+                for (int i = 0; i < telemetry.bench_count; ++i) {
+                    pgr_gbl_switch::BenchMon &b = bench[i];
+                    b.index = telemetry.bench_index[i];
+                    b.hp = telemetry.bench_hp[i];
+                    b.max_hp = telemetry.bench_max_hp[i];
+                    b.type[0] = telemetry.bench_type[i][0];
+                    b.type[1] = telemetry.bench_type[i][1];
+                    b.attack = telemetry.bench_attack[i] > 0 ? telemetry.bench_attack[i] : 170.0;
+                    b.defense = telemetry.bench_defense[i] > 0 ? telemetry.bench_defense[i] : 170.0;
+                    b.fast.type = telemetry.bench_fast_type[i];
+                    b.fast.power = telemetry.bench_fast_power[i];
+                    b.fast.energy = telemetry.bench_fast_energy[i];
+                    b.fast.seconds = telemetry.bench_fast_ms[i] > 0 ? telemetry.bench_fast_ms[i] / 1000.0 : 1.0;
+                    b.fast.known = telemetry.bench_fast_type[i] != 0;
+                    b.charged[0].type = telemetry.bench_charge_type[i];
+                    b.charged[0].power = telemetry.bench_charge_power[i];
+                    b.charged[0].energy = telemetry.bench_charge_energy[i];
+                    b.charged[0].seconds = telemetry.bench_charge_ms[i] > 0
+                        ? telemetry.bench_charge_ms[i] / 1000.0 : 2.0;
+                    b.charged[0].known = telemetry.bench_charge_type[i] != 0;
+                    b.charged[0].charged = true;
+                    b.known = (b.type[0] || b.type[1]) != 0;
+                }
+                pgr_gbl_switch::Policy policy;
+                policy.cooldown_ms = kSwitchCooldownMs;
+                policy.switch_lock_ms = kChargeSwitchLockMs;
+                const pgr_gbl_switch::Decision decision =
+                    pgr_gbl_switch::decide(ctx, bench, telemetry.bench_count, policy);
+                swap_score = decision.swap_score;
+                swap_cooldown_ms = decision.cooldown_ms;
+                swap_why = decision.why;
+                swap_foe0 = decision.foe_types[0];
+                swap_foe1 = decision.foe_types[1];
+                if (decision.swap_index >= 0 && decision.swap_index < telemetry.bench_count) {
+                    do_swap = true;
+                    swap_slot = decision.party_index >= 0 ? decision.party_index : decision.swap_index;
+                    swap_target = telemetry.bench_id[decision.swap_index];
+                    action = Action::NONE;
+                }
+            }
+            if (input_blocked && (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2)) {
+                skip_why = "input_blocked";
+                action = Action::NONE;
+            }
+            if (do_swap) {
+                // Swap replaces the fast tap for this tick; charge/shield still take priority.
+            }
+            else if (action == Action::TAP_FAST) m.last_tap = now;
+            else if (action == Action::CHARGE_1 || action == Action::CHARGE_2) {
+                // last_charge / charge_ms / charge_check are armed only after the native press succeeds.
+            }
             else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
-                m.last_shield = now;
-                if (telemetry.valid && telemetry.incoming_charged_id > 0)
-                    m.last_incoming = telemetry.incoming_charged_id;
+                // Shield cooldown is armed after the native call so a missing prompt is retried.
             }
             else if (action == Action::QUIT_MATCH) {
                 m.last_quit = now;
@@ -1362,9 +3243,160 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         return;
     }
     if (report) report_result(completion_result);
-    if (action != Action::NONE) {
+    uint64_t switch_timer_ms = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        const uint64_t since_charge = g_match.last_charge && now >= g_match.last_charge ? now - g_match.last_charge : UINT64_MAX;
+        const uint64_t since_shield = g_match.last_shield && now >= g_match.last_shield ? now - g_match.last_shield : UINT64_MAX;
+        const uint64_t lock_charge = since_charge < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_charge : 0;
+        const uint64_t lock_shield = since_shield < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_shield : 0;
+        switch_timer_ms = std::max(lock_charge, lock_shield);
+        if (telemetry.switch_timer_ms > 0 && uint64_t(telemetry.switch_timer_ms) > switch_timer_ms)
+            switch_timer_ms = uint64_t(telemetry.switch_timer_ms);
+    }
+    if (do_swap) {
+        uint64_t ignored = 0;
+        NativeDispatch swap;
+        try {
+            swap = native_dispatch_swap(swap_target, swap_slot, ignored);
+        } catch (const UiFailure &failure) {
+            swap.ok = false;
+            swap.pending = true;
+            swap.path = "smart_battle";
+            swap.detail = std::string("swap-ui-error:") + (failure.where ? failure.where : "unknown");
+        } catch (...) {
+            swap.ok = false;
+            swap.pending = true;
+            swap.path = "smart_battle";
+            swap.detail = "swap-exception";
+        }
+        bool accepted = false;
+        bool keep_pending = false;
+        bool timed_out = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (g_mode == active_mode && g_token == token) {
+                MatchState &m = g_match;
+                if (swap.ok) {
+                    m.last_switch = now;
+                    m.swap_pending = false;
+                    m.swap_target = 0;
+                    m.swap_slot = -1;
+                    m.swap_since = 0;
+                    m.swap_next = 0;
+                    m.swap_fail_until = 0;
+                    accepted = true;
+                } else {
+                    if (!m.swap_pending) {
+                        m.swap_pending = true;
+                        m.swap_target = swap_target;
+                        m.swap_slot = swap_slot;
+                        m.swap_since = now;
+                    }
+                    if (now >= m.swap_since && now - m.swap_since > kSwapOpenGiveUpMs) {
+                        m.swap_pending = false;
+                        m.swap_fail_until = now + kSwapFailBackoffMs;
+                        m.swap_target = 0;
+                        m.swap_slot = -1;
+                        timed_out = true;
+                    } else {
+                        m.swap_next = now + kSwapRetryMs;
+                        keep_pending = true;
+                    }
+                }
+                if (__android_log_print) {
+                    log_action_locked("SWAP", swap.path.empty() ? "smart_battle" : swap.path.c_str(),
+                                      swap.detail.empty() ? swap_why : swap.detail.c_str(), active_mode, token);
+                    const std::string why = std::string(swap_why ? swap_why : "") + ":" +
+                        (swap.detail.empty() ? "unknown" : swap.detail) +
+                        (keep_pending ? ":pending" : "") + (timed_out ? ":timeout" : "");
+                    log_decision_locked("SWAP", telemetry.energy, telemetry.incoming_charged_id > 0 ? 1 : 0,
+                                        telemetry.shield_choice, switch_timer_ms,
+                                        swap.path.empty() ? "smart_battle" : swap.path.c_str(), swap_score,
+                                        swap_foe0, swap_foe1, swap_cooldown_ms, why.c_str(),
+                                        active_mode, token);
+                }
+            }
+        }
+        if (timed_out) native_dismiss_swap_ui();
+        if (accepted) deliver_action(Action::SWAP, token);
+    } else if (action != Action::NONE) {
+        // Fast-taps, charged moves and shield decisions go through the same vNext /
+        // smart-battle metadata handles that the working Rocket path uses. No shell
+        // input / InputManager.injectInputEvent is needed.
+        const NativeDispatch native = dispatch_native_combat(action, telemetry);
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (g_mode == active_mode && g_token == token) {
+                MatchState &m = g_match;
+                if (action == Action::CHARGE_1 || action == Action::CHARGE_2) {
+                    if (native.ok) {
+                        m.last_charge = now;
+                        m.charge_ms = now;
+                        m.charge_check = true;
+                    } else if (native.detail == "vnext-charge-not-ready" ||
+                               native.detail == "vnext-charge-buttons-missing" ||
+                               native.detail == "vnext-charge-target-missing" ||
+                               native.detail == "smart-charge-hold" ||
+                               native.detail == "vnext-gesture-disabled") {
+                        const uint64_t retry_backoff = kChargeAttemptCooldownMs > kTapCooldownMs
+                                                           ? kChargeAttemptCooldownMs - kTapCooldownMs : 0;
+                        m.last_charge = now > retry_backoff ? now - retry_backoff : 0;
+                        m.charge_check = false;
+                        clear_pressed_charge();
+                    } else {
+                        m.last_charge = now;
+                        clear_pressed_charge();
+                    }
+                } else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
+                    const bool prompt_missing = native.detail == "shield-modal-missing" ||
+                                                native.detail == "shield-modal-closed";
+                    if (native.ok) {
+                        m.last_shield = now;
+                        if (telemetry.valid && telemetry.incoming_charged_id > 0)
+                            m.last_incoming = telemetry.incoming_charged_id;
+                    } else if (prompt_missing) {
+                        const uint64_t retry_backoff = kShieldCooldownMs > kTapCooldownMs
+                                                           ? kShieldCooldownMs - kTapCooldownMs : 0;
+                        m.last_shield = now > retry_backoff ? now - retry_backoff : 0;
+                    } else {
+                        m.last_shield = now;
+                    }
+                }
+                if (__android_log_print) {
+                    const uint64_t since_charge = m.last_charge && now >= m.last_charge ? now - m.last_charge : UINT64_MAX;
+                    const uint64_t since_shield = m.last_shield && now >= m.last_shield ? now - m.last_shield : UINT64_MAX;
+                    const uint64_t lock_charge = since_charge < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_charge : 0;
+                    const uint64_t lock_shield = since_shield < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_shield : 0;
+                    uint64_t log_switch_timer = std::max(lock_charge, lock_shield);
+                    if (telemetry.switch_timer_ms > 0 && uint64_t(telemetry.switch_timer_ms) > log_switch_timer)
+                        log_switch_timer = uint64_t(telemetry.switch_timer_ms);
+                    if (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2 ||
+                        action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
+                        log_action_locked(action_name(action), native.path.empty() ? "native" : native.path.c_str(),
+                                          native.detail.empty() ? "unknown" : native.detail.c_str(), active_mode, token);
+                    }
+                    const std::string detail = !native.detail.empty() ? native.detail
+                        : (!skip_why.empty() ? skip_why : (swap_why ? swap_why : "unknown"));
+                    log_decision_locked(action_name(action), telemetry.energy,
+                                        telemetry.incoming_charged_id > 0 ? 1 : 0, telemetry.shield_choice,
+                                        log_switch_timer, native.path.empty() ? "native" : native.path.c_str(),
+                                        swap_score, telemetry.foe_type[0], telemetry.foe_type[1],
+                                        swap_cooldown_ms, detail.c_str(), active_mode, token);
+                }
+            }
+        }
         // deliver_action re-checks the token; a changed token drops this action.
         deliver_action(action, token);
+    } else if (combat && telemetry.valid && !manual_leave_prompt) {
+        // Stay decision: still emit the throttled log with energy/shield/switch timer.
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (g_mode == active_mode && g_token == token) {
+            const std::string detail = !skip_why.empty() ? skip_why : (swap_why ? swap_why : "none");
+            log_decision_locked("STAY", telemetry.energy, telemetry.incoming_charged_id > 0 ? 1 : 0,
+                                telemetry.shield_choice, switch_timer_ms, "wait", swap_score,
+                                swap_foe0, swap_foe1, swap_cooldown_ms, detail.c_str(), active_mode, token);
+        }
     }
 }
 
@@ -1387,6 +3419,20 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) noexcept {
 }
 
 }  // namespace pgr_gbl
+
+const char *pgr_gbl::league_summary() {
+    std::lock_guard<std::mutex> lock(g_ui_mu);
+    static thread_local std::string copy;
+    copy = g_league_summary;
+    return copy.c_str();
+}
+
+const char *pgr_gbl::league_json() {
+    std::lock_guard<std::mutex> lock(g_ui_mu);
+    static thread_local std::string copy;
+    copy = g_league_json;
+    return copy.c_str();
+}
 
 extern "C" bool pgr_autopvp_busy() {
     return pgr_gbl::busy();

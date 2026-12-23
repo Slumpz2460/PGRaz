@@ -33,12 +33,14 @@ import org.json.JSONObject;
 
 /**
  * Java/overlay bridge for Auto PvP and Batch GBL. JNI calls {@link #dispatchAction(int, long)}
- * from the Unity owner thread; the action is queued on a daemon executor and delivered through
- * an optional accessibility/overlay tap sink or the root/Shizuku {@code input tap} fallback.
+ * from the Unity owner thread; non-combat actions are queued on a daemon executor. Combat
+ * actions (fast attack, charged move, shield) are dispatched natively in gbl_autopvp.cpp
+ * through the shared VNext / smart-battle metadata handles, so they never use shell taps or
+ * InputManager.injectInputEvent on non-root builds.
  *
- * <p>The engine only reads VNext BattleState / combat_host telemetry; this class sends ordinary
- * screen taps (fast attack, charged attack, shield, forfeit, reward dismiss). It never calls a
- * game RPC or spoofs an outcome.
+ * <p>The engine only reads VNext BattleState / combat_host telemetry; this class handles
+ * forfeit/reward screen taps and the overlay controls. It never calls a game RPC or spoofs an
+ * outcome.
  */
 public final class GblActionBridge {
     private static final String TAG = "PGRazorGBL";
@@ -143,6 +145,13 @@ public final class GblActionBridge {
 
     public static void setPaused(boolean value) {
         paused = value;
+        final long token;
+        final int mode;
+        synchronized (LOCK) { token = activeToken; mode = activeMode != MODE_OFF ? activeMode : selectedMode; }
+        if (token != 0 && running()) {
+            ensureRegistered();
+            try { nativeSetGblMode(value ? MODE_OFF : mode, token); } catch (Throwable ignored) { }
+        }
         Log.i(TAG, "Overlay pause=" + value);
     }
 
@@ -204,6 +213,19 @@ public final class GblActionBridge {
         } else if (running()) {
             stopSession();
         }
+    }
+
+    /** Detected active leagues and rules from the live league panel, for HUD/status text. */
+    public static String leagueSummary() {
+        ensureRegistered();
+        try {
+            String text = nativeGetGblStatusJson();
+            if (text != null) {
+                JSONObject o = new JSONObject(text);
+                return o.optString("leagueSummary", "");
+            }
+        } catch (Throwable ignored) { }
+        return "";
     }
 
     /** Session wins/losses from the native batch status. Returns {wins, losses}. */
@@ -301,11 +323,16 @@ public final class GblActionBridge {
 
     private static void performAction(int actionCode) {
         switch (actionCode) {
-            case ACTION_TAP_FAST: tapCoordinate(COORD_FAST); break;
-            case ACTION_CHARGE_1: tapCoordinate(COORD_CHARGE_1); break;
-            case ACTION_CHARGE_2: tapCoordinate(COORD_CHARGE_2); break;
-            case ACTION_SHIELD_YES: tapCoordinate(COORD_SHIELD_YES); break;
-            case ACTION_SHIELD_NO: tapCoordinate(COORD_SHIELD_NO); break;
+            // Fast-taps, charged moves and shield decisions are dispatched natively in
+            // gbl_autopvp.cpp through the VNext / smart-battle metadata handles. Never
+            // call InputManager.injectInputEvent (or a shell `input tap`) for them: on a
+            // non-root UID that fails with a permission denial and stalls GBL.
+            case ACTION_TAP_FAST:
+            case ACTION_CHARGE_1:
+            case ACTION_CHARGE_2:
+            case ACTION_SHIELD_YES:
+            case ACTION_SHIELD_NO:
+                break;
             case ACTION_QUIT_MATCH:
                 tapCoordinate(COORD_BATTLE_MENU);
                 try { Thread.sleep(320); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
@@ -746,9 +773,11 @@ public final class GblActionBridge {
                 int completed = o.optInt("completedSets", 0);
                 String phase = o.optString("phase", running() ? "running" : "idle");
                 String message = o.optString("message", "");
+                String leagues = o.optString("leagueSummary", "");
                 return String.format(Locale.US,
-                    "%s: %s\nActive set %d/5  |  W/L: %d/%d (caps %d/%d)  |  Completed sets: %d\nSession token: %d",
-                    phase, message, Math.min(5, matchIndex + 1), wins, losses, winCap, lossCap, completed, activeToken);
+                    "%s: %s\nActive set %d/5  |  W/L: %d/%d (caps %d/%d)  |  Completed sets: %d\nLeagues: %s\nSession token: %d",
+                    phase, message, Math.min(5, matchIndex + 1), wins, losses, winCap, lossCap, completed,
+                    leagues.isEmpty() ? "detecting..." : leagues, activeToken);
             } catch (Throwable ignored) { }
         }
         synchronized (LOCK) {
