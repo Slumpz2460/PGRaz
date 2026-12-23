@@ -20,10 +20,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <time.h>
 #include <unistd.h>
+
+// Optional GBL fault hook and log sink keep focused host tests linkable.
+extern "C" void pgr_gbl_fault_disarm(const char *where) noexcept __attribute__((weak));
+extern "C" int __android_log_print(int, const char *, const char *, ...)
+    __attribute__((weak, format(printf, 3, 4)));
 
 namespace {
 
@@ -146,6 +152,16 @@ std::atomic<bool>     g_leaves_latched{false};
 std::atomic<bool>     g_in_tick{false};
 std::atomic<int32_t>  g_last_error{PGR_CBH_OK};
 std::atomic<uint32_t> g_capabilities{PGR_CBH_CAP_NONE};
+
+// Combat-host API guards: pause GBL and fail closed instead of aborting UnityMain.
+void combat_host_fault(const char *where) noexcept {
+    g_failed.store(true, std::memory_order_release);
+    try { if (pgr_gbl_fault_disarm) pgr_gbl_fault_disarm(where); } catch (...) {}
+    if (__android_log_print) {
+        __android_log_print(6, "PGRazorGBL", "GBL/combat host paused after exception in %s",
+                            where ? where : "unknown");
+    }
+}
 std::atomic<uint32_t> g_installed_hooks{0};
 std::atomic<uint32_t> g_active_frames{0};
 std::atomic<uint32_t> g_mini_active{0};
@@ -1400,7 +1416,7 @@ int finish_setup_locked(uint64_t tid) {
 
 // --- API Entrypoints --------------------------------------------------------------
 
-int api_configure(const PgrCombatHostConfig *cfg) {
+int api_configure_impl(const PgrCombatHostConfig *cfg) {
     if (g_stopping.load(std::memory_order_acquire)) return PGR_CBH_ERR_STOPPED;
     if (g_failed.load(std::memory_order_acquire)) return g_last_error.load(std::memory_order_acquire);
 
@@ -1438,6 +1454,18 @@ int api_configure(const PgrCombatHostConfig *cfg) {
     return finish_setup_locked(cfg->owner_tid);
 }
 
+int api_configure(const PgrCombatHostConfig *cfg) {
+    try {
+        return api_configure_impl(cfg);
+    } catch (const std::exception &error) {
+        (void)error;
+        combat_host_fault("combat_host.configure");
+    } catch (...) {
+        combat_host_fault("combat_host.configure");
+    }
+    return PGR_CBH_ERR_METADATA;
+}
+
 void refresh_leaf_gates(){
  std::lock_guard<std::mutex> lock(g_options_mutex);const uint64_t now=now_ms(),owner=g_owner_tid.load();const uint32_t caps=g_capabilities.load();
  const bool active=(g_opts.flags&PGR_CBH_OPT_ACTIVE)&&!(g_opts.flags&PGR_CBH_OPT_STOPPING)&&!g_stopping.load()&&!g_failed.load()&&now;
@@ -1451,7 +1479,7 @@ void refresh_leaf_gates(){
  if((caps&PGR_CBH_CAP_ROCKET_MINIGAME)&&g_rocket_mini){bool on=active&&rocket&&!rocket_failed&&(rocket_active||pgr_dailies_training_battle()||gbl_auto_battle_active())&&(g_opts.rocket_mask&2);g_rocket_mini->update(on?1:0,on?int64_t(rocket):0);g_mini_active.store(on?1:0);}
 }
 int api_revoke();
-int api_update(const PgrCombatHostOptions *opts) {
+int api_update_impl(const PgrCombatHostOptions *opts) {
     if (!g_configured.load(std::memory_order_acquire)) return PGR_CBH_ERR_NOT_CONFIGURED;
     if (!opts) {api_revoke();return PGR_CBH_ERR_INVALID_ARG;}
     if (opts->version != PGR_COMBAT_HOST_API_VERSION) {api_revoke();return PGR_CBH_ERR_VERSION;}
@@ -1496,7 +1524,18 @@ int api_update(const PgrCombatHostOptions *opts) {
     return PGR_CBH_OK;
 }
 
-int api_revoke() {
+int api_update(const PgrCombatHostOptions *opts) {
+    try {
+        return api_update_impl(opts);
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.update");
+    } catch (...) {
+        combat_host_fault("combat_host.update");
+    }
+    return PGR_CBH_ERR_STOPPED;
+}
+
+int api_revoke_impl() {
     if (!g_configured.load(std::memory_order_acquire)) return PGR_CBH_ERR_NOT_CONFIGURED;
     {
         std::lock_guard<std::mutex> lk(g_options_mutex);
@@ -1513,6 +1552,17 @@ int api_revoke() {
     // restore may invoke managed methods, so it must run after the policy lock.
     if((g_capabilities.load()&PGR_CBH_CAP_ROCKET_MINIGAME)&&g_rocket_mini)g_rocket_mini->restore();
     return PGR_CBH_OK;
+}
+
+int api_revoke() {
+    try {
+        return api_revoke_impl();
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.revoke");
+    } catch (...) {
+        combat_host_fault("combat_host.revoke");
+    }
+    return PGR_CBH_ERR_STOPPED;
 }
 
 void poll_transport_options() {
@@ -1566,7 +1616,7 @@ void poll_transport_options() {
     api_update(&opts);
 }
 
-int api_tick(uint64_t proven_tid) {
+int api_tick_impl(uint64_t proven_tid) {
     if (!g_configured.load(std::memory_order_acquire)) return PGR_CBH_ERR_NOT_CONFIGURED;
     if (proven_tid == 0 || self_tid() != proven_tid) return PGR_CBH_ERR_THREAD;
 
@@ -1610,7 +1660,18 @@ int api_tick(uint64_t proven_tid) {
     return PGR_CBH_OK;
 }
 
-int api_stop(uint64_t proven_tid) {
+int api_tick(uint64_t proven_tid) {
+    try {
+        return api_tick_impl(proven_tid);
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.tick");
+    } catch (...) {
+        combat_host_fault("combat_host.tick");
+    }
+    return PGR_CBH_ERR_STOPPED;
+}
+
+int api_stop_impl(uint64_t proven_tid) {
     if (!g_configured.load(std::memory_order_acquire)) return PGR_CBH_ERR_NOT_CONFIGURED;
     g_stopping.store(true, std::memory_order_release);
     if(self_tid()==g_owner_tid.load()&&thread_attached())clear_gym_next();
@@ -1642,7 +1703,18 @@ int api_stop(uint64_t proven_tid) {
     return PGR_CBH_OK;
 }
 
-int api_sample(PgrCombatHostSample *out) {
+int api_stop(uint64_t proven_tid) {
+    try {
+        return api_stop_impl(proven_tid);
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.stop");
+    } catch (...) {
+        combat_host_fault("combat_host.stop");
+    }
+    return PGR_CBH_OK;
+}
+
+int api_sample_impl(PgrCombatHostSample *out) {
     if (!out) return PGR_CBH_ERR_INVALID_ARG;
 
     uint32_t b_roots = 0, b_scope = 0, b_swap = 0;
@@ -1715,7 +1787,24 @@ int api_sample(PgrCombatHostSample *out) {
     return PGR_CBH_OK;
 }
 
-int api_next_event(PgrCombatHostEvent *out, char *json_buf, uint32_t json_cap) {
+int api_sample(PgrCombatHostSample *out) {
+    try {
+        return api_sample_impl(out);
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.sample");
+    } catch (...) {
+        combat_host_fault("combat_host.sample");
+    }
+    if (out) {
+        std::memset(out, 0, sizeof(*out));
+        out->version = PGR_COMBAT_HOST_API_VERSION;
+        out->size = sizeof(PgrCombatHostSample);
+        out->failed = 1u;
+    }
+    return PGR_CBH_ERR_STOPPED;
+}
+
+int api_next_event_impl(PgrCombatHostEvent *out, char *json_buf, uint32_t json_cap) {
     if (!out) return PGR_CBH_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lk(g_event_mutex);
     if (g_event_count == 0) return 0;
@@ -1739,7 +1828,18 @@ int api_next_event(PgrCombatHostEvent *out, char *json_buf, uint32_t json_cap) {
     return 1;
 }
 
-void api_on_unity_pulse(void * /*ctx*/, const PgrUnityPulse *pulse) {
+int api_next_event(PgrCombatHostEvent *out, char *json_buf, uint32_t json_cap) {
+    try {
+        return api_next_event_impl(out, json_buf, json_cap);
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.next_event");
+    } catch (...) {
+        combat_host_fault("combat_host.next_event");
+    }
+    return PGR_CBH_ERR_STOPPED;
+}
+
+void api_on_unity_pulse_impl(void * /*ctx*/, const PgrUnityPulse *pulse) {
     if (!pulse || pulse->tid <= 0) {
         return;
     }
@@ -1752,6 +1852,16 @@ void api_on_unity_pulse(void * /*ctx*/, const PgrUnityPulse *pulse) {
         }
     }
     api_tick(static_cast<uint64_t>(pulse->tid));
+}
+
+void api_on_unity_pulse(void *ctx, const PgrUnityPulse *pulse) {
+    try {
+        api_on_unity_pulse_impl(ctx, pulse);
+    } catch (const std::exception &) {
+        combat_host_fault("combat_host.unity_pulse");
+    } catch (...) {
+        combat_host_fault("combat_host.unity_pulse");
+    }
 }
 
 const PgrCombatHostApi kApiTable = {

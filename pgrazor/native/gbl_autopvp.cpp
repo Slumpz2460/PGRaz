@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <string>
@@ -181,6 +182,39 @@ void clear_ui_stage_locked();
 
 void report_result(int result) {
     if (pgr_gbl_report_match_end) pgr_gbl_report_match_end(result);
+}
+
+// Last-resort guard for UnityMain: log to PGRazorGBL and disarm instead of aborting.
+// Safe to call from any entry point, including inside a catch handler.
+void fault_disarm(const char *where, const char *detail) noexcept {
+    Mode previous_mode = Mode::OFF;
+    uint64_t previous_token = 0;
+    unsigned flags = 0;
+    char reason[256];
+    std::snprintf(reason, sizeof(reason), "fault:%s", where ? where : "unknown");
+    try {
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            previous_mode = g_mode;
+            previous_token = g_token;
+            g_mode = Mode::OFF;
+            g_token = 0;
+            clear_match_locked();
+            g_busy.store(false, std::memory_order_release);
+            g_in_callback.store(false, std::memory_order_release);
+            clear_ui_stage_locked();
+            clear_guard_state_locked();
+            flags = busy_flags_locked();
+        }
+        log_entry("Guard", previous_mode, previous_token, reason, flags, 0, 0, "n/a", "n/a");
+        if (__android_log_print) {
+            __android_log_print(6, "PGRazorGBL",
+                                "GBL disarmed after exception where=%s detail=%s",
+                                where ? where : "unknown", detail ? detail : "unknown");
+        }
+    } catch (...) {
+        // A guard must never terminate UnityMain.
+    }
 }
 
 uint64_t retry_backoff(int attempts) {
@@ -777,7 +811,7 @@ std::string ui_setup_league(uint64_t now) {
 }
 
 // One navigation action per call; returns the current state name for throttled logs.
-std::string gbl_ui_step(uint64_t token, uint64_t now) {
+std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
     (void)token;
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
@@ -937,6 +971,23 @@ std::string gbl_ui_step(uint64_t token, uint64_t now) {
     }
 }
 
+// GBL navigation entry guard: an exception or failed require() pauses GBL and logs,
+// it never escapes to UnityMain.
+std::string gbl_ui_step(uint64_t token, uint64_t now) noexcept {
+    try {
+        return gbl_ui_step_impl(token, now);
+    } catch (const UiFailure &failure) {
+        fault_disarm("ui_navigation", failure.where);
+        try { return ui_set_stage(std::string("ui_error:") + failure.where); } catch (...) { return "ui_error:fault"; }
+    } catch (const std::exception &error) {
+        fault_disarm("ui_navigation", error.what());
+        return "ui_error:exception";
+    } catch (...) {
+        fault_disarm("ui_navigation", "unknown exception");
+        return "ui_error:unknown";
+    }
+}
+
 }  // namespace
 
 void set_action_callback(ActionCallback cb, void *user_data) {
@@ -945,7 +996,7 @@ void set_action_callback(ActionCallback cb, void *user_data) {
     g_callback_user = user_data;
 }
 
-void set_mode(Mode mode, uint64_t session_token) {
+void set_mode_impl(Mode mode, uint64_t session_token) {
     const int requested = int(mode);
     if (mode != Mode::OFF && mode != Mode::AUTO_WIN && mode != Mode::AUTO_LOSS &&
         mode != Mode::SCHEDULED) {
@@ -972,6 +1023,19 @@ void set_mode(Mode mode, uint64_t session_token) {
                          mode == Mode::OFF ? "stop_mode_off" :
                          changed ? "start_or_mode_change" : "mode_unchanged";
     log_entry(op, mode, session_token, reason, flags, 0, 0, "n/a", "n/a");
+}
+
+// Mode-change/start/stop entry guard: never let an exception escape a JNI/tick caller.
+void set_mode(Mode mode, uint64_t session_token) noexcept {
+    try {
+        set_mode_impl(mode, session_token);
+    } catch (const UiFailure &failure) {
+        fault_disarm("set_mode", failure.where);
+    } catch (const std::exception &error) {
+        fault_disarm("set_mode", error.what());
+    } catch (...) {
+        fault_disarm("set_mode", "unknown exception");
+    }
 }
 
 Mode mode() {
@@ -1008,7 +1072,7 @@ void set_shield_policy(bool enabled) {
     g_shield_policy = enabled;
 }
 
-bool deliver_action(Action action, uint64_t session_token) {
+bool deliver_action_impl(Action action, uint64_t session_token) {
     if (action == Action::NONE) return false;
     ActionCallback cb = nullptr;
     void *user_data = nullptr;
@@ -1048,6 +1112,19 @@ bool deliver_action(Action action, uint64_t session_token) {
     return true;
 }
 
+bool deliver_action(Action action, uint64_t session_token) noexcept {
+    try {
+        return deliver_action_impl(action, session_token);
+    } catch (const UiFailure &failure) {
+        fault_disarm("deliver_action", failure.where);
+    } catch (const std::exception &error) {
+        fault_disarm("deliver_action", error.what());
+    } catch (...) {
+        fault_disarm("deliver_action", "unknown exception");
+    }
+    return false;
+}
+
 Telemetry last_telemetry() {
     std::lock_guard<std::mutex> lock(g_mu);
     return g_last_telemetry;
@@ -1082,7 +1159,7 @@ void reset_for_test() {
     set_action_callback(cb, user);
 }
 
-void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
+void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     (void)metadata;
     if (!tid) {
         Mode m; uint64_t t; unsigned f;
@@ -1196,9 +1273,10 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     log_guard_locked("guard:combat_host_stopping", active_mode, token);
                 } else if (host_failed) {
                     log_guard_locked("guard:combat_host_failed", active_mode, token);
-                } else {
-                    drive_ui = true;
                 }
+                // Missing CombatStateV2 / ICombatChallengeService telemetry must never block
+                // entering or navigating the GBL menu: keep driving the game UI while waiting.
+                drive_ui = true;
                 g_busy.store(false, std::memory_order_release);
             } else {
                 if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
@@ -1290,8 +1368,33 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     }
 }
 
+void fault_disarm_from_host(const char *where) noexcept {
+    fault_disarm(where ? where : "host", "external caller reported an exception");
+}
+
+// Unity owner-thread tick guard. Any uncaught Failure/exception disarms GBL and logs
+// to PGRazorGBL instead of terminating UnityMain with SIGABRT.
+void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) noexcept {
+    try {
+        tick_impl(tid, metadata);
+    } catch (const UiFailure &failure) {
+        fault_disarm("tick", failure.where);
+    } catch (const std::exception &error) {
+        fault_disarm("tick", error.what());
+    } catch (...) {
+        fault_disarm("tick", "unknown exception");
+    }
+}
+
 }  // namespace pgr_gbl
 
 extern "C" bool pgr_autopvp_busy() {
     return pgr_gbl::busy();
+}
+
+extern "C" void pgr_gbl_fault_disarm(const char *where) noexcept {
+    try {
+        pgr_gbl::fault_disarm_from_host(where);
+    } catch (...) {
+    }
 }

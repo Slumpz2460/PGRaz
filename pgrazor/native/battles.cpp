@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <exception>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -47,6 +48,11 @@ static_assert(offsetof(pgr_battle_config_v1, swaps) == 416, "layout");
 static_assert(offsetof(pgr_battle_config_v1, status_active) == 488, "layout");
 static_assert(offsetof(pgr_battle_config_v1, reserved1) == 508, "layout");
 static_assert(offsetof(pgr_battle_sample_v1, owned_roots) == 56, "sample owned_roots @56");
+
+// Optional GBL fault hook and log sink keep focused host tests linkable.
+extern "C" void pgr_gbl_fault_disarm(const char *where) noexcept __attribute__((weak));
+extern "C" int __android_log_print(int, const char *, const char *, ...)
+    __attribute__((weak, format(printf, 3, 4)));
 
 namespace {
 
@@ -127,6 +133,22 @@ bool g_dodge_checked = false;  // this cue was put to Smart battling already
 uint64_t g_dodge_next_ms = 0;
 bool     g_failed = false;
 uint64_t g_last_log_ms = 0;
+
+// Fail-closed guard for the owner-thread API: disarm, pause GBL and log to PGRazorGBL
+// instead of letting a C++ exception terminate UnityMain.
+void battle_fault(const char *where) noexcept {
+  g_failed = true;
+  g_failed_pub.store(1u, std::memory_order_release);
+  g_fault_serial.fetch_add(1, std::memory_order_release);
+  g_mask.store(0, std::memory_order_release);
+  g_lease_until_ms.store(0, std::memory_order_release);
+  g_rocket_active.store(0, std::memory_order_release);
+  try { if (pgr_gbl_fault_disarm) pgr_gbl_fault_disarm(where); } catch (...) {}
+  if (__android_log_print) {
+    __android_log_print(6, "PGRazorGBL", "GBL/battles paused after exception in %s",
+                        where ? where : "unknown");
+  }
+}
 
 // Single-slot gym-warning token (MoveNext reentrancy overwrites; outer tokens are rejected at end).
 uint64_t g_gym_token = 0;
@@ -367,7 +389,7 @@ bool config_ok(const pgr_battle_config_v1 *c) {
   return true;
 }
 
-int api_install(const pgr_battle_config_v1 *config) {
+int api_install_impl(const pgr_battle_config_v1 *config) {
   if (config == nullptr) return PGR_BATTLE_ERR_NULL_ARG;
   std::lock_guard<std::mutex> lock(g_install_mutex);
   if (config->version != PGR_BATTLE_API_VERSION ||
@@ -387,8 +409,19 @@ int api_install(const pgr_battle_config_v1 *config) {
   return g_install_error = PGR_BATTLE_OK;
 }
 
-int api_update(uint32_t mask, uint64_t residual_lease_ms, uint32_t rocket_active,
-               uint64_t proven_tid) {
+int api_install(const pgr_battle_config_v1 *config) {
+  try {
+    return api_install_impl(config);
+  } catch (const std::exception &) {
+    battle_fault("battles.install");
+  } catch (...) {
+    battle_fault("battles.install");
+  }
+  return PGR_BATTLE_ERR_BAD_CONFIG;
+}
+
+int api_update_impl(uint32_t mask, uint64_t residual_lease_ms, uint32_t rocket_active,
+                    uint64_t proven_tid) {
   if (!g_installed.load(std::memory_order_acquire)) return PGR_BATTLE_ERR_NOT_INSTALLED;
   // Policy update is allowed off-thread, but once the owner is latched a foreign thread can only
   // disarm (it must not be able to arm the mask/lease it does not own).
@@ -412,8 +445,20 @@ int api_update(uint32_t mask, uint64_t residual_lease_ms, uint32_t rocket_active
   return PGR_BATTLE_OK;
 }
 
+int api_update(uint32_t mask, uint64_t residual_lease_ms, uint32_t rocket_active,
+               uint64_t proven_tid) {
+  try {
+    return api_update_impl(mask, residual_lease_ms, rocket_active, proven_tid);
+  } catch (const std::exception &) {
+    battle_fault("battles.update");
+  } catch (...) {
+    battle_fault("battles.update");
+  }
+  return PGR_BATTLE_OK;
+}
+
 // --- observations (owner thread; exact-class identity checks live here) -------------
-int api_observe(uint32_t kind, void *obj, int32_t descriptor, uint64_t proven_tid) {
+int api_observe_impl(uint32_t kind, void *obj, int32_t descriptor, uint64_t proven_tid) {
   if (!g_installed.load(std::memory_order_acquire) || !on_unity(proven_tid)) return PGR_BATTLE_OK;
   if (g_stop_requested.load()) return PGR_BATTLE_OK;
   FrameGuard guard;
@@ -529,7 +574,18 @@ int api_observe(uint32_t kind, void *obj, int32_t descriptor, uint64_t proven_ti
   return PGR_BATTLE_OK;
 }
 
-uint64_t api_gym_begin(void *obj, uint64_t proven_tid) {
+int api_observe(uint32_t kind, void *obj, int32_t descriptor, uint64_t proven_tid) {
+  try {
+    return api_observe_impl(kind, obj, descriptor, proven_tid);
+  } catch (const std::exception &) {
+    battle_fault("battles.observe");
+  } catch (...) {
+    battle_fault("battles.observe");
+  }
+  return PGR_BATTLE_OK;
+}
+
+uint64_t api_gym_begin_impl(void *obj, uint64_t proven_tid) {
   if (!g_installed.load(std::memory_order_acquire) || !on_unity(proven_tid)) return 0;
   FrameGuard guard;
   const uint64_t epoch=g_epoch;
@@ -544,7 +600,18 @@ uint64_t api_gym_begin(void *obj, uint64_t proven_tid) {
   return token;
 }
 
-int api_gym_end(uint64_t token, int ret_is_zero, uint64_t proven_tid) {
+uint64_t api_gym_begin(void *obj, uint64_t proven_tid) {
+  try {
+    return api_gym_begin_impl(obj, proven_tid);
+  } catch (const std::exception &) {
+    battle_fault("battles.gym_begin");
+  } catch (...) {
+    battle_fault("battles.gym_begin");
+  }
+  return 0;
+}
+
+int api_gym_end_impl(uint64_t token, int ret_is_zero, uint64_t proven_tid) {
   if (!g_installed.load(std::memory_order_acquire)) return PGR_BATTLE_ERR_NOT_INSTALLED;
   if (!on_unity(proven_tid) || token == 0) return PGR_BATTLE_ERR_BAD_TOKEN;
   FrameGuard guard;
@@ -552,6 +619,17 @@ int api_gym_end(uint64_t token, int ret_is_zero, uint64_t proven_tid) {
   g_gym_token = 0;  // consume once
   if (g_gym_epoch == g_epoch && ret_is_zero) dodge_cue(PGR_BATTLE_MODE_GYM);
   return PGR_BATTLE_OK;
+}
+
+int api_gym_end(uint64_t token, int ret_is_zero, uint64_t proven_tid) {
+  try {
+    return api_gym_end_impl(token, ret_is_zero, proven_tid);
+  } catch (const std::exception &) {
+    battle_fault("battles.gym_end");
+  } catch (...) {
+    battle_fault("battles.gym_end");
+  }
+  return PGR_BATTLE_ERR_BAD_TOKEN;
 }
 
 // --- tick helpers -------------------------------------------------------------------
@@ -880,7 +958,7 @@ void run_tick_body(uint64_t now) {
   }
 }
 
-int api_tick(uint64_t proven_tid, int stopping) {
+int api_tick_impl(uint64_t proven_tid, int stopping) {
   if (!g_installed.load(std::memory_order_acquire)) return PGR_BATTLE_ERR_NOT_INSTALLED;
   if (proven_tid == 0 || current_tid() != proven_tid) return PGR_BATTLE_OK;
   uint64_t expected = 0;
@@ -905,7 +983,19 @@ int api_tick(uint64_t proven_tid, int stopping) {
   return PGR_BATTLE_OK;
 }
 
-int api_sample(pgr_battle_sample_v1 *out) {
+int api_tick(uint64_t proven_tid, int stopping) {
+  try {
+    return api_tick_impl(proven_tid, stopping);
+  } catch (const std::exception &) {
+    battle_fault("battles.tick");
+  } catch (...) {
+    battle_fault("battles.tick");
+  }
+  g_in_tick = false;
+  return PGR_BATTLE_OK;
+}
+
+int api_sample_impl(pgr_battle_sample_v1 *out) {
   if (out == nullptr) return PGR_BATTLE_ERR_NULL_ARG;
   out->version = PGR_BATTLE_API_VERSION;
   out->size = sizeof(pgr_battle_sample_v1);
@@ -926,7 +1016,18 @@ int api_sample(pgr_battle_sample_v1 *out) {
   return PGR_BATTLE_OK;
 }
 
-int api_next_event(pgr_battle_event_v1 *out) {
+int api_sample(pgr_battle_sample_v1 *out) {
+  try {
+    return api_sample_impl(out);
+  } catch (const std::exception &) {
+    battle_fault("battles.sample");
+  } catch (...) {
+    battle_fault("battles.sample");
+  }
+  return PGR_BATTLE_ERR_NULL_ARG;
+}
+
+int api_next_event_impl(pgr_battle_event_v1 *out) {
   if (out == nullptr) return 0;
   std::lock_guard<std::mutex> lock(g_fifo_mutex);
   if (g_fifo_size == 0) { g_actions_locked.store(false, std::memory_order_release); return 0; }
@@ -935,6 +1036,17 @@ int api_next_event(pgr_battle_event_v1 *out) {
   --g_fifo_size;
   if (g_fifo_size == 0) g_actions_locked.store(false, std::memory_order_release);
   return 1;
+}
+
+int api_next_event(pgr_battle_event_v1 *out) {
+  try {
+    return api_next_event_impl(out);
+  } catch (const std::exception &) {
+    battle_fault("battles.next_event");
+  } catch (...) {
+    battle_fault("battles.next_event");
+  }
+  return 0;
 }
 
 const pgr_battle_api_v1 g_api = {

@@ -6,6 +6,7 @@
 #include <android/log.h>
 #include <atomic>
 #include <cstdio>
+#include <exception>
 #include <mutex>
 #include <string>
 
@@ -43,6 +44,19 @@ void log_error(const char *message) {
 
 void log_info(const char *message) {
     __android_log_print(ANDROID_LOG_INFO, kTag, "%s", message ? message : "");
+}
+
+// JNI entry-point guard: log a PGRazorGBL fault and disarm instead of crossing the JNI
+// boundary with a C++ exception (which terminates the process).
+void disarm_after_fault(const char *where, const char *detail) noexcept {
+    try { pgr_gbl_stop(); } catch (...) {}
+    try { pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0); } catch (...) {}
+    g_mode.store(0, std::memory_order_release);
+    g_token.store(0, std::memory_order_release);
+    char line[320];
+    std::snprintf(line, sizeof(line), "op=Fault where=%s detail=%s",
+                  where ? where : "unknown", detail ? detail : "unknown");
+    log_error(line);
 }
 
 int json_int(const std::string &json, const char *key, int fallback) {
@@ -90,7 +104,7 @@ void log_gbl_entry(const char *op, int mode, int day, int set, uint64_t session_
 // C++ ActionCallback trampoline. Token is checked before any JNI work. No bridge
 // lock is held while dispatchAction runs, so a Java callback that calls back into
 // native code cannot deadlock. A daemon thread is attached only for this call.
-void dispatch_trampoline(pgr_gbl::Action action, uint64_t session_token, void *) {
+void dispatch_trampoline_impl(pgr_gbl::Action action, uint64_t session_token, void *) {
     if (!pgr_gbl::token_current(session_token)) return;
     if (!g_vm) {
         log_error("JavaVM unavailable; action dropped");
@@ -162,7 +176,17 @@ void dispatch_trampoline(pgr_gbl::Action action, uint64_t session_token, void *)
     if (attached) g_vm->DetachCurrentThread();
 }
 
-jint JNICALL native_set_gbl_bridge(JNIEnv *env, jclass, jobject bridge) {
+void dispatch_trampoline(pgr_gbl::Action action, uint64_t session_token, void *user) {
+    try {
+        dispatch_trampoline_impl(action, session_token, user);
+    } catch (const std::exception &error) {
+        disarm_after_fault("dispatch_action", error.what());
+    } catch (...) {
+        disarm_after_fault("dispatch_action", "unknown exception");
+    }
+}
+
+jint JNICALL native_set_gbl_bridge_impl(JNIEnv *env, jobject bridge) {
     if (!env) return 0;
     clear_pending(env);
     jobject old = nullptr;
@@ -194,7 +218,18 @@ jint JNICALL native_set_gbl_bridge(JNIEnv *env, jclass, jobject bridge) {
     return 1;
 }
 
-void JNICALL native_set_gbl_mode(JNIEnv *, jclass, jint mode, jlong session_token) {
+jint JNICALL native_set_gbl_bridge(JNIEnv *env, jclass, jobject bridge) {
+    try {
+        return native_set_gbl_bridge_impl(env, bridge);
+    } catch (const std::exception &error) {
+        disarm_after_fault("set_bridge", error.what());
+    } catch (...) {
+        disarm_after_fault("set_bridge", "unknown exception");
+    }
+    return 0;
+}
+
+void native_set_gbl_mode_impl(jint mode, jlong session_token) {
     const int requested = int(mode);
     int day = 0, set = 0;
     gbl_status_day_set(day, set);
@@ -211,7 +246,17 @@ void JNICALL native_set_gbl_mode(JNIEnv *, jclass, jint mode, jlong session_toke
                       mode == 0 ? 0u : 1u);
 }
 
-jboolean JNICALL native_start_gbl_batch(JNIEnv *env, jclass, jstring data_dir,
+void JNICALL native_set_gbl_mode(JNIEnv *, jclass, jint mode, jlong session_token) {
+    try {
+        native_set_gbl_mode_impl(mode, session_token);
+    } catch (const std::exception &error) {
+        disarm_after_fault("mode_change", error.what());
+    } catch (...) {
+        disarm_after_fault("mode_change", "unknown exception");
+    }
+}
+
+jboolean native_start_gbl_batch_impl(JNIEnv *env, jstring data_dir,
                                         jstring account_id, jstring day_key,
                                         jint start_day, jint start_set, jint mode,
                                         jlong session_token, jstring options) {
@@ -262,7 +307,23 @@ jboolean JNICALL native_start_gbl_batch(JNIEnv *env, jclass, jstring data_dir,
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
-void JNICALL native_stop_gbl_batch(JNIEnv *env, jclass) {
+jboolean JNICALL native_start_gbl_batch(JNIEnv *env, jclass, jstring data_dir,
+                                        jstring account_id, jstring day_key,
+                                        jint start_day, jint start_set, jint mode,
+                                        jlong session_token, jstring options) {
+    try {
+        return native_start_gbl_batch_impl(env, data_dir, account_id, day_key,
+                                           start_day, start_set, mode, session_token, options);
+    } catch (const std::exception &error) {
+        disarm_after_fault("start_batch", error.what());
+    } catch (...) {
+        disarm_after_fault("start_batch", "unknown exception");
+    }
+    if (env) clear_pending(env);
+    return JNI_FALSE;
+}
+
+void native_stop_gbl_batch_impl(JNIEnv *env) {
     int day = 0, set = 0;
     gbl_status_day_set(day, set);
     const uint64_t token = g_token.load(std::memory_order_acquire);
@@ -275,7 +336,17 @@ void JNICALL native_stop_gbl_batch(JNIEnv *env, jclass) {
     log_gbl_entry("Stop", 0, day, set, token, "stopped");
 }
 
-jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {
+void JNICALL native_stop_gbl_batch(JNIEnv *env, jclass) {
+    try {
+        native_stop_gbl_batch_impl(env);
+    } catch (const std::exception &error) {
+        disarm_after_fault("stop_batch", error.what());
+    } catch (...) {
+        disarm_after_fault("stop_batch", "unknown exception");
+    }
+}
+
+jstring native_get_gbl_status_json_impl(JNIEnv *env) {
     if (!env) return nullptr;
     clear_pending(env);
     const std::string status = pgr_gbl_status_json();
@@ -284,9 +355,31 @@ jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {
     return out;
 }
 
-void JNICALL native_set_gbl_shield_policy(JNIEnv *env, jclass, jboolean enabled) {
+jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {
+    try {
+        return native_get_gbl_status_json_impl(env);
+    } catch (const std::exception &error) {
+        disarm_after_fault("status_json", error.what());
+    } catch (...) {
+        disarm_after_fault("status_json", "unknown exception");
+    }
     if (env) clear_pending(env);
+    return nullptr;
+}
+
+void native_set_gbl_shield_policy_impl(jboolean enabled) {
     pgr_gbl::set_shield_policy(enabled == JNI_TRUE);
+}
+
+void JNICALL native_set_gbl_shield_policy(JNIEnv *env, jclass, jboolean enabled) {
+    try {
+        if (env) clear_pending(env);
+        native_set_gbl_shield_policy_impl(enabled);
+    } catch (const std::exception &error) {
+        disarm_after_fault("shield_policy", error.what());
+    } catch (...) {
+        disarm_after_fault("shield_policy", "unknown exception");
+    }
 }
 
 const JNINativeMethod kMethods[] = {
@@ -307,7 +400,7 @@ const JNINativeMethod kMethods[] = {
 
 }  // namespace
 
-int pgrazor_register_gbl_jni(JavaVM *vm, JNIEnv *env) {
+int pgrazor_register_gbl_jni_impl(JavaVM *vm, JNIEnv *env) {
     if (!vm || !env) return -1;
     g_vm = vm;
     jclass klass = env->FindClass("dev/pgrazor/GblActionBridge");
@@ -324,4 +417,15 @@ int pgrazor_register_gbl_jni(JavaVM *vm, JNIEnv *env) {
     pgr_gbl::set_action_callback(&dispatch_trampoline, nullptr);
     log_info("GBL JNI bridge registered");
     return 0;
+}
+
+int pgrazor_register_gbl_jni(JavaVM *vm, JNIEnv *env) {
+    try {
+        return pgrazor_register_gbl_jni_impl(vm, env);
+    } catch (const std::exception &error) {
+        disarm_after_fault("register_jni", error.what());
+    } catch (...) {
+        disarm_after_fault("register_jni", "unknown exception");
+    }
+    return -1;
 }

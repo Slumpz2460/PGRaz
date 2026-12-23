@@ -27,7 +27,7 @@ bool pgr_purify_busy() { return purify_busy; }
 
 namespace pgr_gbl {
 void set_action_callback(ActionCallback, void *) {}
-void set_mode(Mode mode, uint64_t token) {
+void set_mode(Mode mode, uint64_t token) noexcept {
     static const char *names[] = {"OFF", "AUTO_WIN", "AUTO_LOSS", "SCHEDULED"};
     stub_mode = names[int(mode)];
     stub_token = token;
@@ -42,7 +42,7 @@ uint64_t session_token() { return stub_token; }
 bool match_active() { return stub_match_active; }
 void set_scheduled_win(bool win) { stub_scheduled_win = win; }
 void set_shield_policy(bool enabled) { stub_shield = enabled; }
-void tick(uint64_t, const PgrSharedMetadataOutput *) { ++tick_calls; }
+void tick(uint64_t, const PgrSharedMetadataOutput *) noexcept { ++tick_calls; }
 }  // namespace pgr_gbl
 
 extern "C" bool pgr_autopvp_busy() { return autopvp_busy; }

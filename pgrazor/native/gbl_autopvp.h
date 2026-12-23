@@ -32,7 +32,7 @@ using ActionCallback = void (*)(Action action, uint64_t session_token, void *use
 // Registers the Java/JNI dispatch callback. The pointer and user_data are copied;
 // no lock is held while the callback runs.
 void set_action_callback(ActionCallback cb, void *user_data);
-void set_mode(Mode mode, uint64_t session_token);
+void set_mode(Mode mode, uint64_t session_token) noexcept;
 Mode mode();
 uint64_t session_token();
 bool token_current(uint64_t session_token);
@@ -46,11 +46,11 @@ void set_shield_policy(bool enabled);
 
 // Invokes the registered callback only when `session_token` is the current live
 // token and the engine is not OFF. Returns false and drops stale callbacks.
-bool deliver_action(Action action, uint64_t session_token);
+bool deliver_action(Action action, uint64_t session_token) noexcept;
 
 // Unity owner-thread tick. Reads combat_host plus VNext BattleState telemetry and
 // emits debounced actions. The watchdog aborts a match after 180 seconds.
-void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata);
+void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) noexcept;
 
 // Read-only accessors used by tests and the status JSON.
 struct Telemetry {

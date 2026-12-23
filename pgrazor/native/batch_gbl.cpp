@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <exception>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -15,6 +16,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+// Weak reference keeps focused host tests linkable without liblog.
+extern "C" int __android_log_print(int, const char *, const char *, ...)
+    __attribute__((weak, format(printf, 3, 4)));
 
 namespace {
 
@@ -259,6 +264,30 @@ GblSetPlan gbl_schedule(int day, int set_index, const GblScheduleConfig &config)
     return out;
 }
 
+// Log a batch-GBL fault to PGRazorGBL and disarm the session instead of aborting UnityMain.
+void gbl_fault(const char *where, const char *detail) noexcept {
+    uint64_t token = 0;
+    try {
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            token = g_token;
+            g_active = false;
+            g_pending_report = false;
+            g_phase = "error";
+            g_message = "Batch GBL paused after an internal error";
+            g_session_active.store(false, std::memory_order_release);
+        }
+        if (__android_log_print) {
+            __android_log_print(6, "PGRazorGBL",
+                                "op=Fault where=%s detail=%s",
+                                where ? where : "unknown", detail ? detail : "unknown");
+        }
+        pgr_gbl::set_mode(pgr_gbl::Mode::OFF, token);
+    } catch (...) {
+        // A guard must never terminate UnityMain.
+    }
+}
+
 bool gbl_state_save(const std::string &data_dir, const GblProgress &progress) {
     const std::string path = state_path(data_dir);
     if (path.empty()) return false;
@@ -346,9 +375,9 @@ bool gbl_state_load(const std::string &data_dir, GblProgress &progress) {
     return true;
 }
 
-bool pgr_gbl_start(const std::string &data_dir, const std::string &account_id,
-                   const std::string &day_key, int start_day, int start_set,
-                   int mode, uint64_t session_token, const std::string &options) {
+bool pgr_gbl_start_impl(const std::string &data_dir, const std::string &account_id,
+                        const std::string &day_key, int start_day, int start_set,
+                        int mode, uint64_t session_token, const std::string &options) {
     if (data_dir.empty() || account_id.empty() || day_key.empty()) return false;
     if (mode < 1 || mode > 3 || session_token == 0) return false;
     if (start_day < 1 || start_day > 6 || start_set < 1 || start_set > 5) return false;
@@ -407,7 +436,21 @@ bool pgr_gbl_start(const std::string &data_dir, const std::string &account_id,
     return true;
 }
 
-void pgr_gbl_stop() {
+bool pgr_gbl_start(const std::string &data_dir, const std::string &account_id,
+                   const std::string &day_key, int start_day, int start_set,
+                   int mode, uint64_t session_token, const std::string &options) noexcept {
+    try {
+        return pgr_gbl_start_impl(data_dir, account_id, day_key, start_day, start_set,
+                                  mode, session_token, options);
+    } catch (const std::exception &error) {
+        gbl_fault("start", error.what());
+    } catch (...) {
+        gbl_fault("start", "unknown exception");
+    }
+    return false;
+}
+
+void pgr_gbl_stop_impl() {
     uint64_t token = 0;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -422,12 +465,22 @@ void pgr_gbl_stop() {
     pgr_gbl::set_mode(pgr_gbl::Mode::OFF, token);
 }
 
+void pgr_gbl_stop() noexcept {
+    try {
+        pgr_gbl_stop_impl();
+    } catch (const std::exception &error) {
+        gbl_fault("stop", error.what());
+    } catch (...) {
+        gbl_fault("stop", "unknown exception");
+    }
+}
+
 bool pgr_gbl_active() {
     std::lock_guard<std::mutex> lock(g_mu);
     return g_active;
 }
 
-std::string pgr_gbl_status_json() {
+std::string pgr_gbl_status_json_impl() {
     std::lock_guard<std::mutex> lock(g_mu);
     const GblSetPlan plan = gbl_schedule(g_progress.day, g_progress.set_index, g_config);
     std::string out = "{";
@@ -452,11 +505,32 @@ std::string pgr_gbl_status_json() {
     return out;
 }
 
-extern "C" void pgr_gbl_report_match_end(int result) {
+std::string pgr_gbl_status_json() noexcept {
+    try {
+        return pgr_gbl_status_json_impl();
+    } catch (const std::exception &error) {
+        gbl_fault("status", error.what());
+    } catch (...) {
+        gbl_fault("status", "unknown exception");
+    }
+    return "{\"kind\":\"batch-gbl\",\"active\":false,\"phase\":\"error\"}";
+}
+
+extern "C" void pgr_gbl_report_match_end_impl(int result) {
     std::lock_guard<std::mutex> lock(g_mu);
     if (!g_active) return;
     g_pending_report = true;
     g_pending_result = result;
+}
+
+extern "C" void pgr_gbl_report_match_end(int result) noexcept {
+    try {
+        pgr_gbl_report_match_end_impl(result);
+    } catch (const std::exception &error) {
+        gbl_fault("report_match_end", error.what());
+    } catch (...) {
+        gbl_fault("report_match_end", "unknown exception");
+    }
 }
 
 extern "C" bool pgr_gbl_busy() {
@@ -464,7 +538,7 @@ extern "C" bool pgr_gbl_busy() {
     return pgr_autopvp_busy();
 }
 
-extern "C" void pgr_gbl_tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
+extern "C" void pgr_gbl_tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     if (!tid) return;
     if (pgr_evolve_transfer_busy() || pgr_evolution_busy() || pgr_purify_busy()) return;
 
@@ -545,5 +619,15 @@ extern "C" void pgr_gbl_tick(uint64_t tid, const PgrSharedMetadataOutput *metada
             std::lock_guard<std::mutex> lock(g_mu);
             advance_locked(result);
         }
+    }
+}
+
+extern "C" void pgr_gbl_tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) noexcept {
+    try {
+        pgr_gbl_tick_impl(tid, metadata);
+    } catch (const std::exception &error) {
+        gbl_fault("tick", error.what());
+    } catch (...) {
+        gbl_fault("tick", "unknown exception");
     }
 }

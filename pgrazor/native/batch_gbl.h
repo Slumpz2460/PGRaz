@@ -43,14 +43,14 @@ bool gbl_state_load(const std::string &data_dir, GblProgress &progress);
 // Session control used by the JNI bridge. `mode` is pgr_gbl::Mode 1..3.
 bool pgr_gbl_start(const std::string &data_dir, const std::string &account_id,
                    const std::string &day_key, int start_day, int start_set,
-                   int mode, uint64_t session_token, const std::string &options);
-void pgr_gbl_stop();
+                   int mode, uint64_t session_token, const std::string &options) noexcept;
+void pgr_gbl_stop() noexcept;
 bool pgr_gbl_active();
-std::string pgr_gbl_status_json();
+std::string pgr_gbl_status_json() noexcept;
 
 // Called by gbl_autopvp when a match reaches battle-end/results. result is 1 for
 // a win, 0 for a loss and -1 when unknown (the scheduled role is then counted).
-extern "C" void pgr_gbl_report_match_end(int result);
+extern "C" void pgr_gbl_report_match_end(int result) noexcept;
 
 extern "C" bool pgr_gbl_busy();
-extern "C" void pgr_gbl_tick(uint64_t tid, const PgrSharedMetadataOutput *metadata);
+extern "C" void pgr_gbl_tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) noexcept;
