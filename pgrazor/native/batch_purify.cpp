@@ -23,15 +23,6 @@
 // Mass Purify (transport slot 32, "P1|...") and Auto-Purify (slot 33, "AP1|...") on the Unity owner thread.
 // Shadow state is read from the verified PokemonProto getters or PokemonDisplayProto.Alignment; optional
 // ShadowAttributesProto values refine cost estimates when present. Tag removal is not implemented and is refused.
-#ifndef PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA
-#define PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA 0
-#endif
-#ifndef PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_PURIFIED_RVA
-#define PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_PURIFIED_RVA 0
-#endif
-#ifndef PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_DEPLOYED_RVA
-#define PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_DEPLOYED_RVA 0
-#endif
 namespace {
 using namespace pgr_shared_meta;
 using pgr_purify::Facts;
@@ -387,7 +378,7 @@ int pokemon_alignment(void *pokemon){
 }
 bool shadow_state(void *pokemon){
  bool value=false;
- return (pokemon_boolean(pokemon,"get_IsShadowPokemon",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA,value)&&value)
+ return (pokemon_boolean(pokemon,"get_IsShadowPokemon",0,value)&&value)
      ||pokemon_alignment(pokemon)==1;
 }
 bool deployed_field(void *pokemon,const char *name){
@@ -575,12 +566,12 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
  f.fused=field<bool>(p.get(),"isFusion_","System.Boolean");f.training=field<bool>(p.get(),"isActivelyTraining_","System.Boolean");
  f.escrow=field<bool>(p.get(),"inEscrow_","System.Boolean");
  bool deployed=false;
- f.deployed=(pokemon_boolean(p.get(),"get_IsDeployed",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_DEPLOYED_RVA,deployed)&&deployed)||
+ f.deployed=(pokemon_boolean(p.get(),"get_IsDeployed",0,deployed)&&deployed)||
      deployed_field(p.get(),"deployedFortId_")||deployed_field(p.get(),"deployedStationId_");
  const int alignment=pokemon_alignment(p.get());
  bool purified=false,shadow_value=false;
- f.purified=(pokemon_boolean(p.get(),"get_IsPurifiedPokemon",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_PURIFIED_RVA,purified)&&purified)||alignment==2;
- f.shadow=(pokemon_boolean(p.get(),"get_IsShadowPokemon",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA,shadow_value)&&shadow_value)||alignment==1;
+ f.purified=(pokemon_boolean(p.get(),"get_IsPurifiedPokemon",0,purified)&&purified)||alignment==2;
+ f.shadow=(pokemon_boolean(p.get(),"get_IsShadowPokemon",0,shadow_value)&&shadow_value)||alignment==1;
  if(!f.shadow||f.is_egg||!f.id)return f;
  if(!p.get()){if(skip)skip->filtered=true;f.shadow=false;return f;}
  ShadowProbe probe;
