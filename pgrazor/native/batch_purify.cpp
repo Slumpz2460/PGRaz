@@ -21,10 +21,17 @@
 #include <string>
 #include <vector>
 // Mass Purify (transport slot 32, "P1|...") and Auto-Purify (slot 33, "AP1|...") on the Unity owner thread.
-// Every game symbol is resolved by name at run time. When one is missing the feature reports an explicit
-// error instead of guessing: IPokemonBag.PurifyPokemon(PokemonProto), the ShadowAttributesProto reference on
-// PokemonProto with its PurificationStardustNeeded / PurificationCandyNeeded values, IIapService.get_Stardusts
-// and IPlayerService.GetCandyCountForPokemonFamily. Tag removal is not implemented and is refused.
+// Shadow state is read from the verified PokemonProto getters or PokemonDisplayProto.Alignment; optional
+// ShadowAttributesProto values refine cost estimates when present. Tag removal is not implemented and is refused.
+#ifndef PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA
+#define PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA 0
+#endif
+#ifndef PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_PURIFIED_RVA
+#define PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_PURIFIED_RVA 0
+#endif
+#ifndef PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_DEPLOYED_RVA
+#define PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_DEPLOYED_RVA 0
+#endif
 namespace {
 using namespace pgr_shared_meta;
 using pgr_purify::Facts;
@@ -323,6 +330,64 @@ void *shadow_getter_of(void *pokemon_class,uintptr_t preferred){
   return fallback;
  }catch(const Failure&){return nullptr;}
 }
+// Zero-argument PokemonProto boolean getter preferred at its verified native entry, then by name.
+void *pokemon_method_at(void *pokemon_class,const char *name,uint64_t rva){
+ const uintptr_t base=reinterpret_cast<uintptr_t>(boot.module_base);
+ if(!pokemon_class||!base||!rva||rva>=boot.module_size||base>UINTPTR_MAX-rva)return nullptr;
+ const uintptr_t expected=base+static_cast<uintptr_t>(rva);
+ auto next=fn<void*(*)(void*,void**)>(exp("class_get_methods"));
+ auto get_parent=reinterpret_cast<void*(*)(void*)>(dlsym(boot.handle,"il2cpp_class_get_parent"));
+ for(void *k=pokemon_class;k;k=get_parent?get_parent(k):nullptr){
+  void *it=nullptr;
+  while(void *m=next(k,&it)){
+   const char *method_name=fn<const char*(*)(void*)>(boot.meta.method_get_name)(m);
+   if(!method_name||std::strcmp(method_name,name)!=0||
+      fn<unsigned(*)(void*)>(boot.meta.method_get_param_count)(m)!=0)continue;
+   if(native_entry(m)==expected)return m;
+  }
+  if(!get_parent)break;
+ }
+ return nullptr;
+}
+bool pokemon_boolean(void *pokemon,const char *name,uint64_t rva,bool &value){
+ if(!pokemon)return false;
+ void *m=pokemon_method_at(klass(pokemon),name,rva);
+ if(!m)m=find_method(klass(pokemon),name,0);
+ if(!m)return false;
+ auto get_virtual=reinterpret_cast<void*(*)(void*,void*)>(dlsym(boot.handle,"il2cpp_object_get_virtual_method"));
+ if(get_virtual){void *resolved=get_virtual(pokemon,m);if(resolved)m=resolved;}
+ try{
+  void *boxed_value=invoke(m,pokemon);
+  if(!boxed_value||typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(klass(boxed_value)))!="System.Boolean")return false;
+  value=boxed<bool>(boxed_value,"System.Boolean");return true;
+ }catch(const Failure&){return false;}
+}
+// PokemonDisplayProto.Alignment: 1 = Shadow, 2 = Purified, -1 when unreadable.
+int pokemon_alignment(void *pokemon){
+ if(!pokemon)return -1;
+ try{
+  void *field=find_field(klass(pokemon),"pokemonDisplay_");
+  if(!field||(fn<int(*)(void*)>(boot.meta.field_get_flags)(field)&0x10))return -1;
+  if(typename_of(fn<void*(*)(void*)>(boot.meta.field_get_type)(field))!="Holoholo.Rpc.PokemonDisplayProto")return -1;
+  void *display=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(pokemon,field,&display);
+  if(!display||klass(display)!=cls("Holoholo.Rpc","PokemonDisplayProto"))return -1;
+  return enum_field(display,"Alignment");
+ }catch(const Failure&){return -1;}
+}
+bool shadow_state(void *pokemon){
+ bool value=false;
+ return (pokemon_boolean(pokemon,"get_IsShadowPokemon",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA,value)&&value)
+     ||pokemon_alignment(pokemon)==1;
+}
+bool deployed_field(void *pokemon,const char *name){
+ try{
+  void *field=find_field(klass(pokemon),name);
+  if(!field||(fn<int(*)(void*)>(boot.meta.field_get_flags)(field)&0x10)||
+     typename_of(fn<void*(*)(void*)>(boot.meta.field_get_type)(field))!="System.String")return false;
+  void *value=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(pokemon,field,&value);
+  return !string(value).empty();
+ }catch(const Failure&){return false;}
+}
 void open_env(){
  static bool diagnostics_logged=false;
  if(env.open&&env.bag&&env.player)return;
@@ -361,7 +426,7 @@ void open_env(){
   try{
    std::string return_type=typename_of(fn<void*(*)(void*)>(boot.meta.method_get_return_type)(env.shadow_getter));
    if(return_type.find("ShadowAttributesProto")==std::string::npos){
-    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow return type %s is not ShadowAttributesProto; using shadow_ field/offset fallback",return_type.c_str());
+    __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","PokemonProto.get_Shadow return type mismatch (%s); using shadow_ field/offset fallback",return_type.c_str());
     keep=false;
    }
   }catch(const Failure &e){
@@ -405,7 +470,7 @@ int64_t dust_stock(){return boxed<int>(call(env.iap.get(),"get_Stardusts"),"Syst
 int64_t candy_stock(int family){void *a[]={&family};return boxed<int>(call(env.player.get(),"GetCandyCountForPokemonFamily",1,a),"System.Int32");}
 Root pokemon(uint64_t id){void *a[]={&id};return Root(call(env.bag.get(),"GetPokemon",1,a));}
 
-struct Rules {bool skip_high_iv=true,skip_pvp=true,skip_costume=true;uint64_t tag_id=0;};
+struct Rules {bool skip_high_iv=true,skip_pvp=true,skip_costume=true;uint64_t tag_id=0;int64_t min_dust=0,min_candy=0;};
 bool has_tag(Root &p,uint64_t tag_id){
  Root tags=reference(p.get(),"pokemonTagIds_","Niantic.Protobuf.Collections.RepeatedField");int n=count(tags,1000);
  for(int i=0;i<n;i++){Root v=item(tags,i);if(boxed<uint64_t>(v.get(),"System.UInt64")==tag_id)return true;}return false;
@@ -464,7 +529,7 @@ Root shadow_attributes(void *pokemon,ShadowProbe *probe=nullptr){
  }
  return Root(raw);
 }
-struct GatherSkip {bool shadow_null=false,filtered=false,wrong_type=false,shadow_wrong_type=false;std::string wrong_type_name;};
+struct GatherSkip {bool filtered=false,wrong_type=false;std::string wrong_type_name;};
 // Gathers the facts the policy needs. Cheap flags are read for every Pokemon; costs, costume and PvP
 // only for Shadow Pokemon that no cheap rule has rejected yet.
 Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
@@ -482,52 +547,55 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
  f.unavailable=field<bool>(p.get(),"isBad_","System.Boolean");f.component=field<bool>(p.get(),"isComponent_","System.Boolean");
  f.fused=field<bool>(p.get(),"isFusion_","System.Boolean");f.training=field<bool>(p.get(),"isActivelyTraining_","System.Boolean");
  f.escrow=field<bool>(p.get(),"inEscrow_","System.Boolean");
- f.deployed=!string(field<void*>(p.get(),"deployedFortId_","System.String")).empty()||!string(field<void*>(p.get(),"deployedStationId_","System.String")).empty();
- f.purified=boxed<bool>(call(p.get(),"get_IsPurifiedPokemon"),"System.Boolean");
- f.shadow=boxed<bool>(call(p.get(),"get_IsShadowPokemon"),"System.Boolean");
+ bool deployed=false;
+ f.deployed=(pokemon_boolean(p.get(),"get_IsDeployed",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_DEPLOYED_RVA,deployed)&&deployed)||
+     deployed_field(p.get(),"deployedFortId_")||deployed_field(p.get(),"deployedStationId_");
+ const int alignment=pokemon_alignment(p.get());
+ bool purified=false,shadow_value=false;
+ f.purified=(pokemon_boolean(p.get(),"get_IsPurifiedPokemon",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_PURIFIED_RVA,purified)&&purified)||alignment==2;
+ f.shadow=(pokemon_boolean(p.get(),"get_IsShadowPokemon",PGR_GAME_BATCH_PURIFY_CPP_POKEMON_IS_SHADOW_RVA,shadow_value)&&shadow_value)||alignment==1;
  if(!f.shadow||f.is_egg||!f.id)return f;
  if(!p.get()){if(skip)skip->filtered=true;f.shadow=false;return f;}
  ShadowProbe probe;
  Root shadow=shadow_attributes(p.get(),&probe);
- if(!shadow){
-  static uint64_t last_miss_ms=0;
+ bool valid_shadow=false;
+ if(shadow){
+  try{valid_shadow=object_is_class(shadow.get(),"Holoholo.Rpc.ShadowAttributesProto",shadow_attributes_class());}catch(const Failure&){}
+ }
+ if(!shadow||!valid_shadow){
+  static uint64_t last_shadow_warn_ms=0;
   const uint64_t now=clock_ms();
-  if(!last_miss_ms||now<last_miss_ms||now-last_miss_ms>=3000){
-   last_miss_ms=now;
+  if(!last_shadow_warn_ms||now<last_shadow_warn_ms||now-last_shadow_warn_ms>=5000){
+   last_shadow_warn_ms=now;
    std::string class_name="unknown";
    try{class_name=typename_of(fn<void*(*)(void*)>(boot.meta.class_get_type)(klass(p.get())));}catch(const Failure&){}
    const char *getter_state=!env.shadow_getter?"absent":probe.getter_failed?"error":probe.getter_null?"null":"returned";
    const char *field_state=!env.shadow_field?"absent":probe.field_failed?"error":probe.field_null?"null":"returned";
    const char *offset_state=probe.offset_rejected?"rejected":probe.offset_null?"null":"read";
-   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify",
-       "Shadow lookup miss id=%llu pokemon=%p class=%s getter=%s field=%s shadow_field=%p offset_0x%zx_raw=%p offset=%s",
-       (unsigned long long)f.id,p.get(),class_name.c_str(),getter_state,field_state,env.shadow_field,
+   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify",
+       "ShadowAttributesProto unavailable id=%llu pokemon=%p class=%s shadow=%p getter=%s field=%s offset_0x%zx_raw=%p offset=%s; using getter/alignment state and zero cost estimates",
+       (unsigned long long)f.id,p.get(),class_name.c_str(),shadow.get(),getter_state,field_state,
        kPokemonShadowOffset,probe.offset_raw,offset_state);
   }
-  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Skipping id=%llu: shadow_ is null",(unsigned long long)f.id);
-  if(skip)skip->shadow_null=true;
-  f.shadow=false;return f;
  }
  void *buddy_args[]={&f.id};f.buddy=boxed<bool>(call(env.buddy.get(),"GetIsBuddy",1,buddy_args),"System.Boolean");
  void *gm_args[]={env.gm.get()};f.family=enum_box(call(p.get(),"GetFamilyId",1,gm_args));
  f.attack=field<int>(p.get(),"individualAttack_","System.Int32");f.defense=field<int>(p.get(),"individualDefense_","System.Int32");f.stamina=field<int>(p.get(),"individualStamina_","System.Int32");
- void *shadow_class=klass(shadow.get());
- if(!shadow_class){if(skip)skip->filtered=true;f.shadow=false;return f;}
- if(!object_is_class(shadow.get(),"Holoholo.Rpc.ShadowAttributesProto",shadow_attributes_class())){
-  std::string actual=object_type_name(shadow.get());
-  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Skipping id=%llu: expected Holoholo.Rpc.ShadowAttributesProto, got %s",(unsigned long long)f.id,actual.c_str());
-  if(skip){skip->filtered=true;skip->shadow_wrong_type=true;}
-  f.shadow=false;return f;
+ if(valid_shadow){
+  int64_t dust=-1,candy=-1;bool g1=false,g2=false;std::string n1,n2;
+  const bool has_dust=read_cost(shadow.get(),"PurificationStardustNeeded",kShadowDustOffset,dust,g1,n1)&&dust>=0&&dust<=pgr_purify::kMaxReserve;
+  const bool has_candy=read_cost(shadow.get(),"PurificationCandyNeeded",kShadowCandyOffset,candy,g2,n2)&&candy>=0&&candy<=pgr_purify::kMaxReserve;
+  if(has_dust)f.dust_cost=dust;
+  if(has_candy)f.candy_cost=candy;
  }
- const char *shadow_type_error=nullptr;(void)shadow_type_error;
- int64_t dust=-1,candy=-1;bool g1=false,g2=false;std::string n1,n2;
- bool dust_ok=read_cost(shadow.get(),"PurificationStardustNeeded",kShadowDustOffset,dust,g1,n1);
- bool candy_ok=read_cost(shadow.get(),"PurificationCandyNeeded",kShadowCandyOffset,candy,g2,n2);
- if(dust_ok&&dust>=0&&dust<=pgr_purify::kMaxReserve)f.dust_cost=dust;
- if(candy_ok&&candy>=0&&candy<=pgr_purify::kMaxReserve)f.candy_cost=candy;
  if(f.dust_cost<0||f.candy_cost<0){
-  __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Skipping id=%llu: purify cost unavailable (dust=%lld candy=%lld)",(unsigned long long)f.id,(long long)dust,(long long)candy);
-  f.dust_cost=-1;f.candy_cost=-1;
+  if(rules.min_dust==0&&rules.min_candy==0){
+   f.dust_cost=f.candy_cost=0;f.costs_known=false;
+   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Purify cost unreadable id=%llu; costs_known=false, game validates resources",(unsigned long long)f.id);
+  }else{
+   __android_log_print(ANDROID_LOG_WARN,"PGRazorPurify","Purify cost unavailable id=%llu with nonzero reserve",(unsigned long long)f.id);
+   f.dust_cost=-1;f.candy_cost=-1;
+  }
  }
  if(rules.skip_costume){
   f.costume=true;  // unreadable counts as protected
@@ -539,7 +607,7 @@ Facts gather(Root &p,const Rules &rules,GatherSkip *skip=nullptr){
  }
  return f;
 }
-bool same(const Facts &a,const Facts &b){return a.id==b.id&&a.family==b.family&&a.dust_cost==b.dust_cost&&a.candy_cost==b.candy_cost;}
+bool same(const Facts &a,const Facts &b){return a.id==b.id&&a.family==b.family&&a.dust_cost==b.dust_cost&&a.candy_cost==b.candy_cost&&a.costs_known==b.costs_known;}
 const char *verdict(const Facts &f,const Rules &r){return pgr_purify::reject_reason(f,r.skip_high_iv,r.skip_pvp,r.skip_costume);}
 
 // Sends one purify request and returns the (possibly null) promise the game gave back.
@@ -586,7 +654,7 @@ int purify_promise_status(Root &promise){
 // Confirmed once the bag shows the Pokemon is no longer Shadow.
 bool purified_now(uint64_t id){
  Root p=pokemon(id);if(!p)return false;
- return !boxed<bool>(call(p.get(),"get_IsShadowPokemon"),"System.Boolean");
+ return !shadow_state(p.get());
 }
 // Species name lookup for the bag-wide purifiable preview: bundled PvPoke table first (game names),
 // then #<dexId> when the species is unnamed or unknown.
@@ -605,6 +673,12 @@ std::string species_name_for_dex(int dex){
  }
  return "#"+std::to_string(dex);
 }
+std::string purified_label(const Facts &f){
+ std::string name=species_name_for_dex(f.species);
+ if(f.attack>=0&&f.defense>=0&&f.stamina>=0)
+  name+=" (IV "+std::to_string(f.attack)+"/"+std::to_string(f.defense)+"/"+std::to_string(f.stamina)+")";
+ return name;
+}
 // Expire timed-out unconfirmed ids and re-verify the rest against live Shadow state on scan.
 void refresh_uncertain(){
  const uint64_t now=clock_ms();
@@ -621,9 +695,10 @@ struct Batch {
  uint64_t token=0,tag_id=0,started=0,last_event=0,next=0,since=0;
  std::string tag,account,phase="idle";
  pgr_purify::BatchConfig cfg;Rules rules;
- Root rows,hold,promise;int total_rows=0,scan_index=0,index=0,skipped=0,shadow_null_skipped=0,filtered_skipped=0,completed=0;
- int64_t dust_cost=0,candy_cost=0;pgr_purify::Budget budget;
+ Root rows,hold,promise;int total_rows=0,scan_index=0,index=0,skipped=0,filtered_skipped=0,completed=0;
+ int64_t dust_cost=0,candy_cost=0;pgr_purify::Budget budget;bool costs_known=true;
  std::vector<Facts> candidates;std::set<uint64_t> seen;std::vector<std::string> details;
+ std::vector<std::string> purified;
  struct NameSummary {int count=0;int64_t dust=0,candy=0;};
  std::map<std::string,NameSummary> purifiable_by_name;
  std::map<std::string,std::vector<std::string>> skipped_by_name;
@@ -670,11 +745,17 @@ void publish(const std::string &phase,const std::string &message){
  batch.phase=phase;batch.last_event=clock_ms();
  std::string j="{\"kind\":\"batch-purify\",\"token\":"+std::to_string(batch.token)+",\"phase\":\""+phase+"\",\"message\":\""+escape(message)+"\",\"total\":"+std::to_string(batch.candidates.size())
   +",\"completed\":"+std::to_string(batch.completed)+",\"skipped\":"+std::to_string(batch.skipped)
-  +",\"shadowNullSkipped\":"+std::to_string(batch.shadow_null_skipped)+",\"filteredSkipped\":"+std::to_string(batch.filtered_skipped)
-  +",\"elapsedMs\":"+std::to_string(batch.started?clock_ms()-batch.started:0)
-  +",\"dustCost\":"+std::to_string(batch.dust_cost)+",\"candyCost\":"+std::to_string(batch.candy_cost)
-  +",\"purifiable\":[";
+  +",\"filteredSkipped\":"+std::to_string(batch.filtered_skipped)
+  +",\"elapsedMs\":"+std::to_string(batch.started?clock_ms()-batch.started:0);
+ if(batch.costs_known)j+=",\"dustCost\":"+std::to_string(batch.dust_cost)+",\"candyCost\":"+std::to_string(batch.candy_cost);
+ j+=",\"purified_list\":[";
  bool first=true;
+ for(const auto &name:batch.purified){
+  if(!first)j+=",";first=false;
+  j+="\""+escape(name)+"\"";
+ }
+ j+="],\"purifiable\":[";
+ first=true;
  for(const auto &kv:batch.purifiable_by_name){
   if(!first)j+=",";first=false;
   j+="{\"name\":\""+escape(kv.first)+"\",\"count\":"+std::to_string(kv.second.count)
@@ -692,7 +773,7 @@ void publish(const std::string &phase,const std::string &message){
 bool active(){return batch.phase=="scanning"||batch.phase=="ready"||batch.phase=="running";}
 void prepare(const pgr_purify::BatchConfig &cmd){
  batch=Batch{};batch.token=cmd.token;batch.cfg=cmd;batch.tag=cmd.tag;
- batch.rules={cmd.skip_high_iv,cmd.skip_pvp,cmd.skip_costume,0};
+ batch.rules={cmd.skip_high_iv,cmd.skip_pvp,cmd.skip_costume,0,cmd.min_dust,cmd.min_candy};
  require(!cmd.remove_tag,"Tag removal after purify is not implemented; turn off Remove tag");
  open_env();batch.account=env.account;
  if(!cmd.tag.empty()){
@@ -744,10 +825,9 @@ void scan(){
    __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip index=%d: null or non-PokemonProto entry",batch.scan_index);continue;}
   GatherSkip skip;Facts f=gather(row,batch.rules,&skip);
   const std::string name=species_name_for_dex(f.species);
-  if(skip.wrong_type||skip.shadow_null||skip.filtered){
-   if(skip.shadow_null)++batch.shadow_null_skipped;else ++batch.filtered_skipped;
-   ++batch.skipped;
-   const char *why=skip.wrong_type?"not PokemonProto":skip.shadow_null?"shadow_ is null":skip.shadow_wrong_type?"shadow_ is not ShadowAttributesProto":"filtered";
+  if(skip.wrong_type||skip.filtered){
+   ++batch.filtered_skipped;++batch.skipped;
+   const char *why=skip.wrong_type?"not PokemonProto":"filtered";
    add_skip_reason(name,why);
    __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu name=%s %s",(unsigned long long)f.id,name.c_str(),why);continue;
   }
@@ -768,16 +848,20 @@ void scan(){
    if(batch.details.size()<24)batch.details.push_back(name+": "+why);
    __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Preview skip id=%llu name=%s %s",(unsigned long long)f.id,name.c_str(),why);continue;
   }
-  batch.candidates.push_back(f);batch.dust_cost+=f.dust_cost;batch.candy_cost+=f.candy_cost;
+  batch.candidates.push_back(f);
+  if(f.costs_known){batch.dust_cost+=f.dust_cost;batch.candy_cost+=f.candy_cost;}
+  else batch.costs_known=false;
   Batch::NameSummary &summary=batch.purifiable_by_name[name];
-  ++summary.count;summary.dust+=f.dust_cost;summary.candy+=f.candy_cost;
+  ++summary.count;
+  if(f.costs_known){summary.dust+=f.dust_cost;summary.candy+=f.candy_cost;}
  }
  if(batch.scan_index>=batch.total_rows){
   batch.rows.reset();batch.hold.reset();
   std::string summary=batch_preview_text();
+  if(!batch.costs_known)summary+="; some purification costs are unavailable and the game will validate resources";
   const std::string names=batch_preview_names_json();
-  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","BagScan purifiable=%s candidates=%d skipped=%d shadowNull=%d details=%s",
-      names.c_str(),int(batch.candidates.size()),batch.skipped,batch.shadow_null_skipped,summary.c_str());
+  __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","BagScan purifiable=%s candidates=%d skipped=%d costsKnown=%d details=%s",
+      names.c_str(),int(batch.candidates.size()),batch.skipped,batch.costs_known?1:0,summary.c_str());
   publish("ready",summary);
  }else if(clock_ms()>batch.last_event+1000)publish("scanning","Checking Shadow Pokemon, Stardust and candy");
 }
@@ -795,10 +879,10 @@ void start_request(){
   publish("running","Skipped: not PokemonProto (got "+actual+")");return;
  }
  GatherSkip skip;Facts fresh=gather(current,batch.rules,&skip);
- if(skip.wrong_type||skip.shadow_null||skip.filtered){
-  if(skip.shadow_null)++batch.shadow_null_skipped;else ++batch.filtered_skipped;
+ if(skip.wrong_type||skip.filtered){
+  ++batch.filtered_skipped;
   ++batch.skipped;
-  const char *why=skip.wrong_type?"not PokemonProto":skip.shadow_null?"shadow_ is null":skip.shadow_wrong_type?"shadow_ is not ShadowAttributesProto":"filtered";
+  const char *why=skip.wrong_type?"not PokemonProto":"filtered";
   __android_log_print(ANDROID_LOG_INFO,"PGRazorPurify","Execute skip id=%llu %s",(unsigned long long)expected.id,why);
   publish("running",std::string("Skipped: ")+why);return;
  }
@@ -819,22 +903,28 @@ void poll_request(){
   publish("running","Skipped: game reports Pokemon is not Shadow");return;
  }
  if(purified_now(batch.sending.id)){
+  const std::string label=purified_label(batch.sending);
+  constexpr size_t kMaxPurified=500;
+  if(batch.purified.size()<kMaxPurified)batch.purified.push_back(label);
   clear_uncertain(batch.sending.id);batch.promise.reset();batch.pending=false;++batch.completed;
-  publish(batch.canceled?"stopped":"running",batch.canceled?"Stopped after the in-flight purify":"Purify confirmed in inventory");return;
+  publish(batch.canceled?"stopped":"running",
+      batch.canceled?("Stopped after the in-flight purify: "+label):("Purify confirmed in inventory: "+label));return;
  }
  require(clock_ms()<batch.since+kConfirmMs,"purify not confirmed; inspect Pokemon before retrying");
 }
 
 // ---------- Auto-Purify ----------
 struct Auto {
- uint64_t next=0,since=0,id=0;std::string status,account;Root hold,promise;int total=0,index=0;bool pending=false,faulted=false;
+ uint64_t next=0,since=0,id=0;std::string status,account;Root hold,promise;int total=0,index=0;bool pending=false,faulted=false;Facts sending;
 };
 Auto autop;
-void auto_status(const std::string &phase,const std::string &message){
+void auto_status(const std::string &phase,const std::string &message,const std::string &purified={}){
  if(autop.status==phase+message)return;autop.status=phase+message;
- emit("auto-purify","{\"kind\":\"auto-purify\",\"phase\":\""+phase+"\",\"message\":\""+escape(message)+"\"}");
+ std::string j="{\"kind\":\"auto-purify\",\"phase\":\""+phase+"\",\"message\":\""+escape(message)+"\"";
+ if(!purified.empty())j+=",\"purified_list\":[\""+escape(purified)+"\"]";
+ j+="}";emit("auto-purify",j);
 }
-void auto_reset(){autop.hold.reset();autop.promise.reset();autop.pending=false;autop.total=autop.index=0;}
+void auto_reset(){autop.hold.reset();autop.promise.reset();autop.pending=false;autop.total=autop.index=0;autop.sending=Facts{};}
 void auto_tick(const Permission &p){
  const uint64_t now=clock_ms();
  if(!p.auto_ok){if(!autop.pending)auto_reset();autop.faulted=autop.faulted&&p.autop.allowed;return;}
@@ -847,13 +937,17 @@ void auto_tick(const Permission &p){
        purify_status,(unsigned long long)autop.id);
    clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Skipped: game reports Pokemon is not Shadow");return;
   }
-  if(purified_now(autop.id)){clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;auto_status("running","Purified a Shadow Pokemon");return;}
+  if(purified_now(autop.id)){
+   const std::string label=purified_label(autop.sending);
+   clear_uncertain(autop.id);auto_reset();autop.next=now+kPaceMs*2;
+   auto_status("running","Auto-purified "+label,label);return;
+  }
   require(now<autop.since+kConfirmMs,"auto-purify not confirmed; inspect Pokemon");return;
  }
  if(now<autop.next||pgr_evolve_transfer_busy()||pgr_evolution_busy())return;
  open_env();
  if(autop.account!=env.account){autop.account=env.account;auto_reset();}
- Rules rules{p.autop.skip_high_iv,p.autop.skip_pvp,true,0};
+ Rules rules{p.autop.skip_high_iv,p.autop.skip_pvp,true,0,p.autop.min_dust,p.autop.min_candy};
  if(!autop.hold){
   Root all(call(env.bag.get(),"get_AllPokemon"));require(bool(all),"Pokemon storage list unavailable");
   void *k=klass(all.get());const int n=boxed<int>(invoke(method(k,"get_Count",0),all.get()),"System.Int32");require(n>=0&&n<=30000,"Pokemon storage size");
@@ -878,8 +972,8 @@ void auto_tick(const Permission &p){
   if(!f.shadow||verdict(f,rules))continue;
   pgr_purify::Budget one;if(!one.reserve(f,dust,candy_stock(f.family),p.autop.min_dust,p.autop.min_candy))continue;
   if(!permission().auto_ok)return;
-  autop.id=f.id;autop.since=now;mark_uncertain(f.id);
-  autop.promise=send_purify(row);autop.pending=true;auto_status("running","Auto-purifying a Shadow Pokemon");return;
+  autop.id=f.id;autop.sending=f;autop.since=now;mark_uncertain(f.id);
+  autop.promise=send_purify(row);autop.pending=true;auto_status("running","Auto-purifying "+species_name_for_dex(f.species));return;
  }
  if(autop.index>=autop.total){auto_reset();autop.next=now+kAutoIdleMs;auto_status("idle","No eligible Shadow Pokemon to purify");}
 }
@@ -911,7 +1005,11 @@ void pgr_purify_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
   }
   if(p.batch_ok&&!batch.canceled&&active()){
    if(batch.phase=="scanning"){scan();return;}
-   if(p.batch.mode==2&&batch.phase=="ready"){batch.started=clock_ms();publish("running","Starting batch");}
+   if(p.batch.mode==2&&batch.phase=="ready"){
+    batch.started=clock_ms();
+    batch.purifiable_by_name.clear();batch.skipped_by_name.clear();batch.details.clear();batch.purified.clear();
+    publish("running","Starting batch");
+   }
    if(batch.phase=="running"&&authorized(p)&&clock_ms()>=batch.next)start_request();
    return;
   }
