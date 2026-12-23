@@ -38,6 +38,7 @@ public final class BatchPurifySettings {
     private static String message="Choose options, then preview the batch.";
     private static long total,completed,skipped,elapsedMs;
     private static long dustCost=-1,candyCost=-1;
+    private static List<String> purifiedLines=new ArrayList<>();
     private static List<String> purifiableLines=new ArrayList<>();
     private static List<String> skipLines=new ArrayList<>();
 
@@ -72,6 +73,7 @@ public final class BatchPurifySettings {
             if(eventCompleted>eventTotal)return;
             long eventDust=optionalNonnegative(event,"dustCost");
             long eventCandy=optionalNonnegative(event,"candyCost");
+            List<String> eventPurified=parsePurified(event);
             List<String> eventPurifiable=parsePurifiable(event);
             List<String> eventSkips=parseSkips(event);
             synchronized(LOCK) {
@@ -87,7 +89,7 @@ public final class BatchPurifySettings {
                 }
                 total=eventTotal;completed=eventCompleted;skipped=eventSkipped;elapsedMs=eventElapsed;
                 dustCost=eventDust;candyCost=eventCandy;
-                purifiableLines=eventPurifiable;skipLines=eventSkips;
+                purifiedLines=eventPurified;purifiableLines=eventPurifiable;skipLines=eventSkips;
                 if("done".equals(phase)||"stopped".equals(phase)||"error".equals(phase))mode=0;
             }
         } catch(Exception ignored) {}
@@ -122,6 +124,23 @@ public final class BatchPurifySettings {
     }
     private static long optionalNonnegative(JSONObject event,String key) throws Exception {
         return event.has(key)?nonnegative(event,key):-1;
+    }
+    /** Parses the names purified during the current run. */
+    private static List<String> parsePurified(JSONObject event) throws Exception {
+        List<String> out=new ArrayList<>();
+        if(!event.has("purified_list"))return out;
+        Object raw=event.get("purified_list");
+        if(!(raw instanceof JSONArray))throw new IllegalArgumentException("purified_list");
+        JSONArray array=(JSONArray)raw;
+        if(array.length()>500)throw new IllegalArgumentException("purified_list");
+        for(int i=0;i<array.length();i++) {
+            Object value=array.get(i);
+            if(!(value instanceof String))throw new IllegalArgumentException("purified_list");
+            String name=(String)value;
+            if(name.isEmpty()||name.length()>200)throw new IllegalArgumentException("purified_list");
+            out.add(name);
+        }
+        return out;
     }
     /** Parses the preview purifiable summary; malformed entries reject the whole event. */
     private static List<String> parsePurifiable(JSONObject event) throws Exception {
@@ -159,6 +178,7 @@ public final class BatchPurifySettings {
             String name=strictString(item,"name");
             String reason=strictString(item,"reason");
             if(name.isEmpty()||name.length()>120||reason.length()>500)throw new IllegalArgumentException("skipReasons");
+            if(reason.length()>80)reason=reason.substring(0,77)+"...";
             out.add(name+" ("+reason+")");
         }
         return out;
@@ -170,10 +190,13 @@ public final class BatchPurifySettings {
     private static boolean busy() {
         return "scanning".equals(phase)||"running".equals(phase)||"stopping".equals(phase);
     }
+    private static void clearResults() {
+        purifiedLines=new ArrayList<>();purifiableLines=new ArrayList<>();skipLines=new ArrayList<>();
+    }
     private static void invalidate() {
         token=0;mode=0;phase="idle";message="Choose options, then preview the batch.";
         total=completed=skipped=elapsedMs=0;dustCost=candyCost=-1;
-        purifiableLines=new ArrayList<>();skipLines=new ArrayList<>();
+        clearResults();
     }
     private static long freshToken() {
         if(nextToken==Long.MAX_VALUE)nextToken=1;
@@ -253,7 +276,7 @@ public final class BatchPurifySettings {
         Button stop=new Button(ui);stop.setAllCaps(false);stop.setText("Stop (current purification may finish)");body.addView(stop);
         ScrollView scroll=new ScrollView(ui);scroll.addView(body);
         AlertDialog dialog=new AlertDialog.Builder(ui).setTitle("Batch purify").setView(scroll)
-            .setPositiveButton("Close",null).create();
+            .setPositiveButton("Close",null).setNegativeButton("Clear",null).create();
         Handler handler=new Handler(Looper.getMainLooper());
         EditText[] fields={tagInput,max,dust,candy};
         CheckBox[] boxes={remove,highIv,pvp,costume};
@@ -309,7 +332,7 @@ public final class BatchPurifySettings {
                 .setNegativeButton("Cancel",null).setPositiveButton("Start batch",(d,which)->{
                     synchronized(LOCK) {
                         if(token==expectedToken&&mode==1&&"ready".equals(phase)&&total>0) {
-                            mode=2;phase="running";message="Starting batch...";
+                            mode=2;phase="running";message="Starting batch...";clearResults();
                         }
                     }
                     refreshControls(status,fields,boxes,preview,start,stop);
@@ -325,8 +348,14 @@ public final class BatchPurifySettings {
             }
             refreshControls(status,fields,boxes,preview,start,stop);
         });
-        DialogLifecycle.bind(activity,dialog,()->handler.removeCallbacks(refresh));
+        DialogLifecycle.bind(activity,dialog,()->{handler.removeCallbacks(refresh);synchronized(LOCK){clearResults();}});
         dialog.setOnShowListener(d->{Theme.style(body);Theme.chrome(dialog);
+            Button clear=dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if(clear!=null)clear.setOnClickListener(v->{
+                synchronized(LOCK){clearResults();}
+                refreshControls(status,fields,boxes,preview,start,stop);
+            });
+            synchronized(LOCK){clearResults();}
             handler.post(refresh);
         });
         dialog.show();
@@ -356,10 +385,13 @@ public final class BatchPurifySettings {
     private static String summary() {
         String shownPhase=phase.substring(0,1).toUpperCase(Locale.US)+phase.substring(1);
         long seconds=elapsedMs/1000;
-        String text=shownPhase+": "+message+"\nEligible: "+total+"   Completed: "+completed
-            +"   Skipped: "+skipped+"\nTime: "+String.format(Locale.US,"%d:%02d",seconds/60,seconds%60);
-        if(!purifiableLines.isEmpty())text+="\nPurifiable: "+capped(purifiableLines,12);
-        if(!skipLines.isEmpty())text+="\nSkipped: "+capped(skipLines,12);
-        return text;
+        StringBuilder text=new StringBuilder();
+        text.append(shownPhase).append(": ").append(message).append("\nEligible: ").append(total)
+            .append("   Completed: ").append(completed).append("   Skipped: ").append(skipped)
+            .append("\nTime: ").append(String.format(Locale.US,"%d:%02d",seconds/60,seconds%60));
+        if(!purifiedLines.isEmpty())text.append("\nPurified: ").append(capped(purifiedLines,20));
+        if(!purifiableLines.isEmpty())text.append("\nReady: ").append(capped(purifiableLines,12));
+        if(!skipLines.isEmpty())text.append("\nSkipped: ").append(capped(skipLines,3));
+        return text.toString();
     }
 }
