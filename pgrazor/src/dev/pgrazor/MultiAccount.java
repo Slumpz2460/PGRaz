@@ -237,6 +237,8 @@ public final class MultiAccount {
             if (kind == Kind.RAID) {
                 raidStarted = System.currentTimeMillis();
                 raidAccounts = order.size();
+                java.io.File current = Control.currentLog();
+                RaidRunLog.clear(current == null ? null : current.getParentFile());
                 openRaidLog();
             }
             index = 0; cooldownMode = cooldownMode(k); running = true; endedAt = 0; AccountSwitcher.cancel(OWNER);
