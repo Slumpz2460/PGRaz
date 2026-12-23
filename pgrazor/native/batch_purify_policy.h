@@ -106,22 +106,30 @@ inline bool high_iv(int attack,int defense,int stamina) {
 inline const char *reject_reason(const Facts &f,bool skip_high_iv,bool skip_pvp,bool skip_costume) {
     if(f.id==0)return "Missing inventory ID";
     if(f.uncertain)return "Earlier purify outcome unconfirmed";
-    if(!f.tagged)return "No longer tagged";
+    if(!f.tagged)return "Tag mismatch";
     if(f.is_egg)return "Egg";
     if(!f.shadow||f.purified)return "Not a Shadow Pokemon";
-    if(f.favorite)return "Favorite";
+    if(f.favorite)return "Favorite/starred";
     if(f.unavailable)return "Unavailable Pokemon";
     if(f.component)return "Fusion component";
     if(f.fused)return "Fused Pokemon";
     if(f.training)return "Actively training";
     if(f.escrow)return "Reserved for trade";
-    if(f.deployed)return "Deployed defender";
-    if(f.buddy)return "Current buddy";
+    if(f.deployed)return "Deployed/gym";
+    if(f.buddy)return "Buddy";
     if(f.dust_cost<0||f.candy_cost<0||f.family<=0)return "Purify cost unavailable";
-    if(skip_costume&&f.costume)return "Costume Pokemon";
+    if(skip_costume&&f.costume)return "Costume";
     if(skip_high_iv&&high_iv(f.attack,f.defense,f.stamina))return "High IV";
-    if(skip_pvp&&f.pvp_keep)return "PvP-relevant";
+    if(skip_pvp&&f.pvp_keep)return "PvP";
     return nullptr;
+}
+
+// User-facing label for a PurifyPokemonOutProto status. Numeric status stays in logs.
+inline std::string purify_status_reason(int status) {
+    if(status==1)return "Success";
+    if(status==3)return "Insufficient candy/dust or declined (status 3)";
+    if(status==6)return "Game reports Pokemon is not Shadow";
+    return "Game declined purify (status "+std::to_string(status)+")";
 }
 
 // Running cost of one preview or run: stock minus reserve must cover every reserved purification.
@@ -142,6 +150,23 @@ struct Budget {
         return true;
     }
 };
+
+// Explains why a reserve failed. Exact shortfalls appear only when costs are known.
+inline std::string reserve_shortfall_reason(const Facts &f,const Budget &used,
+        int64_t dust_stock,int64_t candy_stock,int64_t min_dust,int64_t min_candy) {
+    const char *generic="Stardust or candy would fall below the reserve";
+    if(!f.costs_known||f.family<=0||f.dust_cost<0||f.candy_cost<0||dust_stock<0||candy_stock<0)return generic;
+    if(min_dust<0||min_dust>kMaxReserve||min_candy<0||min_candy>kMaxReserve)return generic;
+    const auto it=used.candy.find(f.family);
+    const int64_t candy_used=it==used.candy.end()?0:it->second;
+    const int64_t dust_short=used.dust+f.dust_cost+min_dust-dust_stock;
+    const int64_t candy_short=candy_used+f.candy_cost+min_candy-candy_stock;
+    if(dust_short<=0&&candy_short<=0)return generic;
+    std::string out;
+    if(dust_short>0)out="Stardust short by "+std::to_string(dust_short);
+    if(candy_short>0){if(!out.empty())out+="; ";out+="Candy short by "+std::to_string(candy_short);}
+    return out;
+}
 
 }  // namespace pgr_purify
 
