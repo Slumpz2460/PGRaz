@@ -34,6 +34,8 @@ void sleep_ms(int ms) {
 
 void pgr_smart_battle_prepare(uint64_t, const PgrSharedMetadataOutput *) {}
 int pgr_smart_battle_pick_charge(void *const *, const bool *, int, int) { return -2; }
+int pgr_smart_battle_pick_charge_gbl(void *const *, const bool *, int) { return -2; }
+int pgr_smart_battle_shield_gbl(void *const *, int, int) { return -1; }
 int pgr_smart_battle_telemetry(PgrGblTelemetry *out) {
     if (!out || out->version != 1 || out->size != sizeof(PgrGblTelemetry)) return -1;
     *out = PgrGblTelemetry{};
@@ -106,6 +108,61 @@ int main() {
     pgr_gbl::tick(1, nullptr);
     assert(callback_count == 2);
     assert(last_action == pgr_gbl::Action::SHIELD_YES && last_action_token == 101);
+
+    // Charged attack triggers as soon as energy meets the known move cost, even when the
+    // kPvp policy holds (-1) or the move table is unknown (-2).
+    pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 104);
+    callback_count = 0;
+    telemetry.incoming_charged_id = 0;
+    telemetry.shield_choice = -1;
+    telemetry.energy = 40;
+    telemetry.charge_choice = -1;
+    telemetry.active_charge_energy[0] = 35;
+    telemetry.active_charge_energy[1] = 60;
+    pgr_gbl::tick(1, nullptr);
+    assert(callback_count == 1);
+    assert(last_action == pgr_gbl::Action::CHARGE_1 && last_action_token == 104);
+
+    // Unknown move costs: 33+ energy still triggers a charged button scan.
+    pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 105);
+    callback_count = 0;
+    telemetry.energy = 35;
+    telemetry.charge_choice = -2;
+    telemetry.active_charge_energy[0] = 0;
+    telemetry.active_charge_energy[1] = 0;
+    pgr_gbl::tick(1, nullptr);
+    assert(callback_count == 1);
+    assert(last_action == pgr_gbl::Action::CHARGE_1 && last_action_token == 105);
+
+    // SCHEDULED win sets use the same charged attack wiring; loss sets do not.
+    pgr_gbl::set_scheduled_win(true);
+    pgr_gbl::set_mode(pgr_gbl::Mode::SCHEDULED, 106);
+    callback_count = 0;
+    pgr_gbl::tick(1, nullptr);
+    assert(callback_count == 1);
+    assert(last_action == pgr_gbl::Action::CHARGE_1 && last_action_token == 106);
+
+    // Protect Shields toggle OFF: the incoming prompt never triggers a shield tap.
+    pgr_gbl::set_shield_policy(false);
+    pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 107);
+    callback_count = 0;
+    telemetry.energy = 0;
+    telemetry.charge_choice = -1;
+    telemetry.active_charge_energy[0] = 35;
+    telemetry.active_charge_energy[1] = 60;
+    telemetry.incoming_charged_id = 77;
+    telemetry.shield_choice = 1;
+    telemetry.shields = 1;
+    pgr_gbl::tick(1, nullptr);
+    assert(last_action != pgr_gbl::Action::SHIELD_YES && last_action != pgr_gbl::Action::SHIELD_NO);
+    pgr_gbl::set_shield_policy(true);
+    // shields=0: no shield tap even with the toggle ON.
+    telemetry.shields = 0;
+    telemetry.incoming_charged_id = 78;
+    pgr_gbl::tick(1, nullptr);
+    assert(last_action != pgr_gbl::Action::SHIELD_YES && last_action != pgr_gbl::Action::SHIELD_NO);
+    telemetry.shields = 1;
+    telemetry.incoming_charged_id = 0;
 
     // Changing the token cancels the old session immediately.
     pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 102);

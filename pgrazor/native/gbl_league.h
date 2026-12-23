@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,26 @@ inline std::string lower(std::string text) {
 
 inline uint32_t type_bit(int type) {
     return type >= 1 && type <= kTypeCount ? (uint32_t(1) << (type - 1)) : 0u;
+}
+
+inline bool contains_any(const std::string &text, std::initializer_list<const char *> needles) {
+    for (const char *needle : needles) {
+        if (needle && *needle && text.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// Localized standard-league words (English, German, Spanish, French, Italian, Portuguese, Japanese).
+inline int standard_tier(const std::string &lower_label) {
+    if (contains_any(lower_label, {"master", "meister", "maestra", "ma\xC3\xAEtre", "maitre", "maestro",
+                                   "\xE3\x83\x9E\xE3\x82\xB9\xE3\x82\xBF\xE3\x83\xBC"}))
+        return 3;
+    if (contains_any(lower_label, {"ultra", "hiperliga", "hyperliga", "ligue hyper", "ultra liga"}))
+        return 2;
+    if (contains_any(lower_label, {"great", "gro\xC3\x9F", "grosse", "superliga", "gran liga",
+                                   "grande liga", "ligue super"}))
+        return 1;
+    return 0;
 }
 
 struct LeagueInfo {
@@ -79,10 +100,11 @@ inline void parse_label_fallback(LeagueInfo &info) {
     if (s.empty()) return;
     if (!info.cp_cap_known && info.cp_cap <= 0) {
         const int parsed = parse_cp_cap(info.label);
+        const int tier = standard_tier(s);
         if (parsed > 0) info.cp_cap = parsed;
-        else if (s.find("master") != std::string::npos) info.cp_cap = 0;
-        else if (s.find("ultra") != std::string::npos) info.cp_cap = 2500;
-        else if (s.find("great") != std::string::npos) info.cp_cap = 1500;
+        else if (tier == 3) info.cp_cap = 0;
+        else if (tier == 2) info.cp_cap = 2500;
+        else if (tier == 1) info.cp_cap = 1500;
     }
     if (!info.rules_from_metadata && s.find("mega") != std::string::npos) info.mega_allowed = true;
     // Cup type allow/ban hints are only a fallback: type words in the label name the cup.
@@ -109,11 +131,12 @@ inline void parse_label_fallback(LeagueInfo &info) {
 // the live rule tier (no-cap Master > Ultra > Great), with any other open cup still selectable.
 inline int league_priority(const LeagueInfo &info) {
     const std::string s = lower(info.label);
+    const int standard = standard_tier(s);
     int tier = 0;
-    if (info.cp_cap <= 0 && s.find("master") != std::string::npos) tier = 30;
-    else if (s.find("master") != std::string::npos) tier = 30;
-    else if (s.find("ultra") != std::string::npos) tier = 20;
-    else if (s.find("great") != std::string::npos) tier = 10;
+    if (info.cp_cap <= 0 && standard == 3) tier = 30;
+    else if (standard == 3) tier = 30;
+    else if (standard == 2) tier = 20;
+    else if (standard == 1) tier = 10;
     else if (info.cp_cap <= 0) tier = 25;  // uncapped live league/cup
     else if (info.cp_cap >= 2500) tier = 18;
     else if (info.cp_cap >= 1500) tier = 9;
@@ -134,6 +157,88 @@ inline int pick_league(const LeagueInfo *leagues, int count) {
     for (int i = 0; i < count; ++i) {
         const LeagueInfo &l = leagues[i];
         if (l.locked || l.future || !l.interactable) continue;
+        if (best < 0 || l.priority > leagues[best].priority ||
+            (l.priority == leagues[best].priority &&
+             (l.cp_cap > leagues[best].cp_cap ||
+              (l.cp_cap == leagues[best].cp_cap && l.label < leagues[best].label)))) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+// League tabs shown in the Auto PvP / Batch GBL modal. AUTO keeps the rotation pick.
+enum class LeagueTab : int {
+    AUTO = 0,
+    GREAT = 1,
+    ULTRA = 2,
+    MASTER = 3,
+    CUP = 4,
+};
+
+inline LeagueTab parse_league_tab(const std::string &raw) {
+    const std::string s = lower(raw);
+    if (s == "great" || s == "gbl" || s == "1") return LeagueTab::GREAT;
+    if (s == "ultra" || s == "ubl" || s == "2") return LeagueTab::ULTRA;
+    if (s == "master" || s == "mbl" || s == "3") return LeagueTab::MASTER;
+    if (s == "cup" || s == "event" || s == "cup/event" || s == "cup_event" || s == "4")
+        return LeagueTab::CUP;
+    return LeagueTab::AUTO;
+}
+
+inline const char *league_tab_name(LeagueTab tab) {
+    switch (tab) {
+        case LeagueTab::GREAT: return "great";
+        case LeagueTab::ULTRA: return "ultra";
+        case LeagueTab::MASTER: return "master";
+        case LeagueTab::CUP: return "cup";
+        default: return "auto";
+    }
+}
+
+// A cup/event is a non-standard league: Holiday Cup, Mega Edition, seasonal cups, Remix,
+// Premier/Little/Classic variants, or any league with metadata type/species rules or a
+// non-standard CP cap.
+inline bool is_cup_or_event(const LeagueInfo &info) {
+    const std::string s = lower(info.label);
+    if (contains_any(s, {"cup", "copa", "coupe", "pokal", "holiday", "edition", "event",
+                         "remix", "little", "premier", "classic", "championship", "festival",
+                         "bash", "challenge"}))
+        return true;
+    if (info.allowed_mask || info.banned_mask || !info.banned_species.empty() ||
+        !info.banned_forms.empty() || info.unique_species)
+        return true;
+    if (info.cp_cap > 0 && info.cp_cap != 1500 && info.cp_cap != 2500) return true;
+    return false;
+}
+
+inline LeagueTab league_tab_for(const LeagueInfo &info) {
+    if (is_cup_or_event(info)) return LeagueTab::CUP;
+    const int tier = standard_tier(lower(info.label));
+    if (tier == 3) return LeagueTab::MASTER;
+    if (tier == 2) return LeagueTab::ULTRA;
+    if (tier == 1) return LeagueTab::GREAT;
+    if (info.cp_cap <= 0) return LeagueTab::MASTER;
+    if (info.cp_cap <= 1500) return LeagueTab::GREAT;
+    if (info.cp_cap <= 2500) return LeagueTab::ULTRA;
+    return LeagueTab::CUP;
+}
+
+inline bool matches_tab(const LeagueInfo &info, LeagueTab tab) {
+    if (tab == LeagueTab::AUTO) return true;
+    return league_tab_for(info) == tab;
+}
+
+// Best open league for the chosen tab. AUTO uses the rotation priority; a specific tab
+// returns -1 when no open matching panel is visible (the caller scrolls/retries/pauses).
+inline int pick_league_for_tab(const LeagueInfo *leagues, int count, LeagueTab tab) {
+    if (!leagues || count <= 0) return -1;
+    if (tab == LeagueTab::AUTO) return pick_league(leagues, count);
+    int best = -1;
+    for (int i = 0; i < count; ++i) {
+        const LeagueInfo &l = leagues[i];
+        if (l.locked || l.future || !l.interactable) continue;
+        if (!matches_tab(l, tab)) continue;
         if (best < 0 || l.priority > leagues[best].priority ||
             (l.priority == leagues[best].priority &&
              (l.cp_cap > leagues[best].cp_cap ||
@@ -199,6 +304,7 @@ inline int pvp_iv_position(int species_index, int league, int attack, int defens
 }
 
 struct TeamCandidate {
+    std::string name;      // species nickname or default species name for party matching
     int species = 0;       // snapshot index for pvp_rank
     int dex_id = 0;        // game HoloPokemonId / pokedex number
     int form = 0;          // PokemonDisplayProto.Form value
@@ -292,6 +398,95 @@ inline int rank_team(const TeamCandidate *candidates, int count, const LeagueInf
     const int n = std::min<int>(out_cap, int(scored.size()));
     for (int i = 0; i < n; ++i) out[i] = scored[size_t(i)].second;
     return n;
+}
+
+// Per-league team selection preferences (persisted per account/profile by the modal).
+struct TeamPrefs {
+    int preferred_slot = 0;     // 0 any, 1..3 preferred battle-party slot for the lead pick
+    std::string preferred_name; // optional species/party name to prefer when eligible
+    bool auto_pick = true;      // false: keep the game's current party and just confirm
+};
+
+struct TeamPick {
+    int order[3] = {-1, -1, -1};
+    int count = 0;
+    bool paused = false;        // no valid party: pause safely instead of submitting
+    bool preferred_used = false;
+    std::string reason;         // short status reason for logs and the modal
+};
+
+inline bool team_name_matches(const TeamCandidate &c, const std::string &want) {
+    if (want.empty()) return false;
+    const std::string w = lower(want);
+    const std::string n = lower(c.name);
+    if (!n.empty() && (n == w || n.find(w) != std::string::npos)) return true;
+    if (c.dex_id > 0 && std::to_string(c.dex_id) == w) return true;
+    if (c.species > 0 && std::to_string(c.species) == w) return true;
+    return false;
+}
+
+// Picks the team for a league/cup. A preferred slot/name is honored only when that
+// Pokemon is eligible; otherwise the next valid ranked party is used and the reason is
+// returned. With no eligible party the result is paused=true (never an abort).
+inline TeamPick pick_team_for_league(const TeamCandidate *candidates, int count,
+                                     const LeagueInfo &league, const TeamPrefs &prefs) {
+    TeamPick out;
+    if (!candidates || count <= 0) {
+        out.paused = true;
+        out.reason = "no candidates";
+        return out;
+    }
+    if (!prefs.auto_pick) {
+        out.reason = "auto-pick off";
+        return out;
+    }
+    int ranked[3] = {-1, -1, -1};
+    const int n = rank_team(candidates, count, league, ranked, 3);
+    if (n <= 0) {
+        out.paused = true;
+        out.reason = std::string("no eligible party for ") +
+                     (league.label.empty() ? std::string("league") : league.label);
+        return out;
+    }
+    int preferred = -1;
+    if (!prefs.preferred_name.empty()) {
+        for (int i = 0; i < count; ++i) {
+            if (!team_name_matches(candidates[i], prefs.preferred_name)) continue;
+            const char *why = nullptr;
+            if (!eligible(candidates[i], league, &why)) {
+                out.reason = "preferred party ineligible: " + prefs.preferred_name + " (" +
+                             (why ? why : "not eligible") + ")";
+                continue;
+            }
+            preferred = i;
+            break;
+        }
+        if (preferred < 0 && out.reason.empty())
+            out.reason = "preferred party missing: " + prefs.preferred_name;
+    }
+    if (preferred >= 0) {
+        out.order[out.count++] = preferred;
+        out.preferred_used = true;
+        for (int i = 0; i < n && out.count < 3; ++i)
+            if (ranked[i] != preferred) out.order[out.count++] = ranked[i];
+    } else {
+        for (int i = 0; i < n; ++i) out.order[out.count++] = ranked[i];
+    }
+    if (out.count <= 0) {
+        out.paused = true;
+        if (out.reason.empty()) out.reason = "no valid party";
+        return out;
+    }
+    if (prefs.preferred_slot >= 1 && prefs.preferred_slot <= 3) {
+        const int target = std::min(prefs.preferred_slot - 1, out.count - 1);
+        if (target > 0) {
+            const int lead = out.order[0];
+            for (int i = 0; i < target; ++i) out.order[i] = out.order[i + 1];
+            out.order[target] = lead;
+        }
+    }
+    if (out.reason.empty()) out.reason = out.preferred_used ? "preferred party used" : "ranked";
+    return out;
 }
 
 // Best matching PvPoke league index for a live CP cap (Great 1500, Ultra 2500, Master uncapped).

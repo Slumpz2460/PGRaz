@@ -19,6 +19,10 @@ uint64_t stub_token = 0;
 bool stub_match_active = false;
 bool stub_scheduled_win = true;
 bool stub_shield = true;
+std::string stub_league = "auto";
+int stub_team_slot = 0;
+std::string stub_team_name;
+bool stub_auto_team = true;
 }  // namespace
 
 bool pgr_evolve_transfer_busy() { return false; }
@@ -42,6 +46,12 @@ uint64_t session_token() { return stub_token; }
 bool match_active() { return stub_match_active; }
 void set_scheduled_win(bool win) { stub_scheduled_win = win; }
 void set_shield_policy(bool enabled) { stub_shield = enabled; }
+void set_league_config(const char *league, int slot, const char *name, bool auto_team) noexcept {
+    stub_league = league ? league : "";
+    stub_team_slot = slot;
+    stub_team_name = name ? name : "";
+    stub_auto_team = auto_team;
+}
 void tick(uint64_t, const PgrSharedMetadataOutput *) noexcept { ++tick_calls; }
 }  // namespace pgr_gbl
 
@@ -119,8 +129,15 @@ int main() {
     assert(loaded.completed_sets == saved.completed_sets);
     assert(loaded.session_token == saved.session_token);
 
-    // Start a session and verify the busy-yield to pgr_purify_busy().
-    assert(pgr_gbl_start(dir, "acct-123", "20261223", 3, 1, 3, 777, "shield=1"));
+    // Start a session and verify option parsing plus the busy-yield to pgr_purify_busy().
+    assert(pgr_gbl_start(dir, "acct-123", "20261223", 3, 1, 3, 777,
+                         "{\"shield\":0,\"league\":\"great\",\"team_slot\":2,"
+                         "\"team_name\":\"Pikachu\",\"auto_team\":0}"));
+    assert(!stub_shield);
+    assert(stub_league == "great");
+    assert(stub_team_slot == 2);
+    assert(stub_team_name == "Pikachu");
+    assert(!stub_auto_team);
     assert(pgr_gbl_busy());
     assert(pgr_gbl::mode() == pgr_gbl::Mode::SCHEDULED);
     assert(pgr_gbl::session_token() == 777);

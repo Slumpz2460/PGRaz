@@ -108,6 +108,10 @@ final class GblOverlay extends LinearLayout {
         String scoreText = String.format(Locale.US, "W %d  ·  L %d", winsLosses[0], winsLosses[1]);
         if (!scoreText.contentEquals(score.getText())) score.setText(scoreText);
         String leagueText = GblActionBridge.leagueSummary();
+        String tabText = GblActionBridge.leagueTabLabel();
+        if (!tabText.isEmpty()) {
+            leagueText = "Tab: " + tabText + (leagueText.isEmpty() ? "" : " · " + leagueText);
+        }
         if (!leagueText.contentEquals(leagues.getText())) leagues.setText(leagueText);
 
         boolean running = GblActionBridge.running();

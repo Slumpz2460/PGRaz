@@ -45,6 +45,11 @@ bool busy();
 void set_scheduled_win(bool win);
 void set_shield_policy(bool enabled);
 
+// Per-league / per-cup navigation and team selection preferences (persisted by the modal).
+// league_tab: anything other than great/ultra/master/cup means AUTO rotation.
+void set_league_config(const char *league_tab, int team_slot, const char *team_name,
+                       bool auto_team) noexcept;
+
 // Invokes the registered callback only when `session_token` is the current live
 // token and the engine is not OFF. Returns false and drops stale callbacks.
 bool deliver_action(Action action, uint64_t session_token) noexcept;

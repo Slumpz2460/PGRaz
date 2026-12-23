@@ -21,6 +21,10 @@ enum { PGR_TACTICS_TRAINING = 0, PGR_TACTICS_ROCKET = 1, PGR_TACTICS_GYM = 2, PG
 // index to press, -1 to keep fast attacking for now, or -2 when it cannot be worked out (press the first
 // ready one, as before).
 int pgr_smart_battle_pick_charge(void *const *displays,const bool *ready,int count,int battle);
+// Auto PvP / Batch GBL variants: same battle_tactics kPvp choice and move pacing, but they
+// do not require the standalone Smart battling toggle to be ON. Return values are identical.
+int pgr_smart_battle_pick_charge_gbl(void *const *displays,const bool *ready,int count);
+int pgr_smart_battle_shield_gbl(void *const *displays,int count,int shields_left);
 // "Use a Protect Shield?": 1 use one, 0 keep it, -1 cannot be worked out (use one, as before).
 int pgr_smart_battle_shield(void *const *displays,int count,int shields_left,int battle);
 // A dodge cue: 1 dodge, 0 keep attacking, -1 cannot be worked out (dodge, as before).

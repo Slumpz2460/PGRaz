@@ -2,6 +2,7 @@
 #include "event_collector.h"
 #include <cmath>
 #include "../runtime_bootstrap.h"
+#include "../safe_text.h"
 #include "../runtime_metadata.h"
 #include "../hook_engine.h"
 #include <atomic>
@@ -86,12 +87,14 @@ bool read_bytes(const void *object,size_t offset,void *out,size_t bytes) {
 template<class T>bool read_field(const void *object,size_t offset,T &out){return read_bytes(object,offset,&out,sizeof(out));}
 bool exact(const void *object,const void *klass){const void *actual=nullptr;return object&&klass&&read_field(object,0,actual)&&actual==klass;}
 void read_key(void *object,size_t offset,char (&out)[97]) {
-  void *key=nullptr;if(!read_field(object,offset,key)||!exact(key,string_class)){std::strcpy(out,"<unknown>");return;}
+  out[0]='\0';
+  void *key=nullptr;if(!read_field(object,offset,key)||!exact(key,string_class)){pgr_text::copy(out,"<unknown>");return;}
   // Pinned IL2CPP String layout: length +0x10, UTF-16 data +0x14.
   // The private kernel pipe copy rejects unreadable data without signal handlers.
-  int32_t n=0;if(!read_field(key,PGR_GAME_EVENTS_EVENT_COLLECTOR_CPP_KEY_N_OFFSET,n)||n<0||n>96){std::strcpy(out,"<oversize>");return;}
-  uint16_t chars[96]{};if(n&&!read_bytes(key,PGR_GAME_EVENTS_EVENT_COLLECTOR_CPP_KEY_CHARS_OFFSET,chars,size_t(n)*2)){std::strcpy(out,"<unreadable>");return;}
+  int32_t n=0;if(!read_field(key,PGR_GAME_EVENTS_EVENT_COLLECTOR_CPP_KEY_N_OFFSET,n)||n<0||n>96){pgr_text::copy(out,"<oversize>");return;}
+  uint16_t chars[96]{};if(n&&!read_bytes(key,PGR_GAME_EVENTS_EVENT_COLLECTOR_CPP_KEY_CHARS_OFFSET,chars,size_t(n)*2)){pgr_text::copy(out,"<unreadable>");return;}
   for(int32_t i=0;i<n;++i){auto c=chars[i];out[i]=(c>=32&&c<=126&&c!='"'&&c!=92)?char(c):'_';}
+  out[n]='\0';
 }
 bool repeated(void *object,const RepeatedLayout &layout,void **array,int32_t *count) {
   if(!exact(object,layout.klass)||!read_field(object,PGR_GAME_EVENTS_EVENT_COLLECTOR_CPP_OBJECT_COUNT_OFFSET,*count)||*count<0||*count>64)return false;

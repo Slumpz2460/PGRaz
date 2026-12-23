@@ -170,6 +170,32 @@ int option_int(const std::string &options, const char *key, int fallback) {
     return negative ? -value : value;
 }
 
+std::string option_str(const std::string &options, const char *key, const std::string &fallback,
+                       size_t max_len = 64) {
+    if (!key || !*key) return fallback;
+    std::string quoted = std::string("\"") + key + "\"";
+    size_t at = options.find(quoted);
+    size_t skip = quoted.size();
+    if (at == std::string::npos) {
+        at = options.find(key);
+        skip = std::strlen(key);
+    }
+    if (at == std::string::npos) return fallback;
+    size_t pos = at + skip;
+    while (pos < options.size() && (options[pos] == ' ' || options[pos] == '\t')) ++pos;
+    if (pos >= options.size() || (options[pos] != '=' && options[pos] != ':')) return fallback;
+    ++pos;
+    while (pos < options.size() && (options[pos] == ' ' || options[pos] == '\t' || options[pos] == '"')) ++pos;
+    std::string out;
+    while (pos < options.size() && options[pos] != ',' && options[pos] != '}' &&
+           options[pos] != '"' && options[pos] != ' ' && options[pos] != '\t') {
+        if (options[pos] == '\\' && pos + 1 < options.size()) ++pos;
+        if (out.size() < max_len) out += options[pos];
+        ++pos;
+    }
+    return out.empty() ? fallback : out;
+}
+
 std::string state_path(const std::string &data_dir) {
     if (data_dir.empty()) return {};
     if (data_dir.back() == '/') return data_dir + kStateFile;
@@ -396,6 +422,13 @@ bool pgr_gbl_start_impl(const std::string &data_dir, const std::string &account_
     }
     int shield = option_int(options, "shield", option_int(options, "shield_policy", 1));
     if (shield != 0 && shield != 1) shield = 1;
+    const std::string league_tab = option_str(options, "league",
+                                              option_str(options, "leagueTab", "auto", 16), 16);
+    const int team_slot = option_int(options, "team_slot", option_int(options, "teamSlot", 0));
+    const std::string team_name = option_str(options, "team_name",
+                                             option_str(options, "teamName", "", 64), 64);
+    const int auto_team = option_int(options, "auto_team",
+                                     option_int(options, "autoTeam", option_int(options, "auto_pick_team", 1)));
 
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -438,6 +471,7 @@ bool pgr_gbl_start_impl(const std::string &data_dir, const std::string &account_
         g_session_active.store(true, std::memory_order_release);
     }
     pgr_gbl::set_shield_policy(shield != 0);
+    pgr_gbl::set_league_config(league_tab.c_str(), team_slot, team_name.c_str(), auto_team != 0);
     pgr_gbl::set_mode(static_cast<pgr_gbl::Mode>(mode), session_token);
     return true;
 }

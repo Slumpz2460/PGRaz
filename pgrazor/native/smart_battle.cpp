@@ -988,8 +988,9 @@ int pgr_smart_battle_pick_prompt(void *const *buttons,int count){
 }
 
 static const char *battle_name(int b){static const char *n[]={"training","rocket","gym","raid","max"};return pgr_tactics::valid_battle(b)?n[b]:"?";}
-int pgr_smart_battle_pick_charge(void *const *displays,const bool *ready,int count,int battle){
- if(!gate()||fill_only.load(std::memory_order_acquire)||!pgr_tactics::valid_battle(battle))return -2;
+static int pick_charge_impl(void *const *displays,const bool *ready,int count,int battle,bool need_gate){
+ if(need_gate&&(!gate()||fill_only.load(std::memory_order_acquire)))return -2;
+ if(!pgr_tactics::valid_battle(battle))return -2;
  if(!tables_ready()||!pf.k||!displays||!ready||count<=0||count>8){log_unknown("charge",!tables_ready()?"tables":!pf.k?"pokemon fields":"buttons");return -2;}
  try{
   SideInfo me,foe;const char *why=nullptr;if(!battle_sides(displays,count,me,foe,why)){log_unknown("charge",why);return -2;}
@@ -1026,9 +1027,16 @@ int pgr_smart_battle_pick_charge(void *const *displays,const bool *ready,int cou
  catch(...){log_tactic("e|native","{\"phase\":\"charge-error\",\"message\":\"native failure\"}");}
  return -2;
 }
+int pgr_smart_battle_pick_charge(void *const *displays,const bool *ready,int count,int battle){
+ return pick_charge_impl(displays,ready,count,battle,true);
+}
+int pgr_smart_battle_pick_charge_gbl(void *const *displays,const bool *ready,int count){
+ return pick_charge_impl(displays,ready,count,PGR_TACTICS_TRAINING,false);
+}
 
-int pgr_smart_battle_shield(void *const *displays,int count,int shields_left,int battle){
- if(!gate()||fill_only.load(std::memory_order_acquire)||!pgr_tactics::valid_battle(battle)||!pgr_tactics::tactics_for(pgr_tactics::Battle(battle)).shields||!tables_ready()||!pf.k||!displays||count<=0||count>8)return -1;
+static int shield_impl(void *const *displays,int count,int shields_left,int battle,bool need_gate){
+ if(need_gate&&(!gate()||fill_only.load(std::memory_order_acquire)))return -1;
+ if(!pgr_tactics::valid_battle(battle)||!pgr_tactics::tactics_for(pgr_tactics::Battle(battle)).shields||!tables_ready()||!pf.k||!displays||count<=0||count>8)return -1;
  try{
   SideInfo me,foe;const char *why=nullptr;if(!battle_sides(displays,count,me,foe,why)){log_unknown("shield",why);return -1;}
   int id=incoming_charged_id(foe);  // CombatMinigameManager.OpponentPendingAttack is still empty at the prompt
@@ -1043,6 +1051,12 @@ int pgr_smart_battle_shield(void *const *displays,int count,int shields_left,int
  }catch(const Failure &f){log_tactic(std::string("e|")+f.where,std::string("{\"phase\":\"shield-error\",\"message\":\"")+f.where+"\"}");}
  catch(...){log_tactic("e|native","{\"phase\":\"shield-error\",\"message\":\"native failure\"}");}
  return -1;
+}
+int pgr_smart_battle_shield(void *const *displays,int count,int shields_left,int battle){
+ return shield_impl(displays,count,shields_left,battle,true);
+}
+int pgr_smart_battle_shield_gbl(void *const *displays,int count,int shields_left){
+ return shield_impl(displays,count,shields_left,PGR_TACTICS_ROCKET,false);
 }
 
 int pgr_smart_battle_dodge(void *const *displays,int count,int battle){
@@ -1203,7 +1217,12 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
   for(int i=0;i<2;++i){options[i].move=move_of(me.charged[i]);options[i].ready=options[i].move.known&&me.side.energy>=options[i].move.energy;}
   const pgr_tactics::Choice charge=pgr_tactics::choose_charge(pgr_tactics::kPvp,options,2,me.side,foe.side);
   out->charge_choice=charge.index;
-  if(incoming>0){const pgr_tactics::Move move=move_of(incoming);const pgr_tactics::ShieldChoice shield=pgr_tactics::choose_shield(me.side,foe.side,move,me.side.shields);out->shield_choice=shield.use;}
+  // kPvp shield choice: use the queued incoming move, else the foe's strongest charged move.
+  // At the shield prompt the game's OpponentPendingAttack is often still empty, exactly like
+  // the AutoRocket/AutoRaid shield helper, so an unknown queued id must not disable shielding.
+  const int shield_move=incoming>0?incoming:strongest_charged_id(foe,me);
+  if(shield_move>0){const pgr_tactics::Move move=move_of(shield_move);
+   if(move.known){const pgr_tactics::ShieldChoice shield=pgr_tactics::choose_shield(me.side,foe.side,move,me.side.shields);out->shield_choice=shield.use;}}
   // Guaranteed faint before our own charged move can fire: the foe already has a lethal charged
   // attack queued and neither of our charged moves is ready to press first.
   if(me.side.hp>0&&incoming>0&&!options[0].ready&&!options[1].ready){

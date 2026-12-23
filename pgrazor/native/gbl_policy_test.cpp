@@ -117,6 +117,79 @@ int main() {
     const int un = rank_team(dedup, 3, unique_cup, uorder, 3);
     check(un == 2 && uorder[0] == 0 && uorder[1] == 2, "unique species dedup keeps best form");
 
+    // League tabs: AUTO rotation, GREAT/ULTRA/MASTER standard tiers, CUP/EVENT for cups.
+    check(league_tab_for(great) == LeagueTab::GREAT, "great tab");
+    check(league_tab_for(ultra) == LeagueTab::ULTRA, "ultra tab");
+    check(league_tab_for(master) == LeagueTab::MASTER, "master tab");
+    check(league_tab_for(cup) == LeagueTab::CUP, "little cup tab");
+    check(league_tab_for(mega) == LeagueTab::CUP, "mega edition is a cup/event");
+    LeagueInfo holiday; holiday.label = "Holiday Cup"; finalize(holiday);
+    check(league_tab_for(holiday) == LeagueTab::CUP, "holiday cup tab");
+    LeagueInfo german_great; german_great.label = "Gro\xC3\x9F" "e Liga"; finalize(german_great);
+    check(league_tab_for(german_great) == LeagueTab::GREAT && german_great.cp_cap == 1500,
+          "localized great league tab/cap");
+    LeagueInfo spanish_ultra; spanish_ultra.label = "Hiperliga"; finalize(spanish_ultra);
+    check(league_tab_for(spanish_ultra) == LeagueTab::ULTRA && spanish_ultra.cp_cap == 2500,
+          "localized ultra league tab/cap");
+    LeagueInfo german_master; german_master.label = "Meisterliga"; finalize(german_master);
+    check(league_tab_for(german_master) == LeagueTab::MASTER, "localized master league tab");
+    check(parse_league_tab("event") == LeagueTab::CUP && parse_league_tab("gbl") == LeagueTab::GREAT &&
+              parse_league_tab("nonsense") == LeagueTab::AUTO,
+          "league tab parsing");
+    LeagueInfo tab_list[5];
+    tab_list[0] = great; tab_list[1] = ultra; tab_list[2] = master;
+    tab_list[3] = holiday; tab_list[4] = mega;
+    check(pick_league_for_tab(tab_list, 5, LeagueTab::AUTO) == 2, "auto tab picks master");
+    check(pick_league_for_tab(tab_list, 5, LeagueTab::GREAT) == 0, "great tab picks great");
+    check(pick_league_for_tab(tab_list, 5, LeagueTab::ULTRA) == 1, "ultra tab picks ultra");
+    check(pick_league_for_tab(tab_list, 5, LeagueTab::MASTER) == 2, "master tab picks master");
+    const int cup_pick = pick_league_for_tab(tab_list, 5, LeagueTab::CUP);
+    check(cup_pick == 3 || cup_pick == 4, "cup tab picks a visible cup");
+    tab_list[0].locked = true;
+    check(pick_league_for_tab(tab_list, 5, LeagueTab::GREAT) == -1, "missing chosen tab returns -1 (scroll/pause)");
+    tab_list[0].locked = false;
+
+    // Team selection: preferred name/slot, eligibility fallback reasons and safe pause.
+    TeamCandidate picks[4];
+    picks[0] = w; picks[0].name = "Swampert"; picks[0].cp = 1490; picks[0].species = 260; picks[0].dex_id = 260;
+    picks[0].species_rank = 20; picks[0].iv_rank = 10; picks[0].mega_evolved = false; picks[0].type[0] = WATER;
+    picks[1] = picks[0]; picks[1].name = "Azumarill"; picks[1].species = 184; picks[1].dex_id = 184;
+    picks[1].species_rank = 40; picks[1].iv_rank = 30;
+    picks[2] = picks[0]; picks[2].name = "Mega Swampert"; picks[2].species_rank = 1; picks[2].cp = 1700;
+    picks[2].mega_evolved = true;
+    picks[3] = picks[0]; picks[3].name = "Fire Cup Mon"; picks[3].type[0] = FIRE; picks[3].dex_id = 999; picks[3].species = 999;
+    const int pick_count = 4;
+    TeamPrefs prefs;
+    TeamPick tp = pick_team_for_league(picks, pick_count, water_cup, prefs);
+    check(!tp.paused && tp.count >= 2 && !tp.preferred_used, "auto-pick ranks valid team");
+    prefs.preferred_name = "Azumarill";
+    tp = pick_team_for_league(picks, pick_count, water_cup, prefs);
+    check(tp.count >= 2 && tp.order[0] == 1 && tp.preferred_used && tp.reason == "preferred party used",
+          "preferred party by name is used");
+    prefs.preferred_name = "Missingmon";
+    tp = pick_team_for_league(picks, pick_count, water_cup, prefs);
+    check(tp.count >= 2 && !tp.preferred_used && tp.reason.find("missing") != std::string::npos,
+          "missing preferred party falls back with reason");
+    prefs.preferred_name = "Mega Swampert";
+    tp = pick_team_for_league(picks, pick_count, water_cup, prefs);
+    check(tp.count >= 2 && !tp.preferred_used && tp.reason.find("ineligible") != std::string::npos,
+          "ineligible preferred party falls back with reason");
+    prefs.preferred_name = "Azumarill";
+    prefs.preferred_slot = 2;
+    tp = pick_team_for_league(picks, pick_count, water_cup, prefs);
+    check(tp.count >= 2 && tp.order[1] == 1, "preferred slot moves the preferred pick");
+    prefs.preferred_slot = 0;
+    prefs.preferred_name.clear();
+    prefs.auto_pick = false;
+    tp = pick_team_for_league(picks, pick_count, water_cup, prefs);
+    check(!tp.paused && tp.count == 0 && tp.reason == "auto-pick off", "auto-pick off confirms current team");
+    prefs.auto_pick = true;
+    LeagueInfo electric_cup = water_cup;
+    electric_cup.allowed_mask = type_bit(ELECTRIC);
+    tp = pick_team_for_league(picks, pick_count, electric_cup, prefs);
+    check(tp.paused && tp.count == 0 && tp.reason.find("no eligible party") != std::string::npos,
+          "no eligible party pauses safely");
+
     // Type matrix: single resist (0.625) is not a hard block; double resist (0.390625) is.
     const int fire_type[2] = {FIRE, 0};
     check(move_matchup(WATER, fire_type) == Matchup::Weak, "water super effective vs fire");

@@ -77,7 +77,7 @@ void *field_of_type(void *k,const char *type_name){
 int enum_literal(void *k,const char *name){void *f=fn<void*(*)(void*,const char*)>(boot.meta.class_get_field_from_name)(k,name);require(f,name);require((fn<int(*)(void*)>(boot.meta.field_get_flags)(f)&0x8050)==0x8050,name);int n=0;fn<void(*)(void*,void*)>(boot.runtime.field_static_get_value)(f,&n);return n;}
 std::string text(void *s){
  if(!s)return {};const int n=fn<int(*)(void*)>(exp("string_length"))(s);if(n<=0||n>256)return {};
- const uint16_t *p=fn<const uint16_t*(*)(void*)>(boot.runtime.string_chars)(s);std::string out;
+ const uint16_t *p=fn<const uint16_t*(*)(void*)>(boot.runtime.string_chars)(s);if(!p)return {};std::string out;
  for(int i=0;i<n;++i){  // UTF-16 to UTF-8
   uint32_t c=p[i];
   if(c>=0xD800&&c<0xDC00&&i+1<n&&p[i+1]>=0xDC00&&p[i+1]<0xE000)c=0x10000+((c-0xD800)<<10)+(p[++i]-0xDC00);

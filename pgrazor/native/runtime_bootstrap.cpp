@@ -7,6 +7,7 @@
 #endif
 
 #include "runtime_bootstrap.h"
+#include "safe_text.h"
 
 #include <atomic>
 #include <cstddef>
@@ -75,7 +76,7 @@ void *loaded_namespace_handle(const char *soname, int *diag) {
     base = base ? base + 1 : info->dlpi_name;
     if (std::strcmp(s.name, base) && std::strcmp(s.name, info->dlpi_name)) return 0;
     ++s.matches;
-    std::strcpy(s.path, info->dlpi_name);
+    pgr_text::copy(s.path, info->dlpi_name);
     for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
       const auto &ph = info->dlpi_phdr[i];
       if (ph.p_type == PT_LOAD && (ph.p_flags & PF_X) && ph.p_memsz &&

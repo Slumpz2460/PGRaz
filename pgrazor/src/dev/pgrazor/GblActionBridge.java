@@ -81,6 +81,17 @@ public final class GblActionBridge {
     private static boolean shieldPolicy = true, customDay6Set5 = false;
     private static int day6Set5Wins = 0;
     private static boolean overlayEnabled = true;
+    // Per-account league/team selection. Defaults keep prior behavior: AUTO rotation, any slot,
+    // no preferred name, auto-pick on.
+    private static int leagueTab = 0;  // 0 AUTO, 1 GREAT, 2 ULTRA, 3 MASTER, 4 CUP/EVENT
+    private static int teamSlot = 0;
+    private static String teamName = "";
+    private static boolean autoTeam = true;
+    private static String prefsAccount = "";
+    private static final String[] LEAGUE_TABS = {
+        "AUTO (rotation)", "GREAT (GBL)", "ULTRA (UBL)", "MASTER (MBL)", "CUP / EVENT"
+    };
+    private static final String[] LEAGUE_KEYS = {"auto", "great", "ultra", "master", "cup"};
     private static volatile boolean paused;
 
     private GblActionBridge() {
@@ -206,6 +217,61 @@ public final class GblActionBridge {
         }
     }
 
+    public static int leagueTab() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return leagueTab; }
+    }
+
+    public static void setLeagueTab(int tab) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { leagueTab = clamp(tab, 0, LEAGUE_TABS.length - 1); }
+        savePrefs(app);
+    }
+
+    public static String leagueTabLabel() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return LEAGUE_TABS[clamp(leagueTab, 0, LEAGUE_TABS.length - 1)]; }
+    }
+
+    public static int teamSlot() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return teamSlot; }
+    }
+
+    public static void setTeamSlot(int slot) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { teamSlot = clamp(slot, 0, 3); }
+        savePrefs(app);
+    }
+
+    public static String teamName() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return teamName == null ? "" : teamName; }
+    }
+
+    public static void setTeamName(String name) {
+        Application app = Control.application();
+        loadPrefs(app);
+        String clean = name == null ? "" : name.trim();
+        if (clean.length() > 64) clean = clean.substring(0, 64);
+        synchronized (LOCK) { teamName = clean; }
+        savePrefs(app);
+    }
+
+    public static boolean autoTeam() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return autoTeam; }
+    }
+
+    public static void setAutoTeam(boolean enabled) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { autoTeam = enabled; }
+        savePrefs(app);
+    }
+
     /** On: starts a GBL session from the saved plan; off: stops the running session. */
     public static void setAutoBattle(boolean on) {
         if (on) {
@@ -255,10 +321,16 @@ public final class GblActionBridge {
         loadPrefs(app);
         final int mode, day, set;
         final boolean shield, custom;
-        final int customWins;
+        final int customWins, accountLeagueTab, accountTeamSlot;
+        final String accountTeamName;
+        final boolean accountAutoTeam;
         synchronized (LOCK) {
             mode = selectedMode; day = selectedDay; set = selectedSet;
             shield = shieldPolicy; custom = customDay6Set5; customWins = day6Set5Wins;
+            accountLeagueTab = clamp(leagueTab, 0, LEAGUE_KEYS.length - 1);
+            accountTeamSlot = clamp(teamSlot, 0, 3);
+            accountTeamName = teamName == null ? "" : teamName;
+            accountAutoTeam = autoTeam;
         }
         if (mode == MODE_OFF) {
             logEntry("Start", mode, day, set, 0L, "early_return:mode_off");
@@ -268,9 +340,13 @@ public final class GblActionBridge {
         String account = AccountProfiles.currentId();
         if (account == null || account.isEmpty()) account = "local";
         String dayKey = String.valueOf(BatchShowcasePolicy.dayKey(System.currentTimeMillis(), TimeZone.getDefault()));
-        String options = "shield=" + (shield ? 1 : 0)
-            + ";day6_set5_wins=" + (custom ? customWins : 0)
-            + ";day6_set5_losses=" + (custom ? 5 - customWins : 5);
+        String options = "{\"shield\":" + (shield ? 1 : 0)
+            + ",\"day6_set5_wins\":" + (custom ? customWins : 0)
+            + ",\"day6_set5_losses\":" + (custom ? 5 - customWins : 5)
+            + ",\"league\":\"" + LEAGUE_KEYS[accountLeagueTab] + "\""
+            + ",\"team_slot\":" + accountTeamSlot
+            + ",\"team_name\":\"" + jsonEscape(accountTeamName) + "\""
+            + ",\"auto_team\":" + (accountAutoTeam ? 1 : 0) + "}";
         final long token = freshToken();
         logEntry("Start", mode, day, set, token, "entry");
         boolean ok = false;
@@ -467,8 +543,20 @@ public final class GblActionBridge {
         return context.getApplicationContext().getSharedPreferences("pgrazor-gbl", Context.MODE_PRIVATE);
     }
 
+    private static String jsonEscape(String value) {
+        if (value == null) return "";
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String accountKey() {
+        String account = null;
+        try { account = AccountProfiles.currentId(); } catch (Throwable ignored) { }
+        return (account == null || account.isEmpty()) ? "local" : account;
+    }
+
     private static void loadPrefs(Context context) {
-        if (prefsLoaded) return;
+        String account = accountKey();
+        if (prefsLoaded && account.equals(prefsAccount)) return;
         SharedPreferences p = prefs(context);
         if (p == null) return;
         synchronized (LOCK) {
@@ -479,6 +567,14 @@ public final class GblActionBridge {
             customDay6Set5 = p.getBoolean("customDay6Set5", false);
             day6Set5Wins = clamp(p.getInt("day6Set5Wins", 0), 0, 5);
             overlayEnabled = p.getBoolean("overlay_enabled", true);
+            // Per-account league tab and team prefs; legacy keys remain the defaults.
+            leagueTab = clamp(p.getInt("league_" + account, p.getInt("league", 0)), 0, LEAGUE_TABS.length - 1);
+            teamSlot = clamp(p.getInt("teamSlot_" + account, p.getInt("teamSlot", 0)), 0, 3);
+            teamName = p.getString("teamName_" + account, p.getString("teamName", ""));
+            if (teamName == null) teamName = "";
+            if (teamName.length() > 64) teamName = teamName.substring(0, 64);
+            autoTeam = p.getBoolean("autoTeam_" + account, p.getBoolean("autoTeam", true));
+            prefsAccount = account;
         }
         prefsLoaded = true;
     }
@@ -487,11 +583,15 @@ public final class GblActionBridge {
         SharedPreferences p = prefs(context);
         if (p == null) return;
         SharedPreferences.Editor editor = p.edit();
+        String account = accountKey();
         synchronized (LOCK) {
             editor.putInt("mode", selectedMode).putInt("day", selectedDay).putInt("set", selectedSet)
                 .putBoolean("shieldPolicy", shieldPolicy).putBoolean("customDay6Set5", customDay6Set5)
                 .putInt("day6Set5Wins", day6Set5Wins)
-                .putBoolean("overlay_enabled", overlayEnabled);
+                .putBoolean("overlay_enabled", overlayEnabled)
+                .putInt("league_" + account, leagueTab).putInt("teamSlot_" + account, teamSlot)
+                .putString("teamName_" + account, teamName == null ? "" : teamName)
+                .putBoolean("autoTeam_" + account, autoTeam);
         }
         editor.apply();
     }
@@ -543,14 +643,16 @@ public final class GblActionBridge {
         LinearLayout body = new LinearLayout(ui);
         body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16);
-        body.setPadding(pad, pad, pad, pad);
+        body.setPadding(pad, pad, pad, pad + Theme.dp(ui, 12));
 
         TextView explanation = new TextView(ui);
-        explanation.setText("Auto PvP opens the Battle hub, selects Great League, and starts the match through "
-            + "the game's own buttons. Inside a battle it reads the live VNext state and sends ordinary taps: "
-            + "fast attack, charged attacks, Protect Shields, forfeit on tank matches, and reward dismiss on results. "
-            + "SCHEDULED follows the 6-day / 5-set GBL tanking plan and saves progress per account and day. "
-            + "It never spoofs a win or calls a game RPC.");
+        explanation.setText("Auto PvP opens the Battle hub, locates and clicks the chosen league tab/card "
+            + "(AUTO rotation, Great, Ultra, Master or Cup/Event), auto-picks and confirms a legal team, and starts "
+            + "the match through the game's own buttons. Inside a battle it reads the live VNext state and sends "
+            + "ordinary taps: fast attack, charged attacks as soon as energy meets the move cost, Protect Shields "
+            + "with the kPvp policy, forfeit on tank matches, and reward dismiss on results. SCHEDULED follows the "
+            + "6-day / 5-set GBL tanking plan and saves progress per account and day. It never spoofs a win or "
+            + "calls a game RPC.");
         body.addView(explanation);
 
         TextView modeLabel = new TextView(ui); modeLabel.setText("Mode"); body.addView(modeLabel);
@@ -575,6 +677,29 @@ public final class GblActionBridge {
         showOverlay.setChecked(overlayEnabled());
         showOverlay.setOnCheckedChangeListener((v, checked) -> setOverlayEnabled(checked));
         body.addView(showOverlay);
+
+        TextView leagueLabel = new TextView(ui); leagueLabel.setText("League tab"); body.addView(leagueLabel);
+        RadioGroup leagueGroup = new RadioGroup(ui);
+        for (int i = 0; i < LEAGUE_TABS.length; i++) {
+            RadioButton rb = new RadioButton(ui);
+            rb.setId(i + 1);
+            rb.setText(LEAGUE_TABS[i]);
+            leagueGroup.addView(rb);
+        }
+        body.addView(leagueGroup);
+
+        TextView teamLabel = new TextView(ui); teamLabel.setText("Team (per league / cup)"); body.addView(teamLabel);
+        CheckBox autoTeamBox = new CheckBox(ui);
+        autoTeamBox.setText("Auto-pick and confirm team (CP cap, cup types, Mega rules)");
+        body.addView(autoTeamBox);
+        Spinner teamSlotSpinner = new Spinner(ui);
+        String[] teamSlots = {"Any party slot", "Preferred slot 1 (lead)", "Preferred slot 2", "Preferred slot 3"};
+        teamSlotSpinner.setAdapter(new ArrayAdapter<>(ui, android.R.layout.simple_spinner_dropdown_item, teamSlots));
+        body.addView(teamSlotSpinner);
+        EditText teamNameEdit = new EditText(ui);
+        teamNameEdit.setSingleLine(true);
+        teamNameEdit.setHint("Preferred party name (optional, species or nickname)");
+        body.addView(teamNameEdit);
 
         TextView dayLabel = new TextView(ui); dayLabel.setText("Day / Set"); body.addView(dayLabel);
         LinearLayout selectors = new LinearLayout(ui);
@@ -601,14 +726,24 @@ public final class GblActionBridge {
         TextView planText = new TextView(ui);
         body.addView(planText);
         TextView status = new TextView(ui);
+        status.setPadding(0, Theme.dp(ui, 8), 0, Theme.dp(ui, 8));
+        status.setLineSpacing(0f, 1.15f);
         body.addView(status);
 
-        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
+        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start");
+        LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        startParams.topMargin = Theme.dp(ui, 8);
+        body.addView(start, startParams);
         Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
 
         synchronized (LOCK) {
             modeGroup.check(selectedMode + 1);
             shield.setChecked(shieldPolicy);
+            leagueGroup.check(leagueTab + 1);
+            autoTeamBox.setChecked(autoTeam);
+            teamSlotSpinner.setSelection(teamSlot);
+            teamNameEdit.setText(teamName);
             daySpinner.setSelection(selectedDay - 1);
             setSpinner.setSelection(selectedSet - 1);
             customD6.setChecked(customDay6Set5);
@@ -617,6 +752,8 @@ public final class GblActionBridge {
         showOverlay.setChecked(overlayEnabled());
 
         ScrollView scroll = new ScrollView(ui);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
         scroll.addView(body);
         AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("Auto PvP / Batch GBL").setView(scroll)
             .setPositiveButton("Close", null).create();
@@ -633,6 +770,12 @@ public final class GblActionBridge {
                 customDay6Set5 = customD6.isChecked();
                 try { day6Set5Wins = clamp(Integer.parseInt(d6Wins.getText().toString().trim()), 0, 5); }
                 catch (NumberFormatException ignored) { day6Set5Wins = 0; }
+                int nextTab = leagueGroup.getCheckedRadioButtonId() - 1;
+                if (nextTab >= 0 && nextTab < LEAGUE_TABS.length) leagueTab = nextTab;
+                teamSlot = clamp(teamSlotSpinner.getSelectedItemPosition(), 0, 3);
+                autoTeam = autoTeamBox.isChecked();
+                teamName = teamNameEdit.getText().toString().trim();
+                if (teamName.length() > 64) teamName = teamName.substring(0, 64);
             }
             int[] plan = schedule(selectedDay, selectedSet, customDay6Set5, day6Set5Wins);
             planText.setText(String.format(Locale.US, "Plan Day %d Set %d: %d wins / %d losses (win cap %d, loss cap %d)",
@@ -646,6 +789,11 @@ public final class GblActionBridge {
             setSpinner.setEnabled(!active && scheduled);
             customD6.setEnabled(!active && scheduled);
             d6Wins.setEnabled(!active && scheduled && customD6.isChecked());
+            leagueGroup.setEnabled(!active);
+            for (int i = 0; i < leagueGroup.getChildCount(); i++) leagueGroup.getChildAt(i).setEnabled(!active);
+            autoTeamBox.setEnabled(!active);
+            teamSlotSpinner.setEnabled(!active && autoTeam);
+            teamNameEdit.setEnabled(!active && autoTeam);
             start.setEnabled(!active && selectedMode != MODE_OFF);
             stop.setEnabled(active);
             boolean showBox = overlayEnabled();
@@ -680,6 +828,29 @@ public final class GblActionBridge {
         };
         modeGroup.setOnCheckedChangeListener(modeListener);
         shield.setOnCheckedChangeListener((v, checked) -> refreshControls.run());
+        leagueGroup.setOnCheckedChangeListener((group, id) -> {
+            if (!running()) setLeagueTab(id - 1);
+            refreshControls.run();
+        });
+        autoTeamBox.setOnCheckedChangeListener((v, checked) -> {
+            if (!running()) setAutoTeam(checked);
+            refreshControls.run();
+        });
+        teamSlotSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int position, long id) {
+                if (!running()) setTeamSlot(position);
+                refreshControls.run();
+            }
+            public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        teamNameEdit.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (!running()) setTeamName(s == null ? "" : s.toString());
+                refreshControls.run();
+            }
+            public void afterTextChanged(Editable s) { }
+        });
         customD6.setOnCheckedChangeListener((v, checked) -> refreshControls.run());
         daySpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int position, long id) {
@@ -709,6 +880,12 @@ public final class GblActionBridge {
                 customDay6Set5 = customD6.isChecked();
                 try { day6Set5Wins = clamp(Integer.parseInt(d6Wins.getText().toString().trim()), 0, 5); }
                 catch (NumberFormatException ignored) { day6Set5Wins = 0; }
+                int nextTab = leagueGroup.getCheckedRadioButtonId() - 1;
+                if (nextTab >= 0 && nextTab < LEAGUE_TABS.length) leagueTab = nextTab;
+                teamSlot = clamp(teamSlotSpinner.getSelectedItemPosition(), 0, 3);
+                autoTeam = autoTeamBox.isChecked();
+                teamName = teamNameEdit.getText().toString().trim();
+                if (teamName.length() > 64) teamName = teamName.substring(0, 64);
             }
             if (selectedMode == MODE_OFF) {
                 logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:mode_off");
@@ -774,15 +951,26 @@ public final class GblActionBridge {
                 String phase = o.optString("phase", running() ? "running" : "idle");
                 String message = o.optString("message", "");
                 String leagues = o.optString("leagueSummary", "");
-                return String.format(Locale.US,
-                    "%s: %s\nActive set %d/5  |  W/L: %d/%d (caps %d/%d)  |  Completed sets: %d\nLeagues: %s\nSession token: %d",
-                    phase, message, Math.min(5, matchIndex + 1), wins, losses, winCap, lossCap, completed,
-                    leagues.isEmpty() ? "detecting..." : leagues, activeToken);
+                StringBuilder sb = new StringBuilder();
+                sb.append(phase).append(": ").append(message)
+                    .append("\nActive set ").append(Math.min(5, matchIndex + 1)).append("/5")
+                    .append("  |  W/L: ").append(wins).append("/").append(losses)
+                    .append(" (caps ").append(winCap).append("/").append(lossCap).append(")")
+                    .append("  |  Completed sets: ").append(completed)
+                    .append("\nLeague tab: ").append(leagueTabLabel())
+                    .append("  |  Leagues: ").append(leagues.isEmpty() ? "detecting..." : leagues);
+                final long token = activeToken;
+                if (running() && token > 0) sb.append("\nSession token: ").append(token);
+                return sb.toString();
             } catch (Throwable ignored) { }
         }
         synchronized (LOCK) {
-            return String.format(Locale.US, "%s  |  %s selected  |  Day %d Set %d",
-                running() ? "Running" : "Idle", modeName(selectedMode), selectedDay, selectedSet);
+            String base = String.format(Locale.US, "%s  |  %s selected  |  Day %d Set %d  |  Tab: %s  |  Team: %s",
+                running() ? "Running" : "Idle", modeName(selectedMode), selectedDay, selectedSet,
+                LEAGUE_TABS[clamp(leagueTab, 0, LEAGUE_TABS.length - 1)],
+                autoTeam ? "auto-pick" : "current");
+            if (running() && activeToken > 0) base += "  |  Session token: " + activeToken;
+            return base;
         }
     }
 

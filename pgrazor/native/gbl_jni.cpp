@@ -6,6 +6,7 @@
 #include <android/log.h>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <mutex>
 #include <string>
@@ -24,7 +25,9 @@ void clear_pending(JNIEnv *env) {
 }
 
 // Every string argument may be null: null and JNI failures become an empty string.
-std::string jstring_utf(JNIEnv *env, jstring value) {
+// GetStringUTFChars is NUL-terminated; the copy is still capped so a bad/huge string
+// cannot exhaust memory or run past a reasonable option length.
+std::string jstring_utf(JNIEnv *env, jstring value, size_t max_bytes = 4096) {
     if (!value || !env) return {};
     clear_pending(env);
     const char *chars = env->GetStringUTFChars(value, nullptr);
@@ -32,10 +35,36 @@ std::string jstring_utf(JNIEnv *env, jstring value) {
         clear_pending(env);
         return {};
     }
-    std::string out(chars);
+    size_t len = 0;
+    while (len <= max_bytes && chars[len]) ++len;
+    std::string out;
+    if (len <= max_bytes) out.assign(chars, len);
     env->ReleaseStringUTFChars(value, chars);
     clear_pending(env);
     return out;
+}
+
+// Bounded GetStringUTFRegion copy for fixed buffers. Checks the UTF-16 region length and
+// the modified-UTF-8 byte count first, so the region never writes past `cap`.
+[[maybe_unused]] bool jstring_utf_into(JNIEnv *env, jstring value, char *out, size_t cap) {
+    if (!env || !value || !out || cap == 0) return false;
+    out[0] = '\0';
+    clear_pending(env);
+    const jsize chars = env->GetStringLength(value);
+    const jsize bytes = env->GetStringUTFLength(value);
+    if (env->ExceptionCheck()) {
+        clear_pending(env);
+        return false;
+    }
+    if (chars <= 0 || bytes <= 0 || static_cast<size_t>(bytes) + 1 > cap) return false;
+    env->GetStringUTFRegion(value, 0, chars, out);
+    if (env->ExceptionCheck()) {
+        clear_pending(env);
+        out[0] = '\0';
+        return false;
+    }
+    out[cap - 1] = '\0';
+    return true;
 }
 
 void log_error(const char *message) {
