@@ -74,7 +74,7 @@ public final class BatchPurifySettings {
             long eventDust=optionalNonnegative(event,"dustCost");
             long eventCandy=optionalNonnegative(event,"candyCost");
             List<String> eventPurified=parsePurified(event);
-            List<String> eventPurifiable=parsePurifiable(event);
+            List<String> eventPurifiable=parsePurifiable(event,eventDust>=0&&eventCandy>=0);
             List<String> eventSkips=parseSkips(event);
             synchronized(LOCK) {
                 if(token==0||eventToken!=token||(mode==0&&!"stopping".equals(phase)))return;
@@ -143,7 +143,7 @@ public final class BatchPurifySettings {
         return out;
     }
     /** Parses the preview purifiable summary; malformed entries reject the whole event. */
-    private static List<String> parsePurifiable(JSONObject event) throws Exception {
+    private static List<String> parsePurifiable(JSONObject event,boolean costsKnown) throws Exception {
         List<String> out=new ArrayList<>();
         if(!event.has("purifiable"))return out;
         Object raw=event.get("purifiable");
@@ -159,7 +159,7 @@ public final class BatchPurifySettings {
             long dust=nonnegative(item,"dustCost");
             long candy=nonnegative(item,"candyCost");
             if(name.isEmpty()||name.length()>120)throw new IllegalArgumentException("name");
-            out.add(name+" x"+count+" (dust "+dust+", candy "+candy+")");
+            out.add(costsKnown?name+" x"+count+" (dust "+dust+", candy "+candy+")":name+" x"+count);
         }
         return out;
     }
@@ -386,7 +386,9 @@ public final class BatchPurifySettings {
         String shownPhase=phase.substring(0,1).toUpperCase(Locale.US)+phase.substring(1);
         long seconds=elapsedMs/1000;
         StringBuilder text=new StringBuilder();
-        text.append(shownPhase).append(": ").append(message).append("\nEligible: ").append(total)
+        text.append(shownPhase);
+        if(!"ready".equals(phase)&&!message.isEmpty())text.append(": ").append(message);
+        text.append("\nEligible: ").append(total)
             .append("   Completed: ").append(completed).append("   Skipped: ").append(skipped)
             .append("\nTime: ").append(String.format(Locale.US,"%d:%02d",seconds/60,seconds%60));
         if(!purifiedLines.isEmpty())text.append("\nPurified: ").append(capped(purifiedLines,20));
