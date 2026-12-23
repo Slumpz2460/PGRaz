@@ -28,20 +28,32 @@ int main() {
 
     Facts f;f.id=1;f.family=25;f.shadow=true;f.dust_cost=3000;f.candy_cost=3;f.attack=1;f.defense=1;f.stamina=1;
     CHECK(reject_reason(f,true,true,true)==nullptr);
-    Facts g=f;g.favorite=true;CHECK(reject_reason(g,true,true,true));
-    g=f;g.buddy=true;CHECK(reject_reason(g,false,false,false));
-    g=f;g.deployed=true;CHECK(reject_reason(g,false,false,false));
-    g=f;g.attack=15;g.defense=15;g.stamina=15;CHECK(reject_reason(g,true,false,false));
+    Facts g=f;g.favorite=true;CHECK(std::strcmp(reject_reason(g,true,true,true),"Favorite/starred")==0);
+    g=f;g.buddy=true;CHECK(std::strcmp(reject_reason(g,false,false,false),"Buddy")==0);
+    g=f;g.deployed=true;CHECK(std::strcmp(reject_reason(g,false,false,false),"Deployed/gym")==0);
+    g=f;g.is_egg=true;CHECK(std::strcmp(reject_reason(g,false,false,false),"Egg")==0);
+    g=f;g.tagged=false;CHECK(std::strcmp(reject_reason(g,false,false,false),"Tag mismatch")==0);
+    g=f;g.attack=15;g.defense=15;g.stamina=15;CHECK(std::strcmp(reject_reason(g,true,false,false),"High IV")==0);
     CHECK(reject_reason(g,false,false,false)==nullptr);
+    g=f;g.pvp_keep=true;CHECK(std::strcmp(reject_reason(g,false,true,false),"PvP")==0);
+    g=f;g.costume=true;CHECK(std::strcmp(reject_reason(g,false,false,true),"Costume")==0);
     g=f;g.dust_cost=-1;CHECK(reject_reason(g,false,false,false));
+
+    CHECK(purify_status_reason(3)=="Insufficient candy/dust or declined (status 3)");
+    CHECK(purify_status_reason(5).find("status 5")!=std::string::npos);
+    CHECK(purify_status_reason(6).find("not Shadow")!=std::string::npos);
 
     Budget b;
     CHECK(b.reserve(f,10000,10,1000,0));
     CHECK(b.reserve(f,10000,10,1000,0));
     CHECK(b.reserve(f,10000,10,1000,0));            // 9000 spent, 1000 left == reserve
     CHECK(!b.reserve(f,10000,10,1000,0));
+    CHECK(reserve_shortfall_reason(f,b,10000,10,1000,0)=="Stardust short by 3000; Candy short by 2");
     Budget d;
     CHECK(d.reserve(f,10000,3,0,0)&&!d.reserve(f,10000,3,0,0));  // candy exhausted
+    CHECK(reserve_shortfall_reason(f,d,10000,3,0,0)=="Candy short by 3");
+    Facts unknown=f;unknown.costs_known=false;unknown.dust_cost=0;unknown.candy_cost=0;
+    CHECK(reserve_shortfall_reason(unknown,Budget{},0,0,100,0)=="Stardust or candy would fall below the reserve");
     if(failures==0)std::puts("batch_purify_policy_test ok");
     return failures?1:0;
 }
