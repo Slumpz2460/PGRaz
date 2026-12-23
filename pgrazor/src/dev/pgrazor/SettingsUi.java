@@ -243,7 +243,7 @@ final class SettingsUi {
             setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
             setTextColor(textColors());
             setBackground(rowBackground(context));
-            setMaxLines(2);
+            setMaxLines(4);
             setEllipsize(TextUtils.TruncateAt.END);
             if (label != null && !label.isEmpty()) setText(label);
             applyTheme();

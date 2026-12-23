@@ -122,6 +122,12 @@ class I18nSourceTests(unittest.TestCase):
         # Pad overlays refresh from I18n each tick.
         pad = (ROOT / 'src/dev/pgrazor/Pad.java').read_text(encoding='utf-8')
         self.assertIn('I18n.format("autopilot_banner"', pad)
+        # Russian labels and captions wrap instead of clipping: switch rows grow, action rows wrap up to
+        # four lines and ellipsize, and captions/checkboxes are unrestricted.
+        self.assertIn('TextView t=text(label,(int)Theme.TYPE_BODY,ink());t.setLineSpacing(0,1.2f);t.setPadding(0,0,dp(8),0);r.addView(t',
+                      panel)
+        ui = (ROOT / 'src/dev/pgrazor/SettingsUi.java').read_text(encoding='utf-8')
+        self.assertIn('setMaxLines(4);\n            setEllipsize(TextUtils.TruncateAt.END);', ui)
         # Search keeps English fallback synonyms even in other locales.
         search = (ROOT / 'src/dev/pgrazor/SettingsSearch.java').read_text(encoding='utf-8')
         self.assertIn('I18n.englishEquivalent(name)', search)
@@ -191,6 +197,15 @@ public final class I18nTest {
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS i18n catalog', result.stdout)
+            result = subprocess.run([javac, '-encoding', 'UTF-8', '-d', work, str(I18N),
+                                     str(ROOT / 'src/dev/pgrazor/UiViewportPolicy.java'),
+                                     str(ROOT / 'test/I18nLayoutTest.java')],
+                                    capture_output=True, text=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([java, '-cp', work, 'dev.pgrazor.I18nLayoutTest'],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS i18n layout', result.stdout)
 
 
 if __name__ == '__main__':

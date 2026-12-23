@@ -31,4 +31,25 @@ final class UiViewportPolicy {
     static int menuExtent(int desired,int available,float scale){
         return Math.max(1,Math.min(desired,(int)Math.floor(Math.max(1,available)/Math.max(.01f,scale))));
     }
+    /**
+     * Estimated wrapped line count inside a width for host checks. Long words wrap by character
+     * instead of overflowing; callers allow the view to grow vertically inside the scroll body.
+     */
+    static int wrappedLines(String text,float availableWidth,float glyphWidth){
+        if(text==null||text.trim().isEmpty())return 0;
+        if(!(availableWidth>0f)||!(glyphWidth>0f))return Integer.MAX_VALUE;
+        int capacity=Math.max(1,(int)Math.floor(availableWidth/glyphWidth));
+        int lines=1,used=0;
+        for(String word:text.trim().split("\\s+")){
+            int len=word.length();
+            if(len==0)continue;
+            if(used>0){
+                if(used+1+len<=capacity){used+=1+len;continue;}
+                lines++;used=0;
+            }
+            while(len>capacity){lines++;len-=capacity;}
+            used=len;
+        }
+        return lines;
+    }
 }
