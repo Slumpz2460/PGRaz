@@ -86,15 +86,15 @@ extern "C" int __android_log_print(int, const char *, const char *, ...) { retur
 
 namespace pgr_gbl {
 bool token_current(uint64_t token) { return stub_mode_on && token == stub_token; }
-void set_mode(Mode, uint64_t) {}
+void set_mode(Mode, uint64_t) noexcept {}
 void set_shield_policy(bool) {}
 void set_action_callback(ActionCallback, void *) {}
 }  // namespace pgr_gbl
 
 bool pgr_gbl_start(const std::string &, const std::string &, const std::string &, int, int, int, uint64_t,
-                   const std::string &) { return false; }
-void pgr_gbl_stop() {}
-std::string pgr_gbl_status_json() { return "{}"; }
+                   const std::string &) noexcept { return false; }
+void pgr_gbl_stop() noexcept {}
+std::string pgr_gbl_status_json() noexcept { return "{}"; }
 
 int main() {
 #if defined(__ANDROID__)

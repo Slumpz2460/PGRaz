@@ -208,7 +208,7 @@ target_link_libraries(pgrazor_core PRIVATE dobby_static)
 
 # These observers hold pinned arguments across the game's original callback.
 # Unwind their native roots if the original propagates an IL2CPP exception.
-set_source_files_properties(transfer_observers.cpp unity_scheduler.cpp catch_wait.cpp shared_host.cpp catch_canvas.cpp inventory_host.cpp encounter_host.cpp combat_host.cpp camera_host.cpp interaction_host.cpp catch_observers.cpp spin_camera.cpp quick_spin.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
+set_source_files_properties(transfer_observers.cpp unity_scheduler.cpp catch_wait.cpp shared_host.cpp catch_canvas.cpp inventory_host.cpp encounter_host.cpp combat_host.cpp battles.cpp camera_host.cpp interaction_host.cpp catch_observers.cpp spin_camera.cpp quick_spin.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions")
 target_compile_options(pgrazor_core PRIVATE
   -fvisibility=hidden
   -fvisibility-inlines-hidden

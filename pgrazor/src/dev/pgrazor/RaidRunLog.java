@@ -24,6 +24,13 @@ final class RaidRunLog {
 
     private File file(int slot) { return new File(directory, "multi-raid-" + (slot + 1) + ".log"); }
 
+    /** Remove logs from an earlier run so slots this run never visits stay absent from exports. */
+    static void clear(File directory) {
+        if (directory == null) return;
+        for (int slot = 0; slot < AccountProfileStore.MAX_PROFILES; slot++)
+            new File(directory, "multi-raid-" + (slot + 1) + ".log").delete();
+    }
+
     synchronized void event(int slot, JSONObject event) {
         String phase = event.optString("phase", "");
         StringBuilder line = new StringBuilder(phase);
