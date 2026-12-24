@@ -2,12 +2,32 @@
 
 ## Unreleased
 
+### New features
+
+- **iPlateau** joins Feeds with its World map and Hundo Monitor. Sign in with Discord to use the monitor’s 100% IV sightings in Shiny Sniper.
+- **Acrylic UI** adds optional translucent menus and dialogs in both themes. Quick Access can also show icons only. Thanks to @Archit-barge for [#118](https://github.com/jpitty03/PGRazor/pull/118).
+- **Keep Max Battle Pokémon** protects Max Battle catches and Pokémon with an unknown catch origin from auto-transfer. Turn it on under Pokémon & Transfer → Always keep. Thanks to @luisleineweber for [#140](https://github.com/jpitty03/PGRazor/pull/140).
+- **Auto Rocket** lets you choose which Shadow Pokémon to catch. It skips unwanted leads and checks the reward before using a berry or throwing a ball. Thanks to @yijian0905 for [#120](https://github.com/jpitty03/PGRazor/pull/120).
+- **Map and Nearby** show possible Shadow Pokémon catches at Rocket stops with icons and names. A ✨ marks Pokémon that can be shiny, and the date shows when the lineup was last retrieved. Thanks to @luisleineweber for [#144](https://github.com/jpitty03/PGRazor/pull/144).
+
 ### Improvements & fixes
 
-- **Light Acrylic UI:** Menus, dialogs, cards and controls use neutral translucent surfaces with a subtle grey outline over the Acrylic blur.
-- **Quick Access and status overlays:** Removed the icon glow and gave the automation, cooldown, Autopilot, gym feeder, Shiny Sniper and local clock windows a stronger tint in both Acrylic themes.
-- **Acrylic UI:** Optional translucent surfaces and background blur now follow the selected theme across dialogs, feeds, overlays, and the quick menu. The quick menu also supports a compact icon-only layout.
-- **Quick Access:** Spoofing-dependent shortcuts explain why they are unavailable, icon-only mode announces toggle states to TalkBack, and the scrollable menu keeps complete rows and its border visible.
+- **EZ Dailies** can walk to a nearby raid gym for the free pass and continue from there. Set a maximum distance in metres under Free Raid Pass. Walking is off by default.
+- **In-Game Routes** can keep walking while the nearby list refreshes. If active Route updates stop, walking pauses briefly and resumes once the game confirms the same Route and direction.
+- More **PGRazor windows** now pick up where you left off after switching apps, including your scroll position, selections and unsaved edits.
+- **Quick menu** customization now shows each shortcut’s icon and lets you choose how many rows to display before scrolling. Light Acrylic menus have better contrast.
+- **Smart battling** chooses counters for all three slots in Team GO Rocket battles against grunts, leaders and Giovanni. It puts a counter to the likely opener first. Thanks to @luisleineweber for [#137](https://github.com/jpitty03/PGRazor/pull/137).
+- **Auto Rocket** runs more smoothly when opening stops and leaving battles. Settings backups now restore your **Catch only** species selection.
+- **Auto-walk** keeps moving along a planned route if the overlay freezes. Two new Nearby options let you skip stops on cooldown and visit lured PokéStops first. With Loop route, skipping picks the first lap as it goes, then repeats those stops as a circuit.
+- **Location backgrounds in storage** now follow the Storage IV overlay: they hide when it is off or when Hide overlay is on.
+- **PokéStop Tour** now saves the Visit only count when you finish or stop a tour. Stamp and spin progress stays separate.
+- **Skip cutscenes** now skips Stamp Rally introductions. Auto Gym and Auto Raid wait for the weekly reward button to become available before claiming rewards.
+- Turning off **Hide the 3D world** restores the full map, even after you open other screens while the map is hidden. Thanks to @luisleineweber for [#134](https://github.com/jpitty03/PGRazor/pull/134).
+- **Shiny Sniper** now uses the map controls to tell when it can search for Pokémon with **Hide the 3D world** turned on.
+- **Pokémon storage** refreshes visible IVs when you change the IV format or hide or show the overlay. Thanks to @luisleineweber for [#143](https://github.com/jpitty03/PGRazor/pull/143).
+- Hold the **Autopilot** button to cycle between catching and spinning, catching only, and spinning only. Power Spot collection stays unchanged. Thanks to @7sarus for [#44](https://github.com/jpitty03/PGRazor/pull/44).
+- **Settings backups** now include saved GPX routes. Importing replaces routes with matching names and keeps your other routes. Thanks to @luisleineweber for [#139](https://github.com/jpitty03/PGRazor/pull/139).
+- The new [security policy](SECURITY.md) explains how to report vulnerabilities privately. Thanks to @HarryHicks for [#127](https://github.com/jpitty03/PGRazor/pull/127).
 
 ## v0.3.30
 

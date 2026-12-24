@@ -4,6 +4,7 @@
 #include "runtime_bootstrap.h"
 #include "runtime_metadata.h"
 #include "runtime_transport.h"
+#include "world_mask_policy.h"
 #include <algorithm>
 #include <atomic>
 #include <vector>
@@ -318,6 +319,8 @@ void apply(const Config &c){
 }
 
 }
+
+bool pgr_battery_world_hidden(){return world_masks.held();}
 
 void pgr_battery_tick(uint64_t tid,const PgrSharedMetadataOutput *){
  if(busy||faulted||!tid||tid!=uint64_t(gettid())||(owner&&owner!=tid))return;

@@ -27,6 +27,9 @@ public final class Pad {
     private final SettingsPanel settings;
     private final Dialog settingsWindow;
     private final WorldMapDialog.Session worldMap=new WorldMapDialog.Session();
+    final DialogNavigation navigation=new DialogNavigation();
+    private FavoritesDialog favorites;
+    private final ShundoSniper.DialogSession sniper=new ShundoSniper.DialogSession();
     private View launcher;
     private boolean launcherMoved;
     private VgpToggle vgpToggle;
@@ -133,12 +136,21 @@ public final class Pad {
             c.restore();}
     }
 
-    private long lastTick = SystemClock.elapsedRealtime(), lastLog, lastPositionCheck;
-    private String lastPosition = "";
+    private final MotionLoop motion = new MotionLoop();
     private boolean closed, lastEnabled, launcherSpoofing;
+    private final java.util.function.Consumer<Boolean> blurListener = enabled -> {
+        if (!closed && Theme.setBlurEnabled(enabled) && Theme.lightAcrylic()) applyTheme();
+    };
     private AlertDialog stopRouteDialog;
     public Pad(Activity host) {
         activity = host;
+        // Resolve the initial palette before constructing any views. The listener below
+        // follows subsequent system changes while this panel is attached.
+        try {
+            Theme.setBlurEnabled(Build.VERSION.SDK_INT >= 31 && host.getWindowManager().isCrossWindowBlurEnabled());
+        } catch (RuntimeException unsupportedBlur) {
+            Theme.setBlurEnabled(false);
+        }
         parent = (FrameLayout)host.getWindow().getDecorView();
         // Build the settings body first (not yet attached); it calls back through the narrow host
         // interface for the few overlay/joystick/engine actions Pad still owns.
@@ -217,7 +229,7 @@ public final class Pad {
         panelView.setOnApplyWindowInsetsListener((view,insets) -> {settings.applyInsets(insets);return insets;});
         panelView.requestApplyInsets();
 
-        vgpToggle=new VgpToggle(host);vgpToggle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);FrameLayout.LayoutParams vgpButtonLayout=new FrameLayout.LayoutParams(dp(54),dp(54),Gravity.TOP|Gravity.LEFT);vgpButtonLayout.leftMargin=dp(12);vgpButtonLayout.topMargin=dp(156);overlays.addView(vgpToggle,vgpButtonLayout);vgpToggle.setOnClickListener(v->{Control.setVgpEnabled(!Control.vgpEnabled());refresh();});
+        vgpToggle=new VgpToggle(host);vgpToggle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);FrameLayout.LayoutParams vgpButtonLayout=new FrameLayout.LayoutParams(dp(54),dp(54),Gravity.TOP|Gravity.LEFT);vgpButtonLayout.leftMargin=dp(12);vgpButtonLayout.topMargin=dp(156);overlays.addView(vgpToggle,vgpButtonLayout);vgpToggle.setOnClickListener(v->{Control.setVgpEnabled(!Control.vgpEnabled());refresh();});vgpToggle.setOnLongClickListener(v->{cycleVgpMode();return true;});
         vgpActivity=text("Autopilot",12,ink());vgpActivity.setPadding(dp(10),dp(6),dp(10),dp(6));vgpActivity.setMaxLines(2);vgpActivity.setEllipsize(android.text.TextUtils.TruncateAt.END);vgpActivity.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         FrameLayout.LayoutParams vgpLayout=new FrameLayout.LayoutParams(dp(220),-2,Gravity.TOP|Gravity.LEFT);overlays.addView(vgpActivity,vgpLayout);vgpActivity.setVisibility(View.GONE);
         buddyEmotionStatus=text("EP: waiting",12,ink());buddyEmotionStatus.setPadding(dp(10),dp(6),dp(10),dp(6));buddyEmotionStatus.setMaxLines(3);
@@ -236,8 +248,8 @@ public final class Pad {
         catchChance=text("",12,ink());catchChance.setPadding(dp(10),dp(6),dp(10),dp(6));catchChance.setMaxLines(2);catchChance.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams catchLayout=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);catchLayout.topMargin=Math.round(activity.getResources().getDisplayMetrics().heightPixels*0.17f);
         overlays.addView(catchChance,catchLayout);catchChance.setVisibility(View.GONE);catchChanceDrag=OverlayDrag.attach(overlays,catchChance,"catch-chance");
-        // The toggle is the drag handle; the status pill follows it as one coherent unit. Tap still flips VGP.
-        vgpDrag=OverlayDrag.attach(overlays,vgpToggle,vgpActivity,"vgp");
+        // The toggle is the drag handle; the status pill follows it as one coherent unit. Tap flips VGP; long press switches stops-only.
+        vgpDrag=OverlayDrag.attach(overlays,vgpToggle,vgpActivity,"vgp").enableLongPress();
         mapCatchBadge=new MapCatchBadge(host);FrameLayout.LayoutParams mapCatchLayout=new FrameLayout.LayoutParams(dp(54),dp(54),Gravity.TOP|Gravity.LEFT);mapCatchLayout.leftMargin=dp(72);mapCatchLayout.topMargin=dp(100);overlays.addView(mapCatchBadge,mapCatchLayout);mapCatchBadge.setVisibility(View.GONE);
         vgpMarker=new VgpMarker(host);overlays.addView(vgpMarker,new FrameLayout.LayoutParams(dp(38),dp(46)));vgpMarker.setVisibility(View.GONE);
         // Compact Keep All / transfer-rules overlay; tap toggles Keep All, drag repositions (persists transfer.fx/fy).
@@ -293,9 +305,9 @@ public final class Pad {
             public void onAutoWalk(){stick.release(true);AutoWalkDialog.show(activity);}
             public void onGameRoutes(){stick.release(true);GameRoutesDialog.show(activity);}
             public void onFeeds(){stick.release(true);FeedChooser.show(activity);}
-            public void onFavorites(){stick.release(true);QuickLocationDialogs.showFavorites(activity,Pad.this::quickTeleport,Pad.this::quickWalk);}
-            public void onTeleport(){stick.release(true);QuickLocationDialogs.showTeleport(activity,Pad.this::quickTeleport,Pad.this::quickWalk);}
-            public void onHotspots(){stick.release(true);HotspotsDialog.showQuick(activity,Pad.this::quickTeleport,Pad.this::quickWalk);}
+            public void onFavorites(){stick.release(true);openFavorites(null);}
+            public void onTeleport(){stick.release(true);openCoordinates(false);}
+            public void onHotspots(){stick.release(true);openHotspots();}
             public void onAccounts(){stick.release(true);AccountsDialog.show(activity);}
             public void onSettings(){openSettings();}
             public boolean onToggleHudStats(){boolean enabled=hudStatsOverlay.toggleEnabled();refresh();return enabled;}
@@ -315,7 +327,13 @@ public final class Pad {
         settings.hide();refreshJoystickVisibility();applyTheme();
         unhideWatcher=new ThreeFingerWatcher(host);parent.addView(unhideWatcher,new FrameLayout.LayoutParams(-1,-1));
         proximityPocketMode=new ProximityPocketMode(host,parent);
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                host.getWindowManager().addCrossWindowBlurEnabledListener(host.getMainExecutor(), blurListener);
+            } catch (RuntimeException unsupportedListener) { /* Keep the initial palette. */ }
+        }
         refresh();parent.post(this::applyMapScale); handler.post(tick);
+        motion.start();
     }
     /** Decode a bundled map-icon once; returns null (never throws, never hits the network) if unavailable. */
     private Bitmap decodeMapIcon(String name){
@@ -358,7 +376,9 @@ public final class Pad {
             else if(icon!=null&&icon.getWidth()>0&&icon.getHeight()>0){float box=30f,ratio=Math.min(box/icon.getWidth(),box/icon.getHeight()),w=icon.getWidth()*ratio,h=icon.getHeight()*ratio;dst.set(27-w/2f,20-h/2f,27+w/2f,20+h/2f);canvas.drawBitmap(icon,null,dst,art);}
             else{paint.setColor(on?Theme.success():Theme.faint());canvas.drawCircle(27,19,12,paint);paint.setColor(surface());paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(2.5f);canvas.drawArc(19,11,35,27,-55,290,false,paint);canvas.drawLine(27,7,27,19,paint);}
             if(on&&(wanted&Control.VGP_POWER_SPOTS)!=0)maxParticle(canvas,45,9,(running&Control.VGP_POWER_SPOTS)!=0);
-            paint.setStyle(Paint.Style.FILL);paint.setColor(on?accent():Theme.faint());paint.setTextSize(9.5f);paint.setTypeface(Theme.mono());paint.setTextAlign(Paint.Align.CENTER);canvas.drawText(on?"ON":"OFF",27,49,paint);
+            int mode=wanted&3;
+            String label=mode==1?(on?"MONS":"OFF·M"):mode==2?(on?"STOPS":"OFF·S"):(on?"ON":"OFF");
+            paint.setStyle(Paint.Style.FILL);paint.setColor(on?accent():Theme.faint());paint.setTextSize(9.5f);paint.setTypeface(Theme.mono());paint.setTextAlign(Paint.Align.CENTER);canvas.drawText(label,27,49,paint);
             canvas.restore();}
         // A four-pointed Max Particle sparkle on a surface disc.
         private void maxParticle(Canvas canvas,float cx,float cy,boolean live){
@@ -530,15 +550,16 @@ public final class Pad {
         if(shundoOverlay!=null){shundoOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));}
         if(nearbyOverlay!=null){nearbyOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));}
         if(gymAutomationStatus!=null){gymAutomationStatus.setVisibility(gymFeedOverlay.getVisibility());setTextIfChanged(gymAutomationStatus,GymAutomationSettings.overlayStatus());}
-        if(vgpToggle!=null){vgpToggle.setVisibility(Control.vgpOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setDescriptionIfChanged(vgpToggle,"Autopilot "+(Control.vgpEnabled()?"on; tap to turn off":"off; tap to turn on")+". "+Control.vgpStatus()+powerSpotsDescription());
+        if(vgpToggle!=null){vgpToggle.setVisibility(Control.vgpOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);
             int wanted=Control.vgpOptionsSetting()&Control.VGP_LANES,running=Control.vgpEnabled()?Control.vgpRunningLanes():0;
+            setDescriptionIfChanged(vgpToggle,"Autopilot "+(Control.vgpEnabled()?"on":"off")+" ("+vgpModeLabel(wanted&3)+"); tap to turn "+(Control.vgpEnabled()?"off":"on")+", long press to cycle mode. "+Control.vgpStatus()+powerSpotsDescription());
             int look=(Control.vgpEnabled()?1:0)|(Theme.dark()?2:0)|(wanted<<2)|(running<<6);if(look!=vgpToggleLook){vgpToggleLook=look;vgpToggle.wanted=wanted;vgpToggle.running=running;vgpToggle.invalidate();}}
 
         // Pair the status line with the toggle so the cooldown shutoff reason is visible even when VGP is off.
         if(buddyEmotionStatus!=null){buddyEmotionStatus.setVisibility(BuddyEmotionSettings.overlayEnabled()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setTextIfChanged(buddyEmotionStatus,BuddyEmotionSettings.status());}
         if(catchChance!=null){catchChance.setVisibility(CatchChance.visible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setTextIfChanged(catchChance,CatchChance.text());}
         if(automationStatus!=null){automationStatus.setVisibility((MultiAccount.overlayVisible()||Trade.overlayVisible()||OneShotAutomation.overlayVisible()||EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setTextIfChanged(automationStatus,MultiAccount.overlayVisible()?MultiAccount.overlayStatus():Trade.overlayVisible()?"Trade | "+Trade.overlayStatus():EzDailies.running()?"Dailies | "+EzDailies.status():AutoRaid.running()?"Auto-Raid | "+AutoRaid.status():AutoRocket.running()?"Auto Rocket | "+AutoRocket.status():AutoMax.running()?"Auto Max | "+AutoMax.status():AutoGym.running()?"Auto Gym | "+AutoGym.status():StampRally.running()?"PokéStop Tour | "+StampRally.status():OneShotAutomation.overlayStatus());}
-        if(vgpActivity!=null){boolean showStatus=Control.vgpOverlayVisible()&&(Control.vgpStatusOverlay()||Control.vgpStatusNeedsAttention())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing());if(vgpActivity.getVisibility()!=(showStatus?View.VISIBLE:View.GONE))vgpActivity.setVisibility(showStatus?View.VISIBLE:View.GONE);if(showStatus)setTextIfChanged(vgpActivity,"Autopilot  |  "+Control.vgpStatus());}
+        if(vgpActivity!=null){boolean showStatus=Control.vgpOverlayVisible()&&(Control.vgpStatusOverlay()||Control.vgpStatusNeedsAttention())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing());if(vgpActivity.getVisibility()!=(showStatus?View.VISIBLE:View.GONE))vgpActivity.setVisibility(showStatus?View.VISIBLE:View.GONE);if(showStatus){int mode=Control.vgpOptionsSetting()&3;setTextIfChanged(vgpActivity,"Autopilot"+(mode==1?" (Pokémon)":mode==2?" (Stops)":"")+"  |  "+Control.vgpStatus());}}
         if(mapCatchBadge!=null)mapCatchBadge.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!Control.catchScreenVisible());
         if(vgpMarker!=null){boolean show=Control.vgpTargetVisible()&&!settings.isVisible();vgpMarker.setVisibility(show?View.VISIBLE:View.GONE);if(show){vgpMarker.setX(Control.vgpTargetX()*parent.getWidth()-dp(19)*vgpMarker.getScaleX());vgpMarker.setY(Control.vgpTargetY()*parent.getHeight()-dp(36)-dp(46)*vgpMarker.getScaleY());vgpMarker.invalidate();}}
         if(transferToggle!=null){transferToggle.setVisibility(Control.transferOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setDescriptionIfChanged(transferToggle,transferToggleDescription());
@@ -577,7 +598,6 @@ public final class Pad {
     private final Runnable tick = new Runnable() {
         public void run() {
             if (closed) return;
-            Control.checkLease();
             boolean small = PipMode.active(activity);
             if (small != layer.pip()) {
                 layer.setPip(small);
@@ -589,28 +609,10 @@ public final class Pad {
             long now = SystemClock.elapsedRealtime();
             refreshJoystickVisibility();
             stick.applyMotion(now);
-            boolean wasWalking = Control.engine.walking;
-            MotionEngine.RouteProgress before=Control.engine.routeProgress();
-            Control.stepMotion((now-lastTick)/1000.0,stick.isHeld()); lastTick = now;
+            Control.tickAutomations(stick.isHeld());
             Control.tickGameRoutes();
-            MotionEngine.RouteProgress after=Control.engine.routeProgress();
-            if (before.total>1 && after.total==before.total && after.visited>before.visited)
-                Control.event("route-progress", "visited=" + after.visited + "/" + after.total);
-            if (wasWalking && !Control.engine.walking && Control.engine.enabled) {
-                Control.event(before.total>1 ? "route-completed" : "walk-arrived", String.format(Locale.US,"lat=%.7f lon=%.7f; holding destination",Control.engine.latitude,Control.engine.longitude));
-                Control.saveState();
-            }
-            Control.checkpoint(now);
+            motion.uiUpdated();
             refresh();
-            if (now-lastPositionCheck >= 5000 && Control.engine.enabled) {
-                lastPositionCheck = now;
-                // Sample movement every five seconds, stationary once a minute; preserve room for failure evidence.
-                String where = String.format(Locale.US, "lat=%.7f lon=%.7f speed=%.3f walking=%s idleWalking=%s", Control.engine.latitude, Control.engine.longitude, Control.engine.metersPerSecond(), Control.engine.walking, Control.engine.idleWalkingActive());
-                if (!where.equals(lastPosition) || now-lastLog >= 60000) {
-                    lastLog = now; lastPosition = where;
-                    Control.event("position", where + String.format(Locale.US, " reads=%d/%d", Control.latitudeReads, Control.longitudeReads));
-                }
-            }
             handler.postDelayed(this, 100);
         }
     };
@@ -734,14 +736,31 @@ public final class Pad {
         dialog.show();
     }
 
+    void openSniper(){if(!closed)sniper.show(activity,null);}
+    void openCoordinates(boolean restoring){QuickLocationDialogs.showTeleport(activity,this::quickTeleport,this::quickWalk,restoring);}
+    void openHotspots(){HotspotsDialog.showQuick(activity,this::quickTeleport,this::quickWalk);}
+    private void openFavorites(FavoritesDialog.State previous){
+        if(favorites==null)favorites=new FavoritesDialog(activity,null,this::quickTeleport,this::quickWalk,null,0,0);
+        favorites.open(previous);
+    }
+    void reopenFavorites(boolean fromMap){
+        if(closed || layer.hidden())return;
+        if(!fromMap || !worldMap.openFavorites())openFavorites(null);
+    }
+
     /** A paused screen must never hold an Activity, dialog, listener or View. */
     static final class Screen {
         final String profile=AccountProfiles.currentId();
         final boolean menu;
         final SettingsPanel.Page page;
         final WorldMapDialog.State map;
-        Screen(boolean menu,SettingsPanel.Page page,WorldMapDialog.State map){
-            this.menu=menu;this.page=page;this.map=map;
+        final ShundoSniper.DialogState sniper;
+        final DialogNavigation.State browsing;
+        final FavoritesDialog.State favorites;
+        Screen(boolean menu,SettingsPanel.Page page,WorldMapDialog.State map,ShundoSniper.DialogState sniper,
+               DialogNavigation.State browsing,FavoritesDialog.State favorites){
+            this.menu=menu;this.page=page;this.map=map;this.sniper=sniper;
+            this.browsing=browsing;this.favorites=favorites;
         }
     }
     Screen saveScreen(){
@@ -749,7 +768,13 @@ public final class Pad {
         boolean menu=quickMenu.isShowing();
         SettingsPanel.Page page=settings.savePage();
         WorldMapDialog.State map=worldMap.save();
-        return menu || page!=null || map!=null ? new Screen(menu,page,map) : null;
+        // Quick Menu and the Automation hub both dismiss before opening Sniper.
+        // Its window can be the entire navigation state, with no Settings page underneath.
+        ShundoSniper.DialogState dialog=sniper.save();
+        DialogNavigation.State browsing=navigation.save();
+        FavoritesDialog.State places=favorites==null?null:favorites.save();
+        if(!menu && page==null && map==null && dialog==null && browsing==null && places==null)return null;
+        return new Screen(menu,page,map,dialog,browsing,places);
     }
     void restoreScreen(Screen screen){
         if(closed || layer.hidden() || activity.isFinishing() || activity.isDestroyed()
@@ -759,6 +784,9 @@ public final class Pad {
             settings.applyInsets(settings.view().getRootWindowInsets());
         }else if(screen.menu && screen.map==null)quickMenu.show();
         if(screen.map!=null)openWorldMap(screen.map);
+        if(screen.sniper!=null)sniper.show(activity,screen.sniper);
+        navigation.restore(this,screen.browsing);
+        if(screen.favorites!=null)openFavorites(screen.favorites);
         refreshJoystickVisibility();
     }
     /** Shared World map handler for both the settings list and the quick menu Map row. */
@@ -785,7 +813,7 @@ public final class Pad {
         }, (waypoints, loop) -> {
             if (!Control.canEnable()) { Toast.makeText(activity,"Location adapter is not ready",Toast.LENGTH_SHORT).show(); return false; }
             try {
-                stick.release(true); Control.walkRoute(waypoints, loop);
+                stick.release(true); Control.startAutoWalkLeg(waypoints, loop);
                 MotionEngine.RouteProgress progress=Control.engine.routeProgress();
                 Control.event("route-started", String.format(Locale.US,"stops=%d visited=%d remainingMeters=%.2f speedKmh=%.2f loop=%s",progress.total,progress.visited,progress.remainingMeters,Control.engine.speedKmh,loop));
                 refresh(); return true;
@@ -818,6 +846,8 @@ public final class Pad {
             Control.event("map-tap-applied",String.format(Locale.US,"mode=%d lat=%.7f lon=%.7f",mode,lat,lon));return true;
         });
     }
+    private static String vgpModeLabel(int mode){return mode==1?"Pokémon only":mode==2?"PokéStops only":"Pokémon & PokéStops";}
+    private void cycleVgpMode(){int mode=Control.cycleVgpMode();showStickBanner("Autopilot: "+vgpModeLabel(mode));refresh();}
     private boolean quickWalk(double latitude,double longitude) {
         if(!Control.canEnable()){Toast.makeText(activity,"Location adapter is not ready",Toast.LENGTH_SHORT).show();return false;}
         try {
@@ -828,8 +858,14 @@ public final class Pad {
     }
     public void close() {
         if (closed) return;
+        motion.close();
         closed = true;if(stopRouteDialog!=null)stopRouteDialog.dismiss(); stick.release(false); Control.suspendForBackground();  // leaving the game ends any walk, as before
         handler.removeCallbacks(tick);
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                activity.getWindowManager().removeCrossWindowBlurEnabledListener(blurListener);
+            } catch (RuntimeException unsupportedListener) { }
+        }
         if(quickMenu!=null){quickMenu.destroy();quickMenu=null;}
         if(cooldownDrag!=null){cooldownDrag.detach();cooldownDrag=null;}if(vgpDrag!=null){vgpDrag.detach();vgpDrag=null;}if(transferDrag!=null){transferDrag.detach();transferDrag=null;}if(gameRoutesDrag!=null){gameRoutesDrag.detach();gameRoutesDrag=null;}
         if(hudStatsDrag!=null){hudStatsDrag.detach();hudStatsDrag=null;}if(hudStatsOverlay!=null){hudStatsOverlay.close();overlays.removeView(hudStatsOverlay);hudStatsOverlay=null;}
@@ -848,6 +884,8 @@ public final class Pad {
         if(nearbyDrag!=null){nearbyDrag.detach();nearbyDrag=null;}if(nearbyOverlay!=null){nearbyOverlay.close();overlays.removeView(nearbyOverlay);nearbyOverlay=null;}
         if(gymAutomationStatus!=null){overlays.removeView(gymAutomationStatus);gymAutomationStatus=null;}
         if(gymFeedOverlay!=null){gymFeedOverlay.close();overlays.removeView(gymFeedOverlay);gymFeedOverlay=null;}
+        sniper.close();
+        if(favorites!=null)favorites.close();
         settings.close();if(hideOverlaysDialog!=null)hideOverlaysDialog.dismiss();
         handler.removeCallbacks(hideStickBanner);if(stickBanner!=null){overlays.removeView(stickBanner);stickBanner=null;}
         settingsWindow.dismiss();overlays.removeView(launcher);overlays.removeView(joystickOverlay);if(encounterBerry!=null){encounterBerry.close();overlays.removeView(encounterBerry);}if(cooldownTimer!=null)overlays.removeView(cooldownTimer);if(vgpToggle!=null)overlays.removeView(vgpToggle);if(vgpActivity!=null)overlays.removeView(vgpActivity);if(vgpMarker!=null)overlays.removeView(vgpMarker);if(mapCatchBadge!=null){overlays.removeView(mapCatchBadge);mapCatchBadge=null;}if(transferToggle!=null)overlays.removeView(transferToggle);if(gameRoutesOverlay!=null){gameRoutesOverlay.close();overlays.removeView(gameRoutesOverlay);}

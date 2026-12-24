@@ -111,7 +111,15 @@ public final class Control {
         gameRoutesReadiness=reason==null||reason.isEmpty()?"Waiting for Route support":reason;
         gameRoutes.setReady(value);
     }
-    public static void setGameRoutesSnapshot(String value) { gameRoutes.acceptSnapshot(value); }
+    private static long nextRouteWarning;
+    public static void setGameRoutesSnapshot(String value) {
+        if (gameRoutes.acceptSnapshot(value)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now >= nextRouteWarning) {
+            nextRouteWarning = now + 5000;
+            event("game-routes", "Rejected update: " + gameRoutes.snapshotProblem() + ", chars=" + (value==null?0:value.length()));
+        }
+    }
     public static void gameRoutesAction(String value) { gameRoutes.acceptAction(value); }
     public static void startGameRoutes(int count) {
         if(!hostLive()||!canEnable())throw new IllegalArgumentException("Location adapter is not ready");
@@ -284,6 +292,8 @@ public final class Control {
     public static void setVgpAutoResumeCooldown(boolean value){vgpAutoResumeCooldown=value;vgp.setAutoResumeCooldown(value);saveSettings();}
     public static void setVgpResumeForeground(boolean value){vgpResumeForeground=value;vgp.setResumeOnForeground(value);saveSettings();}
     public static void setVgpOptions(int value){vgpOptions=value&15;saveSettings();}
+    /** Cycle Pokémon & PokéStops (3) -> Pokémon only (1) -> PokéStops only (2) -> 3, keeping Power Spot and notification bits. */
+    public static int cycleVgpMode(){int opts=vgpOptions,cur=opts&3,nextMode=cur==3?1:cur==1?2:3;setVgpOptions((opts&~3)|nextMode);return nextMode;}
     public static void setVgpReady(boolean ready,String status){vgpReady=ready;vgp.setStatus(status);}
     public static void setVgpStatus(String status){vgp.setStatus(status);}
     /** A guard reason (cooldown pause/refusal), or the VGP+ auto off trigger's reason, is shown in place of a generic native status. */
@@ -641,7 +651,7 @@ public final class Control {
     public static void setTransferKeepLevel(int level){if(!validTransferKeepLevel(level)||level==transferKeepLevel)return;invalidateQuickBallOutcome();transferKeepLevel=level;saveSettings();event("auto-transfer-keep-level",level==0?"off":String.valueOf(level));}
     /** Transport string slot 25: "K1|<percent>", or "K2|<percent>|<level>" with a keep-level; read by every native transfer path. */
     public static String transferKeepIvConfig(){int level=transferKeepLevel;return level>0?"K2|"+transferKeepIv+"|"+level:"K1|"+transferKeepIv;}
-    public static void setTransferProtect(int mask){transferProtect=mask>=0&&mask<=8191?mask:2047;saveSettings();event("auto-transfer-protection",String.valueOf(transferProtect));}
+    public static void setTransferProtect(int mask){transferProtect=mask>=0&&mask<=16383?mask:2047;saveSettings();event("auto-transfer-protection",String.valueOf(transferProtect));}
     public static void setAutoTransferReady(boolean ready,String status){autoTransferReady=ready&&quickSummaryReady();transferStatus=status==null?"":status;}
     public static void transferResult(String status){transferStatus=status==null?"":status;}
     /** Main transfer permission; manual Keep All is applied only by the encounter consumer. */
@@ -986,9 +996,16 @@ public final class Control {
     public static boolean smartBattle(){return smartBattle;}
     public static void setSmartBattle(boolean on){smartBattle=on;if(!on)smartBattleStatus="";saveSettings();event("smart-battle",on?"ON":"OFF");}
     public static String smartBattleStatus(){return smartBattle?smartBattleStatus:"";}
-    /** "F1|mode" for native Smart battling (transport slot 21): 0 off, 1 on, 2 Smart battling off
-     *  but Auto Rocket running, so only a short Rocket party is filled to three. */
-    public static String smartBattleConfig(){return "F1|"+(smartBattle?1:AutoRocket.running()?2:0);}
+    /** "F2|mode|lineups" for native Smart battling (transport slot 21): 0 off, 1 on, 2 Smart battling off
+     *  but Auto Rocket running, so only a short Rocket party is filled to three. lineups: RocketLineups.
+     *  Polled while the game runs, so it is also what keeps the line-ups up to date. */
+    public static String smartBattleConfig(){
+        int mode=smartBattle?1:AutoRocket.running()?2:0;
+        if(mode==0)return "F2|0|";
+        Application app=hostApplication;
+        if(app!=null)RocketLineups.SHARED.refresh(app.getCacheDir());
+        return "F2|"+mode+"|"+RocketLineups.SHARED.config();
+    }
     /** "H2|enabled|when|threshold|revive|full" for the native healer (transport slot 18). */
     public static String healConfig(){return "H2|"+(healEnabled?1:0)+"|"+healWhen+"|"+healThreshold+"|"+(healRevive?1:0)+"|"+(healFull?1:0);}
     public static void configureQuickBall(boolean configured) {
@@ -1273,6 +1290,9 @@ public final class Control {
     public static boolean connected() { return !instrumented || android.os.SystemClock.elapsedRealtime() <= leaseDeadline; }
     /** Shared host gate: foreground, with a ready backend whose connection lease is still live. */
     private static boolean hostLive() { return foreground && backendReady && connected() && AccountProfiles.allowed(); }
+    static boolean motionAllowed() {
+        return foreground && canEnable() && (preview || AccountProfiles.allowed());
+    }
     public static synchronized void begin(Application app) {
         if (registered) return;
         registered = true;
@@ -1309,6 +1329,7 @@ public final class Control {
                 // The mini window pauses the game's activity but keeps it on screen and running: PGRazor stays on.
                 if (PipMode.keeps(activity)) return;
                 if (pad != null && pad.activity == activity) {
+                    foreground = false; // Stop the independent movement clock before saving any windows.
                     try {
                         Pad.Screen screen=pad.saveScreen();
                         if(screen!=null) screens.put(activity,screen);
@@ -1331,6 +1352,12 @@ public final class Control {
     }
     /** Opens the attached overlay's settings panel; the standalone preview shortcut uses this. */
     static void openSettings() { if (pad != null) pad.openSettings(); }
+    static Pad panelFor(Activity owner) { return pad != null && pad.activity == owner ? pad : null; }
+    /** Both Automation entry points and the on-map card use the foreground panel's window. */
+    static void openSniper(Activity owner) {
+        Pad panel = panelFor(owner);
+        if (panel != null) panel.openSniper();
+    }
     public static void attach(Activity activity) {
         if (activity instanceof LogActivity || activity instanceof GoogleAuthActivity) return;
         if (activity.isFinishing() || activity.isDestroyed()) return;
@@ -1377,8 +1404,10 @@ public final class Control {
     }
     public static void teleport(double latitude, double longitude) {
         gameRoutes.stop("Destination changed");
-        engine.position(latitude, longitude); engine.stop();
-        engine.enabled = foreground && canEnable();
+        synchronized (engine) {
+            engine.position(latitude, longitude); engine.stop();
+            engine.enabled = foreground && canEnable();
+        }
         saveState();
     }
     public static void walkTo(double latitude, double longitude) {
@@ -1395,10 +1424,23 @@ public final class Control {
         if (!foreground || !canEnable()) engine.pause();
         saveState();
     }
-    public static void startAutoWalk(double[][] waypoints,boolean loop) {
-        if(!foreground||!canEnable())throw new IllegalArgumentException("Location adapter is not ready");
+    // Only an explicit Auto Walk may keep advancing without fresh UI decisions. A replacement
+    // walk, joystick input, teleport or cancellation changes the engine generation.
+    private static long autoWalkToken;
+    static boolean ownsAutoWalk() {
+        synchronized (engine) { return autoWalkToken != 0 && autoWalkToken == engine.activeRouteToken(); }
+    }
+    static void startAutoWalkLeg(double[][] waypoints,boolean loop) {
+        if(!motionAllowed())throw new IllegalArgumentException("Location adapter is not ready");
         gameRoutes.stop("Autowalk started");
-        engine.walkRoute(waypoints,loop);saveState();
+        synchronized (engine) {
+            engine.walkRoute(waypoints,loop);
+            autoWalkToken=engine.activeRouteToken();
+        }
+        saveState();
+    }
+    public static void startAutoWalk(double[][] waypoints,boolean loop) {
+        startAutoWalkLeg(waypoints,loop);
         event("autowalk-started","stops="+waypoints.length+" loop="+loop+" speed="+engine.speedKmh);
     }
     public static double cycleWalkSpeed() {
@@ -1506,6 +1548,15 @@ public final class Control {
     // Entry order as entry IDs (bit positions above), each once. Settings always stays last.
     public static final int QUICK_MENU_ENTRIES=20;
     private static final int QUICK_MENU_CATEGORY_COUNT=4;
+    // The fixed Settings shortcut also occupies a row.
+    public static final int QUICK_MENU_DEFAULT_ROWS=10, QUICK_MENU_MAX_ROWS=QUICK_MENU_ENTRIES+1;
+    private static volatile int quickMenuRows=QUICK_MENU_DEFAULT_ROWS;
+    public static int quickMenuRows(){return quickMenuRows;}
+    public static void setQuickMenuRows(int value){
+        if(value<1||value>QUICK_MENU_MAX_ROWS||value==quickMenuRows)return;
+        quickMenuRows=value;
+        saveSettings();
+    }
     private static volatile int[] quickMenuOrder=parseQuickMenuOrder("");
     public static int[] quickMenuOrder(){return quickMenuOrder.clone();}
     public static void setQuickMenuOrder(int[] order){quickMenuOrder=normalQuickMenuOrder(order);saveSettings();}
@@ -1573,23 +1624,23 @@ public final class Control {
     public static void setIdleWalking(boolean value){
         idleWalking=value;engine.setIdleWalking(value);saveSettings();
     }
-    /** Idle motion shares the same location integrator and never owns an active route. */
-    public static void stepMotion(double seconds,boolean joystickHeld){
+    /** UI-facing decisions stay on the main thread. Only MotionLoop advances the position. */
+    static void tickAutomations(boolean joystickHeld){
         OneShotAutomation.tick(joystickHeld);
         AutoRaid.tick(joystickHeld);
         AutoRocket.tick(joystickHeld);
         BatchShowcaseSettings.tick(joystickHeld);
         AutoMax.tick(joystickHeld);
         AutoGym.tick(joystickHeld);
+        AutoWalkDynamic.tick(joystickHeld);
         StampRally.tick(joystickHeld);
         EzDailies.tick(joystickHeld);
         MultiAccount.tick();
         PtcImport.tick();
         LiveShare.tick();
         engine.setIdleWalkingAllowed(hostLive()&&desiredEnabled&&!joystickHeld&&!OneShotAutomation.idleBlocked()&&!MultiAccount.running(MultiAccount.Kind.RAID)&&!AutoRaid.running()&&!AutoRocket.running()&&!BatchShowcaseSettings.running()&&!AutoMax.running()&&!AutoGym.running()&&!StampRally.running()
-            &&!autoWalkPlanning&&!gameRoutesPlanning&&!gameRoutes.running()
+            &&!autoWalkPlanning&&!gameRoutesPlanning&&!gameRoutes.running()&&!EzDailies.passActive()
             &&!cameraSamplePending()&&!interactionDiagnosticRunning());
-        if(!OneShotAutomation.birdPausesWalk())engine.step(seconds);
     }
     public static boolean joystickVisible(){return joystickVisible;}
     /** Preserve the preference across menus; transient map frames must not reveal the overlay. */
@@ -1639,6 +1690,7 @@ public final class Control {
             quickMenuExpandedCategory=-1;quickMenuScalePercent=100;quickMenuOpacityPercent=100;
             hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
             hudStatsExpanded=false;
+            quickMenuRows=QUICK_MENU_DEFAULT_ROWS;
             joystickRadius=JOYSTICK_RADIUS_AUTO;
             idleWalking=false;engine.setIdleWalking(false);
             incenseBirdAuto=false; // A profile with no settings file starts with manual throws.
@@ -1676,6 +1728,8 @@ public final class Control {
                 acrylicUi=Boolean.parseBoolean(p.getProperty("acrylicUi","false"));
                 quickMenuIconsOnly=Boolean.parseBoolean(p.getProperty("quickMenuIconsOnly","false"));
                 quickMenuHidden=boundedSetting(p,"quickMenuHidden",1048575);
+                quickMenuRows=boundedSetting(p,"quickMenuRows",QUICK_MENU_MAX_ROWS);
+                if(quickMenuRows==0)quickMenuRows=QUICK_MENU_DEFAULT_ROWS;
                 quickMenuOrder=parseQuickMenuOrder(p.getProperty("quickMenuOrder",""));
                 try{quickMenuExpandedCategory=Integer.parseInt(p.getProperty("quickMenuExpandedCategory","-1"));}catch(NumberFormatException invalid){quickMenuExpandedCategory=-1;}
                 if(quickMenuExpandedCategory < -1 || quickMenuExpandedCategory >= QUICK_MENU_CATEGORY_COUNT)quickMenuExpandedCategory=-1;
@@ -1732,7 +1786,7 @@ public final class Control {
                 if(!validItemRules(itemRules)||!validItemRules(itemLimits)){itemTransferEnabled=false;itemRules="";itemLimits="";}
                 quickSpinEnabled=Boolean.parseBoolean(p.getProperty("quickSpin","false"));
                 autoTransferEnabled=Boolean.parseBoolean(p.getProperty("autoTransfer","false"));
-                try { transferProtect=Integer.parseInt(p.getProperty("transferProtect","2047")); if(transferProtect<0||transferProtect>8191)transferProtect=2047; } catch(NumberFormatException e){transferProtect=2047;}
+                try { transferProtect=Integer.parseInt(p.getProperty("transferProtect","2047")); if(transferProtect<0||transferProtect>16383)transferProtect=2047; } catch(NumberFormatException e){transferProtect=2047;}
                 // Keep shadow Pokemon (bit 256) arrived later: settings saved before it keep shadows too.
                 if(p.getProperty("transferProtectShadow")==null)transferProtect|=256;
                 // Keep Dynamax (512) and Keep Gigantamax (1024) arrived later still: older settings keep both.
@@ -1890,6 +1944,7 @@ public final class Control {
         p.setProperty("joystickRadius",String.valueOf(joystickRadius));
         p.setProperty("joystickVisible",String.valueOf(joystickVisible));
         p.setProperty("quickMenuHidden",String.valueOf(quickMenuHidden));
+        p.setProperty("quickMenuRows",String.valueOf(quickMenuRows));
         p.setProperty("quickMenuOrder",quickMenuOrderText());
         p.setProperty("quickMenuExpandedCategory",String.valueOf(quickMenuExpandedCategory));
         p.setProperty("quickMenuScalePercent",String.valueOf(quickMenuScalePercent));
@@ -2105,8 +2160,9 @@ public final class Control {
         if("catch-chance".equals(kind))CatchChance.publish(detail);
         if("smart-battle".equals(kind)&&detail.startsWith("{")){
             try{org.json.JSONObject o=new org.json.JSONObject(detail);String phase=o.optString("phase");
-                if("error".equals(phase))smartBattleStatus=o.optString("message","");
+                if("error".equals(phase)||"no-lineup".equals(phase))smartBattleStatus=o.optString("message","");
                 else if("ready".equals(phase))smartBattleStatus="";
+                else if("team".equals(phase)&&o.optBoolean("rocket"))smartBattleStatus=o.optBoolean("lineup")?"Team set to counter this Rocket line-up":"No current Rocket line-up; team set to counter the grunt's type";
                 else if("team".equals(phase))smartBattleStatus="Team set to counter "+o.optInt("foes")+(o.optInt("foes")==1?" opponent":" opponents");
                 else if("filled".equals(phase))smartBattleStatus="Filled the empty party slots";
                 else if("swapped".equals(phase))smartBattleStatus="Swapped to your best counter";
