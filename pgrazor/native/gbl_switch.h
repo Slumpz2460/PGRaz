@@ -200,15 +200,16 @@ struct Decision {
     const char *why = "no bench";
 };
 
-// Decides whether to swap and to which bench slot.
+// Decides whether to swap and to which bench slot. Scores are computed before the cooldown /
+// type gates so logs always show a meaningful swap_score, foe_types and cooldown_ms.
 inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int bench_count,
                        const Policy &policy) {
     Decision out;
     out.foe_types[0] = ctx.foe_type[0];
     out.foe_types[1] = ctx.foe_type[1];
     if (!bench || bench_count <= 0) return out;
-    if (!(ctx.active_type[0] || ctx.active_type[1]) || !(ctx.foe_type[0] || ctx.foe_type[1])) {
-        out.why = "types unknown";
+    if (!(ctx.foe_type[0] || ctx.foe_type[1])) {
+        out.why = "foe types unknown";
         return out;
     }
     if (!ctx.now_ms) {
@@ -229,18 +230,11 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     const uint64_t wait = std::max(ctx.game_switch_timer_ms,
                                    std::max(lock_charge, std::max(lock_shield, lock_switch)));
     const bool fainted = ctx.active_hp <= 0;
+    const bool low_hp = ctx.active_max_hp > 0 &&
+                        ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct;
     out.cooldown_ms = wait;
-    // A fainted active Pokemon is a forced switch prompt; do not let animation/timer locks
-    // leave the game waiting on that prompt. Low-HP panic swaps still respect all locks.
-    if (wait > 0 && !fainted) {
-        if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
-            ctx.game_switch_timer_ms >= lock_shield && ctx.game_switch_timer_ms >= lock_switch)
-            out.why = "game_switch_timer";
-        else
-            out.why = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
-        return out;
-    }
     out.active_score = active_score(ctx);
+    const bool active_known = (ctx.active_type[0] || ctx.active_type[1]) != 0;
     int best = -1;
     double best_score = 0.0;
     double best_resist_score = 0.0;
@@ -264,15 +258,37 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
             best_resist = i;
         }
     }
+    if (best >= 0) out.swap_score = best_score;
     if (best < 0) {
         out.why = "no surviving bench";
         return out;
     }
-    out.swap_score = best_score;
+    // Unknown own typing still reports the bench score for diagnostics; only a fainted or
+    // low-HP active can safely switch without knowing whether it is at a disadvantage.
+    if (!active_known) {
+        if (fainted || low_hp) {
+            out.swap_index = best;
+            out.party_index = bench[best].index;
+            out.why = fainted ? "fainted" : "low hp";
+            return out;
+        }
+        out.why = "active type unknown";
+        return out;
+    }
     if (fainted) {
         out.swap_index = best;
         out.party_index = bench[best].index;
         out.why = "fainted";
+        return out;
+    }
+    // A fainted active Pokemon is a forced switch prompt; normal swaps always respect the
+    // switch cooldown and live game timer.
+    if (wait > 0) {
+        if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
+            ctx.game_switch_timer_ms >= lock_shield && ctx.game_switch_timer_ms >= lock_switch)
+            out.why = "game_switch_timer";
+        else
+            out.why = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
         return out;
     }
     // Preserve energy carryover: keep a charged attack within 1-2 fast moves unless the active
@@ -281,8 +297,6 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
         out.why = "energy carryover";
         return out;
     }
-    const bool low_hp = ctx.active_max_hp > 0 &&
-                        ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct;
     if (low_hp) {
         out.swap_index = best;
         out.party_index = bench[best].index;

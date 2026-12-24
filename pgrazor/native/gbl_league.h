@@ -203,7 +203,7 @@ inline bool is_cup_or_event(const LeagueInfo &info) {
     const std::string s = lower(info.label);
     if (contains_any(s, {"cup", "copa", "coupe", "pokal", "holiday", "edition", "event",
                          "remix", "little", "premier", "classic", "championship", "festival",
-                         "bash", "challenge"}))
+                         "bash", "challenge", "mega"}))
         return true;
     if (info.allowed_mask || info.banned_mask || !info.banned_species.empty() ||
         !info.banned_forms.empty() || info.unique_species)
@@ -247,6 +247,53 @@ inline int pick_league_for_tab(const LeagueInfo *leagues, int count, LeagueTab t
         }
     }
     return best;
+}
+
+// Whether a discovered league panel can currently be selected.
+inline bool league_is_open(const LeagueInfo &info) {
+    return !info.locked && !info.future && info.interactable;
+}
+
+inline int find_league_index_by_id(const LeagueInfo *leagues, int count, int64_t league_id) {
+    if (!leagues || count <= 0 || league_id <= 0) return -1;
+    for (int i = 0; i < count; ++i) {
+        if (leagues[i].league_id == league_id) return i;
+    }
+    return -1;
+}
+
+struct LeagueTabPick {
+    int index = -1;
+    bool preserve_current = false;  // explicit choice already selected: never clobber it
+    bool fallback = false;          // explicit choice unavailable: rotation fallback
+};
+
+// Chooses a league panel for the user's preference. An explicit tab preserves the currently
+// selected open league when it matches that tab (even when another visible panel has a higher
+// AUTO priority), and only falls back to rotation when the chosen league is unavailable.
+// AUTO keeps the rotation priority pick.
+inline LeagueTabPick pick_league_panel(const LeagueInfo *leagues, int count, LeagueTab tab,
+                                       bool have_current, int64_t current_id) {
+    LeagueTabPick out;
+    if (!leagues || count <= 0) return out;
+    if (tab != LeagueTab::AUTO && have_current) {
+        const int current = find_league_index_by_id(leagues, count, current_id);
+        if (current >= 0 && league_is_open(leagues[current]) && matches_tab(leagues[current], tab)) {
+            out.index = current;
+            out.preserve_current = true;
+            return out;
+        }
+    }
+    out.index = pick_league_for_tab(leagues, count, tab);
+    if (out.index >= 0) return out;
+    if (tab != LeagueTab::AUTO) {
+        const int fallback = pick_league(leagues, count);
+        if (fallback >= 0) {
+            out.index = fallback;
+            out.fallback = true;
+        }
+    }
+    return out;
 }
 
 // Short rule summary for logs and the GBL status/HUD JSON.

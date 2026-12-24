@@ -74,6 +74,7 @@ public final class GblActionBridge {
     private static volatile boolean prefsLoaded;
     private static volatile TapSink tapSink;
     private static long nextToken = System.currentTimeMillis() > 0 ? System.currentTimeMillis() : 1;
+    private static long lastIssuedToken;
     private static long activeToken;
     private static int activeMode;
     private static int selectedMode = MODE_SCHEDULED;
@@ -165,7 +166,11 @@ public final class GblActionBridge {
         synchronized (LOCK) { token = activeToken; mode = activeMode != MODE_OFF ? activeMode : selectedMode; }
         if (token != 0 && running()) {
             ensureRegistered();
-            try { nativeSetGblMode(value ? MODE_OFF : mode, token); } catch (Throwable ignored) { }
+            boolean current;
+            synchronized (LOCK) { current = activeToken == token; }
+            if (current) {
+                try { nativeSetGblMode(value ? MODE_OFF : mode, token); } catch (Throwable ignored) { }
+            }
         }
         Log.i(TAG, "Overlay pause=" + value);
     }
@@ -245,7 +250,11 @@ public final class GblActionBridge {
         savePrefs(app);
         if (running() && token != 0) {
             ensureRegistered();
-            try { nativeSetGblMode(mode, token); } catch (Throwable ignored) { }
+            boolean current;
+            synchronized (LOCK) { current = activeToken == token; }
+            if (current) {
+                try { nativeSetGblMode(mode, token); } catch (Throwable ignored) { }
+            }
         }
     }
 
@@ -398,7 +407,11 @@ public final class GblActionBridge {
             + ",\"team_slot\":" + accountTeamSlot
             + ",\"team_name\":\"" + jsonEscape(accountTeamName) + "\""
             + ",\"auto_team\":" + (accountAutoTeam ? 1 : 0) + "}";
+        // Fresh Settings start: always allocate a new token and drop any stale local session
+        // state before calling native, so a previous battle/session token cannot be reused.
         final long token = freshToken();
+        paused = false;
+        synchronized (LOCK) { activeToken = 0; activeMode = 0; }
         logEntry("Start", mode, day, set, token, "entry");
         boolean ok = false;
         try {
@@ -562,8 +575,11 @@ public final class GblActionBridge {
 
     private static long freshToken() {
         synchronized (LOCK) {
-            if (nextToken == Long.MAX_VALUE) nextToken = 1;
-            else nextToken++;
+            do {
+                if (nextToken == Long.MAX_VALUE) nextToken = 1;
+                else nextToken++;
+            } while (nextToken == 0 || nextToken == activeToken || nextToken == lastIssuedToken);
+            lastIssuedToken = nextToken;
             return nextToken;
         }
     }

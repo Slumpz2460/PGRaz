@@ -470,6 +470,8 @@ bool pgr_gbl_start_impl(const std::string &data_dir, const std::string &account_
         save_locked();
         g_session_active.store(true, std::memory_order_release);
     }
+    // Fresh Settings start: clear any leftover native battle/session state before the new run.
+    pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
     pgr_gbl::set_shield_policy(shield != 0);
     pgr_gbl::set_league_config(league_tab.c_str(), team_slot, team_name.c_str(), auto_team != 0);
     pgr_gbl::set_mode(static_cast<pgr_gbl::Mode>(mode), session_token);

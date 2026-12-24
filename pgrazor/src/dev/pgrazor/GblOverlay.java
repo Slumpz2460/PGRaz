@@ -341,7 +341,10 @@ final class GblOverlay extends LinearLayout {
         int padH = SettingsUi.dp(activity, collapsed ? 7 : 9);
         int padTop = SettingsUi.dp(activity, collapsed ? 4 : 7);
         int padBottom = SettingsUi.dp(activity, collapsed ? 5 : 9);
-        setPadding(padH, padTop, padH, padBottom);
+        // Expanded HUD: reserve the top-left corner used by the floating R launcher so the
+        // badge never covers "GBL W/L", win/loss counts, "-" or the close button.
+        int badgeClear = collapsed ? 0 : SettingsUi.dp(activity, 52);
+        setPadding(padH + badgeClear, padTop + badgeClear, padH, padBottom);
         title.setTextColor(Theme.accent());
         close.setTextColor(Theme.muted());
         close.setBackground(SettingsUi.pressable(activity));

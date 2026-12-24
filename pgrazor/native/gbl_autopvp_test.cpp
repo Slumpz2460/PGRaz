@@ -255,7 +255,9 @@ int main() {
     assert(pgr_gbl::mode() == pgr_gbl::Mode::AUTO_WIN);
     assert(pgr_gbl::session_token() == 104);
     pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 104);
-    assert(pgr_gbl::last_telemetry().valid);
+    assert(!pgr_gbl::last_telemetry().valid);
+    assert(!pgr_gbl::g_last_telemetry.valid);
+    assert(!pgr_gbl::g_last_telemetry.combat_active);
 
     // --- Null/unloaded managed object guards --------------------------------------------
     {
@@ -659,6 +661,397 @@ int main() {
         assert(pgr_gbl::last_telemetry().foe_fast_count == 0);
         pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
         telemetry_valid = false;
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- FOE matchup fallback is display-only; observed moves latch and filter -----------
+    {
+        pgr_gbl::reset_for_test();
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 120;
+        telemetry.max_hp = 150;
+        telemetry.energy = 0;
+        telemetry.shields = 1;
+        telemetry.active_dex = 131;
+        telemetry.active_type[0] = 11;
+        telemetry.active_type[1] = 15;
+        telemetry.active_fast_type = 14;
+        telemetry.active_fast_energy = 8;
+        telemetry.foe_dex = 131;  // Lapras water/ice
+        telemetry.foe_type[0] = 11;
+        telemetry.foe_type[1] = 15;
+        telemetry.foe_hp = 100;
+        telemetry.foe_max_hp = 140;
+        telemetry.foe_energy = 0;
+        telemetry.foe_shields = 1;
+        telemetry.foe_fast_type = 0;
+        telemetry.foe_charge_type[0] = 0;
+        telemetry.foe_charge_type[1] = 0;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 401);
+        pgr_gbl::tick(1, nullptr);  // latch match
+        assert(pgr_gbl::match_active());
+        const std::string fallback = pgr_gbl::matchup_json();
+        assert(fallback.find("\"inBattle\":1") != std::string::npos);
+        const size_t foe_pos = fallback.find("\"foe\":");
+        assert(foe_pos != std::string::npos);
+        const std::string foe_json = fallback.substr(foe_pos);
+        assert(foe_json.find("\"fast\":{\"type\":11") != std::string::npos);
+        assert(foe_json.find("\"charged\":[{\"type\":11") != std::string::npos);
+        assert(foe_json.find("{\"type\":15") != std::string::npos);
+        // Fallback guesses never mutate the raw telemetry used by switch/shield logic.
+        const pgr_gbl::Telemetry raw = pgr_gbl::last_telemetry();
+        assert(raw.foe_charge_type[0] == 0 && raw.foe_charge_type[1] == 0);
+        assert(raw.foe_fast_type == 0);
+        assert(pgr_gbl::g_last_telemetry.foe_charge_type[0] == 0);
+        // Latch real observed moves (deduped by type) from live telemetry.
+        sleep_ms(110);
+        telemetry.foe_fast_type = 11;
+        telemetry.foe_fast_power = 12;
+        telemetry.foe_fast_energy = 10;
+        telemetry.foe_charge_type[0] = 11;
+        telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 50;
+        telemetry.foe_charge_type[1] = 15;
+        telemetry.foe_charge_power[1] = 100;
+        telemetry.foe_charge_energy[1] = 60;
+        pgr_gbl::tick(1, nullptr);
+        sleep_ms(110);
+        telemetry.foe_fast_type = 0;
+        telemetry.foe_fast_power = 0;
+        telemetry.foe_fast_energy = 0;
+        telemetry.foe_charge_type[0] = 0;
+        telemetry.foe_charge_type[1] = 0;
+        telemetry.foe_charge_power[0] = 0;
+        telemetry.foe_charge_power[1] = 0;
+        pgr_gbl::tick(1, nullptr);
+        const std::string observed = pgr_gbl::matchup_json();
+        const size_t obs_pos = observed.find("\"foe\":");
+        assert(obs_pos != std::string::npos);
+        const std::string obs_foe = observed.substr(obs_pos);
+        assert(obs_foe.find("\"fast\":{\"type\":11,\"power\":12,\"energy\":10}") != std::string::npos);
+        assert(obs_foe.find("{\"type\":11,\"power\":90,\"energy\":50}") != std::string::npos);
+        assert(obs_foe.find("{\"type\":15,\"power\":100,\"energy\":60}") != std::string::npos);
+        const pgr_gbl::Telemetry raw2 = pgr_gbl::last_telemetry();
+        assert(raw2.foe_charge_type[0] == 0 && raw2.foe_charge_type[1] == 0);
+        // Single live charged type still fills the missing bar with the other foe type.
+        sleep_ms(110);
+        telemetry.foe_charge_type[0] = 11;
+        telemetry.foe_charge_type[1] = 0;
+        pgr_gbl::tick(1, nullptr);
+        const std::string single = pgr_gbl::matchup_json();
+        const size_t single_pos = single.find("\"foe\":");
+        assert(single_pos != std::string::npos);
+        const std::string single_foe = single.substr(single_pos);
+        assert(single_foe.find("\"charged\":[{\"type\":11") != std::string::npos);
+        assert(single_foe.find("{\"type\":15") != std::string::npos);
+        // Stop clears telemetry, matchup log and the observed move cache.
+        pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
+        assert(!pgr_gbl::last_telemetry().valid);
+        assert(pgr_gbl::g_matchup_last_log.empty());
+        for (int i = 0; i < pgr_gbl::kFoeObservedMax; ++i)
+            assert(!pgr_gbl::g_foe_observed[i].used);
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- AUTO rotation and explicit chosen-league acceptance/preservation/fallback -------
+    {
+        pgr_gbl::reset_for_test();
+        auto make_league = [](const char *label, int64_t id, int cap) {
+            pgr_gbl_league::LeagueInfo l;
+            l.label = label;
+            l.league_id = id;
+            l.cp_cap = cap;
+            l.cp_cap_known = true;
+            pgr_gbl_league::finalize(l);
+            return l;
+        };
+        pgr_gbl_league::LeagueInfo leagues[5];
+        leagues[0] = make_league("Great League", 1, 1500);
+        leagues[1] = make_league("Ultra League", 2, 2500);
+        leagues[2] = make_league("Master League", 3, 0);
+        leagues[3] = make_league("Holiday Cup", 4, 1500);
+        leagues[4] = make_league("Mega Edition Ultra", 5, 2500);
+        pgr_gbl_league::LeagueTabPick pick =
+            pgr_gbl_league::pick_league_panel(leagues, 5, pgr_gbl_league::LeagueTab::AUTO, false, 0);
+        assert(pick.index == 2 && !pick.preserve_current && !pick.fallback);
+        // Explicit MASTER accepts and preserves the currently selected Master panel.
+        pick = pgr_gbl_league::pick_league_panel(leagues, 5, pgr_gbl_league::LeagueTab::MASTER, true, 3);
+        assert(pick.index == 2 && pick.preserve_current && !pick.fallback);
+        // Explicit CUP preserves the chosen current cup even when another cup has higher priority.
+        pick = pgr_gbl_league::pick_league_panel(leagues, 5, pgr_gbl_league::LeagueTab::CUP, true, 4);
+        assert(pick.index == 3 && pick.preserve_current && !pick.fallback);
+        // Chosen league genuinely unavailable: fall back to rotation without changing the tab.
+        pick = pgr_gbl_league::pick_league_panel(leagues, 2, pgr_gbl_league::LeagueTab::MASTER, false, 0);
+        assert(pick.index == 1 && !pick.preserve_current && pick.fallback);
+        pgr_gbl_league::LeagueInfo mega_master = make_league("Master League: Mega", 9, 0);
+        assert(pgr_gbl_league::matches_tab(mega_master, pgr_gbl_league::LeagueTab::CUP));
+        assert(!pgr_gbl_league::matches_tab(mega_master, pgr_gbl_league::LeagueTab::MASTER));
+        // Tab latches: AUTO and explicit choices parse; stopping/clearing entry latches
+        // preserves the stored preference instead of clobbering it.
+        pgr_gbl::set_league_config("auto", 0, "", true);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        pgr_gbl::set_league_config("master", 0, "", true);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::MASTER);
+        pgr_gbl::clear_ui_stage_locked();
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::MASTER);
+        pgr_gbl::reset_league_entry_latches_locked();
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::MASTER);
+        pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::MASTER);
+        pgr_gbl::set_league_config("cup", 0, "", true);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::CUP);
+        pgr_gbl::set_league_config("nonsense", 0, "", true);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- Cooldown-gated smart switch: cooldown 0 allows swap, cooldown > 0 blocks -------
+    {
+        using namespace pgr_gbl_switch;
+        SwitchContext ctx;
+        ctx.active_type[0] = 12;  // grass
+        ctx.active_type[1] = 0;
+        ctx.active_attack = 180;
+        ctx.active_defense = 150;
+        ctx.active_hp = 120;
+        ctx.active_max_hp = 150;
+        ctx.active_energy = 10;
+        ctx.active_fast.type = 12; ctx.active_fast.power = 10; ctx.active_fast.energy = 8;
+        ctx.active_fast.seconds = 1.0; ctx.active_fast.known = true;
+        ctx.active_charged[0].type = 12; ctx.active_charged[0].power = 90;
+        ctx.active_charged[0].energy = 60; ctx.active_charged[0].seconds = 2.5;
+        ctx.active_charged[0].charged = true; ctx.active_charged[0].known = true;
+        ctx.foe_type[0] = 11;  // Lapras water/ice
+        ctx.foe_type[1] = 15;
+        ctx.foe_attack = 200;
+        ctx.foe_defense = 160;
+        ctx.foe_hp = 140;
+        ctx.foe_max_hp = 140;
+        ctx.now_ms = 200000;
+        BenchMon bench[1];
+        BenchMon &mon = bench[0];
+        mon.index = 1;
+        mon.hp = 140;
+        mon.max_hp = 150;
+        mon.type[0] = 13;  // electric
+        mon.type[1] = 0;
+        mon.attack = 200;
+        mon.defense = 170;
+        mon.fast.type = 13; mon.fast.power = 12; mon.fast.energy = 10;
+        mon.fast.seconds = 1.0; mon.fast.known = true;
+        mon.known = true;
+        Policy policy;
+        Decision d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index == 0 && d.party_index == 1 && d.cooldown_ms == 0);
+        assert(d.swap_score > 0.0 && d.swap_score > d.active_score);
+        assert(d.foe_types[0] == 11 && d.foe_types[1] == 15);
+        ctx.last_switch_ms = ctx.now_ms - 1000;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && d.cooldown_ms > 0 && d.swap_score > 0.0);
+        assert(std::strcmp(d.why, "swap_cooldown") == 0);
+        ctx.last_switch_ms = 0;
+        ctx.game_switch_timer_ms = 30000;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && d.cooldown_ms >= 30000 && d.swap_score > 0.0);
+        assert(std::strcmp(d.why, "game_switch_timer") == 0);
+        ctx.game_switch_timer_ms = 0;
+        // Unknown own typing still reports a nonzero bench swap_score, never swaps healthy.
+        ctx.active_type[0] = 0;
+        ctx.active_type[1] = 0;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && d.swap_score > 0.0);
+        assert(std::strcmp(d.why, "active type unknown") == 0);
+
+        // Tick gate: on cooldown the fast tap proceeds; cooldown elapsed queues the swap.
+        pgr_gbl::reset_for_test();
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 120;
+        telemetry.max_hp = 150;
+        telemetry.energy = 0;
+        telemetry.shields = 1;
+        telemetry.active_dex = 3;
+        telemetry.active_type[0] = 12;
+        telemetry.active_fast_type = 12;
+        telemetry.active_fast_power = 10;
+        telemetry.active_fast_energy = 8;
+        telemetry.active_fast_ms = 1000;
+        telemetry.active_charge_type[0] = 12;
+        telemetry.active_charge_power[0] = 90;
+        telemetry.active_charge_energy[0] = 60;
+        telemetry.active_charge_ms[0] = 2500;
+        telemetry.foe_dex = 131;
+        telemetry.foe_type[0] = 11;
+        telemetry.foe_type[1] = 15;
+        telemetry.foe_hp = 140;
+        telemetry.foe_max_hp = 140;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        telemetry.bench_count = 0;  // latch the match without switch evaluation
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 501);
+        callback_count = 0;
+        last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::match_active());
+        assert(callback_count == 1 && last_action == pgr_gbl::Action::TAP_FAST);
+        telemetry.bench_count = 1;
+        telemetry.bench_index[0] = 1;
+        telemetry.bench_id[0] = 777;
+        telemetry.bench_hp[0] = 140;
+        telemetry.bench_max_hp[0] = 150;
+        telemetry.bench_type[0][0] = 13;
+        telemetry.bench_type[0][1] = 0;
+        telemetry.bench_attack[0] = 200;
+        telemetry.bench_defense[0] = 170;
+        telemetry.bench_fast_type[0] = 13;
+        telemetry.bench_fast_power[0] = 12;
+        telemetry.bench_fast_energy[0] = 10;
+        telemetry.bench_fast_ms[0] = 1000;
+        telemetry.bench_charge_energy[0] = 60;
+        telemetry.bench_charge_ms[0] = 2500;
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_switch = pgr_gbl::clock_ms() - 1000;
+        }
+        sleep_ms(260);
+        callback_count = 0;
+        last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(callback_count == 1 && last_action == pgr_gbl::Action::TAP_FAST);
+        assert(!pgr_gbl::g_match.swap_pending);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_switch = 0;
+            pgr_gbl::g_match.swap_pending = false;
+            pgr_gbl::g_match.swap_next = 0;
+        }
+        sleep_ms(260);
+        callback_count = 0;
+        last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(callback_count == 0 && last_action == pgr_gbl::Action::NONE);
+        assert(pgr_gbl::g_match.swap_pending || pgr_gbl::g_match.swap_fail_until != 0);
+        // AUTO_LOSS/tanking never queues a swap.
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_LOSS, 502);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.swap_pending = false;
+        }
+        sleep_ms(260);
+        callback_count = 0;
+        last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(!pgr_gbl::g_match.swap_pending);
+        assert(last_action != pgr_gbl::Action::SWAP);
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- Stop (map catch) -> fresh Settings start clears stale session/match/latches ----
+    {
+        pgr_gbl::reset_for_test();
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        pgr_gbl::set_league_config("master", 0, "", true);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::MASTER);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 100;
+        telemetry.max_hp = 100;
+        telemetry.energy = 0;
+        telemetry.shields = 1;
+        telemetry.active_dex = 131;
+        telemetry.active_type[0] = 11;
+        telemetry.active_type[1] = 15;
+        telemetry.foe_dex = 6;
+        telemetry.foe_type[0] = 10;
+        telemetry.foe_type[1] = 3;
+        telemetry.foe_fast_type = 11;
+        telemetry.foe_fast_power = 12;
+        telemetry.foe_fast_energy = 10;
+        telemetry.foe_charge_type[0] = 11;
+        telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 50;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 601);
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::match_active());
+        assert(pgr_gbl::last_telemetry().valid);
+        (void)pgr_gbl::matchup_json();
+        assert(!pgr_gbl::g_matchup_last_log.empty());
+        bool observed_before = false;
+        for (int i = 0; i < pgr_gbl::kFoeObservedMax; ++i)
+            observed_before = observed_before || pgr_gbl::g_foe_observed[i].used;
+        assert(observed_before);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+            pgr_gbl::g_ui_stage = "party_wait";
+            pgr_gbl::g_ui_league_clicks = 2;
+            pgr_gbl::g_ui_league_clicked = 123;
+            pgr_gbl::g_ui_party_clicks = 2;
+            pgr_gbl::g_ui_party_clicked = 456;
+            pgr_gbl::g_ui_hub_attempts = 2;
+            pgr_gbl::g_party_widget = reinterpret_cast<const void *>(static_cast<uintptr_t>(0x77));
+            pgr_gbl::g_party_league_id = 99;
+            pgr_gbl::g_party_paused = true;
+            pgr_gbl::g_league_no_panels_streak = 2;
+        }
+        pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 601);
+        assert(pgr_gbl::mode() == pgr_gbl::Mode::OFF && pgr_gbl::session_token() == 0);
+        assert(!pgr_gbl::match_active());
+        assert(!pgr_gbl::g_match.active && !pgr_gbl::g_match.ended && pgr_gbl::g_match.started == 0);
+        const pgr_gbl::Telemetry cleared = pgr_gbl::last_telemetry();
+        assert(!cleared.valid && !cleared.combat_active && cleared.hp == 0 && cleared.active_dex == 0);
+        assert(!pgr_gbl::g_last_telemetry.valid && pgr_gbl::g_last_telemetry.foe_charge_type[0] == 0);
+        assert(pgr_gbl::g_matchup_last_log.empty());
+        assert(pgr_gbl::g_ui_stage == "idle");
+        for (int i = 0; i < pgr_gbl::kFoeObservedMax; ++i)
+            assert(!pgr_gbl::g_foe_observed[i].used);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+            assert(pgr_gbl::g_ui_league_clicks == 0 && pgr_gbl::g_ui_league_clicked == 0);
+            assert(pgr_gbl::g_ui_party_clicks == 0 && pgr_gbl::g_ui_party_clicked == 0);
+            assert(pgr_gbl::g_ui_hub_attempts == 0);
+            assert(pgr_gbl::g_party_widget == nullptr && pgr_gbl::g_party_league_id == 0);
+            assert(!pgr_gbl::g_party_paused);
+            assert(pgr_gbl::g_league_no_panels_streak == 0);
+            assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::MASTER);
+        }
+        const std::string stopped = pgr_gbl::matchup_json();
+        assert(stopped.find("\"valid\":0") != std::string::npos);
+        assert(stopped.find("\"inBattle\":0") != std::string::npos);
+        // Fresh Settings start with a new token must start completely clean.
+        telemetry_valid = false;
+        pgr_gbl::set_league_config("auto", 0, "", true);
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 602);
+        assert(pgr_gbl::mode() == pgr_gbl::Mode::AUTO_WIN && pgr_gbl::session_token() == 602);
+        assert(pgr_gbl::token_current(602) && !pgr_gbl::token_current(601));
+        assert(!pgr_gbl::match_active() && !pgr_gbl::g_match.active);
+        assert(!pgr_gbl::g_last_telemetry.valid && pgr_gbl::g_last_telemetry.active_dex == 0);
+        assert(pgr_gbl::g_matchup_last_log.empty() && pgr_gbl::g_ui_stage == "idle");
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        assert(!pgr_gbl::deliver_action(pgr_gbl::Action::TAP_FAST, 601));
         pgr_gbl::reset_for_test();
     }
 

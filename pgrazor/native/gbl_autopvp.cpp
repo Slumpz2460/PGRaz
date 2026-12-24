@@ -153,6 +153,75 @@ bool g_party_rank_done = false;
 bool g_party_paused = false;
 std::string g_party_pause_reason;
 const PgrSharedMetadataOutput *g_metadata = nullptr;
+int g_last_charge_skip_energy = -1;
+std::string g_switch_log_key;
+uint64_t g_switch_log_ms = 0;
+
+// Observed opponent moves, latched only from real telemetry (never from display fallbacks).
+// Keyed by opponent slot + species dex and deduped by move type; cleared on stop/new session
+// and when a new match starts so stale opponents cannot leak across matches.
+struct FoeMoveObs {
+    int type = 0;
+    int power = 0;
+    int energy = 0;
+};
+struct FoeObservedMoves {
+    bool used = false;
+    int slot = 0;
+    int dex = 0;
+    FoeMoveObs fast;
+    FoeMoveObs charged[2];
+    int charge_count = 0;
+};
+constexpr int kFoeObservedMax = 8;
+FoeObservedMoves g_foe_observed[kFoeObservedMax];
+
+void clear_observed_foe_moves_locked() {
+    for (int i = 0; i < kFoeObservedMax; ++i) g_foe_observed[i] = FoeObservedMoves{};
+}
+
+FoeObservedMoves *find_observed_foe_locked(int slot, int dex, bool create) {
+    FoeObservedMoves *free_entry = nullptr;
+    for (int i = 0; i < kFoeObservedMax; ++i) {
+        FoeObservedMoves &e = g_foe_observed[i];
+        if (e.used && e.slot == slot && e.dex == dex) return &e;
+        if (!e.used && !free_entry) free_entry = &e;
+    }
+    if (!create || !free_entry) return nullptr;
+    *free_entry = FoeObservedMoves{};
+    free_entry->used = true;
+    free_entry->slot = slot;
+    free_entry->dex = dex;
+    return free_entry;
+}
+
+void observe_foe_moves_locked(const Telemetry &t, int slot = 0) {
+    if (!t.valid) return;
+    FoeObservedMoves *e = find_observed_foe_locked(slot, t.foe_dex, true);
+    if (!e) return;
+    auto valid_type = [](int type) { return type >= 1 && type <= 18; };
+    if (valid_type(t.foe_fast_type) && e->fast.type == 0) {
+        e->fast.type = t.foe_fast_type;
+        e->fast.power = t.foe_fast_power;
+        e->fast.energy = t.foe_fast_energy;
+    }
+    auto add_charge = [&](int type, int power, int energy) {
+        if (!valid_type(type)) return;
+        for (int i = 0; i < e->charge_count; ++i) {
+            if (e->charged[i].type == type) {
+                if (e->charged[i].power <= 0 && power > 0) e->charged[i].power = power;
+                if (e->charged[i].energy <= 0 && energy > 0) e->charged[i].energy = energy;
+                return;
+            }
+        }
+        if (e->charge_count < 2) {
+            e->charged[e->charge_count++] = FoeMoveObs{type, power, energy};
+        }
+    };
+    for (int i = 0; i < 2; ++i) {
+        add_charge(t.foe_charge_type[i], t.foe_charge_power[i], t.foe_charge_energy[i]);
+    }
+}
 
 const char *mode_name(Mode mode) {
     switch (mode) {
@@ -218,6 +287,9 @@ void clear_guard_state_locked() {
     g_last_guard_ms = 0;
     g_last_tick_guard_ms = 0;
     g_guard_seen_ms.clear();
+    g_last_charge_skip_energy = -1;
+    g_switch_log_key.clear();
+    g_switch_log_ms = 0;
 }
 
 void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
@@ -307,11 +379,38 @@ void log_decision_locked(const char *decision, int energy, int shield_prompt, in
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
+// Concise throttled switch audit line: decision, swap_score, foe_types and cooldown_ms.
+void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
+                                const Telemetry &telemetry, const char *action,
+                                bool swap_queued, Mode mode, uint64_t token) {
+    if (!__android_log_print) return;
+    const uint64_t now = clock_ms();
+    const char *why = decision.why ? decision.why : "unknown";
+    const char *name = decision.swap_index >= 0 ? (swap_queued ? "swap" : "swap_ready") : why;
+    const std::string key = std::string(name) + ":" + std::to_string(decision.swap_index) + ":" +
+                            std::to_string(int(decision.swap_score * 4.0)) + ":" + action;
+    if (g_switch_log_key == key && now >= g_switch_log_ms && now - g_switch_log_ms < kDecisionLogMs)
+        return;
+    g_switch_log_key = key;
+    g_switch_log_ms = now;
+    char line[512];
+    std::snprintf(line, sizeof(line),
+                  "op=Switch mode=%d(%s) sessionToken=%llu decision=%s why=%s swap_score=%.2f "
+                  "active_score=%.2f foe_types=%d/%d cooldown_ms=%llu switchTimerMs=%d "
+                  "bench=%d action=%s",
+                  int(mode), mode_name(mode), static_cast<unsigned long long>(token), name, why,
+                  decision.swap_score, decision.active_score, decision.foe_types[0],
+                  decision.foe_types[1], static_cast<unsigned long long>(decision.cooldown_ms),
+                  telemetry.switch_timer_ms, telemetry.bench_count, action ? action : "NONE");
+    __android_log_print(4, "PGRazorGBL", "%s", line);
+}
+
 void clear_pressed_charge();
 
 void clear_match_locked() {
     g_match = MatchState{};
     g_matches_ended.clear();
+    clear_observed_foe_moves_locked();
     clear_pressed_charge();
 }
 
@@ -337,6 +436,7 @@ void fault_disarm(const char *where, const char *detail) noexcept {
             g_mode = Mode::OFF;
             g_token = 0;
             clear_match_locked();
+            g_last_telemetry = Telemetry{};
             g_busy.store(false, std::memory_order_release);
             g_in_callback.store(false, std::memory_order_release);
             clear_ui_stage_locked();
@@ -474,6 +574,37 @@ int g_ui_party_clicks = 0;
 const void *g_party_click_widget = nullptr;
 int64_t g_party_click_league_id = 0;
 int g_ui_hub_attempts = 0;
+std::string g_ui_status_log_key;
+uint64_t g_ui_status_log_ms = 0;
+
+// Throttled navigation/party status line so hub/party waits never spin silently.
+void log_ui_status_throttled(const char *op, const char *status, const char *reason,
+                             int a = -1, int b = -1) {
+    if (!__android_log_print) return;
+    const uint64_t now = clock_ms();
+    const std::string key = std::string(op ? op : "GBL") + ":" + (status ? status : "") + ":" +
+                            (reason ? reason : "") + ":" + std::to_string(a) + ":" + std::to_string(b);
+    {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        if (g_ui_status_log_key == key && now >= g_ui_status_log_ms &&
+            now - g_ui_status_log_ms < 2000)
+            return;
+        g_ui_status_log_key = key;
+        g_ui_status_log_ms = now;
+    }
+    if (a >= 0 && b >= 0)
+        __android_log_print(4, "PGRazorGBL", "op=%s status=%s reason=%s a=%d b=%d",
+                            op ? op : "GBL", status ? status : "unknown",
+                            reason ? reason : "none", a, b);
+    else if (a >= 0)
+        __android_log_print(4, "PGRazorGBL", "op=%s status=%s reason=%s a=%d",
+                            op ? op : "GBL", status ? status : "unknown",
+                            reason ? reason : "none", a);
+    else
+        __android_log_print(4, "PGRazorGBL", "op=%s status=%s reason=%s",
+                            op ? op : "GBL", status ? status : "unknown",
+                            reason ? reason : "none");
+}
 
 void reset_party_state_locked() {
     g_ui_party_clicks = 0;
@@ -1630,6 +1761,9 @@ std::string ui_setup_league(uint64_t now) {
     void *panel_ptrs[16] = {nullptr};
     int count = 0;
     int selected = -1;
+    int fallback_index = -1;
+    bool preserve_current = false;
+    bool used_fallback = false;
     pgr_gbl_league::LeagueTab tab = pgr_gbl_league::LeagueTab::AUTO;
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
@@ -1695,10 +1829,17 @@ std::string ui_setup_league(uint64_t now) {
             panel_ptrs[count] = panel;
             ++count;
         }
-        selected = pgr_gbl_league::pick_league_for_tab(leagues, count, tab);
+        const pgr_gbl_league::LeagueTabPick pick =
+            pgr_gbl_league::pick_league_panel(leagues, count, tab, have_current, current);
+        selected = pick.index;
+        preserve_current = pick.preserve_current;
+        if (pick.fallback) {
+            fallback_index = pick.index;
+            selected = -1;  // try to reveal the chosen league before rotating
+        }
         if (count > 0) {
-            ui_publish_leagues(leagues, count, selected, tab);
-            int active = selected;
+            ui_publish_leagues(leagues, count, selected >= 0 ? selected : fallback_index, tab);
+            int active = selected >= 0 ? selected : fallback_index;
             if (have_current) {
                 for (int i = 0; i < count; ++i) {
                     if (leagues[i].league_id && leagues[i].league_id == current) { active = i; break; }
@@ -1711,59 +1852,120 @@ std::string ui_setup_league(uint64_t now) {
             }
         }
     }
-    // The chosen league is already selected: continue to party/queue.
-    if (have_current && selected >= 0 && leagues[selected].league_id &&
-        current == leagues[selected].league_id) {
+    // The chosen league is already selected: accept it and continue to party/queue
+    // without clicking a different league/cup in the same tab.
+    if ((preserve_current || (selected >= 0 && have_current && leagues[selected].league_id &&
+                              current == leagues[selected].league_id)) &&
+        (tab == pgr_gbl_league::LeagueTab::AUTO || preserve_current)) {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         g_ui_league_clicks = 0;
         g_ui_league_clicked = 0;
         g_league_scroll_attempts = 0;
+        g_league_scroll_ms = 0;
         g_league_no_panels_streak = 0;
         g_league_no_panels_ms = 0;
         g_league_pause_reason.clear();
         return {};
     }
     if (count == 0 && !have_current) return "league_loading";
-    if (tab == pgr_gbl_league::LeagueTab::AUTO && selected < 0 && have_current && count == 0)
-        return {};  // AUTO with no panels exposed: keep current
+    if (count == 0 && have_current) {
+        if (tab == pgr_gbl_league::LeagueTab::AUTO) return {};  // keep current
+        // Explicit choice with no panels exposed: accept the currently selected league only
+        // when the last discovery proves it matches the chosen tab; otherwise wait for load.
+        pgr_gbl_league::LeagueInfo cached;
+        bool cached_ok = false;
+        {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            cached_ok = g_active_league_valid && g_active_league.league_id == current;
+            if (cached_ok) cached = g_active_league;
+        }
+        if (cached_ok && pgr_gbl_league::league_is_open(cached) &&
+            pgr_gbl_league::matches_tab(cached, tab)) {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            g_league_scroll_attempts = 0;
+            g_league_scroll_ms = 0;
+            g_league_pause_reason.clear();
+            return {};
+        }
+        return "league_loading";
+    }
 
     if (selected < 0) {
         if (tab != pgr_gbl_league::LeagueTab::AUTO) {
-            // Chosen league/cup card is not visible: scroll a bounded number of times,
-            // then pause safely instead of clicking a different league.
+            // Chosen league/cup card is not visible: try one bounded scroll to reveal an
+            // off-screen card, then fall back to an open rotation pick (the chosen tab
+            // preference stays stored) instead of pausing on the chosen tab.
             int attempt = 0;
+            bool scroll_allowed = false;
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
                 if (g_league_scroll_ms && now >= g_league_scroll_ms &&
                     now - g_league_scroll_ms < 650)
                     return "league_scroll_wait";
-                if (g_league_scroll_attempts >= 6) {
-                    const std::string reason =
-                        std::string("league tab not found: ") +
-                        pgr_gbl_league::league_tab_name(tab) +
-                        (g_league_summary.empty() ? std::string() : " visible=" + g_league_summary);
-                    if (g_league_pause_reason != reason) {
-                        g_league_pause_reason = reason;
-                        if (__android_log_print)
-                            __android_log_print(4, "PGRazorGBL",
-                                                "op=LeagueDiscovery status=paused tab=%s reason=%s",
-                                                pgr_gbl_league::league_tab_name(tab), reason.c_str());
-                    }
-                    return "league_paused";
+                if (g_league_scroll_attempts < 2) {
+                    ++g_league_scroll_attempts;
+                    g_league_scroll_ms = now;
+                    attempt = g_league_scroll_attempts;
+                    scroll_allowed = true;
                 }
-                ++g_league_scroll_attempts;
-                g_league_scroll_ms = now;
-                attempt = g_league_scroll_attempts;
             }
-            const bool scrolled = ui_scroll_leagues();
-            if (__android_log_print)
-                __android_log_print(4, "PGRazorGBL",
-                                    "op=LeagueDiscovery status=scroll tab=%s attempt=%d visible=%d scrolled=%d",
-                                    pgr_gbl_league::league_tab_name(tab), attempt, count,
-                                    scrolled ? 1 : 0);
-            return scrolled ? "league_scroll" : "league_scroll_unavailable";
+            if (scroll_allowed) {
+                const bool scrolled = ui_scroll_leagues();
+                if (__android_log_print)
+                    __android_log_print(4, "PGRazorGBL",
+                                        "op=LeagueDiscovery status=scroll tab=%s attempt=%d visible=%d scrolled=%d",
+                                        pgr_gbl_league::league_tab_name(tab), attempt, count,
+                                        scrolled ? 1 : 0);
+                if (scrolled) return "league_scroll";
+            }
+            if (fallback_index >= 0 && fallback_index < count &&
+                pgr_gbl_league::league_is_open(leagues[fallback_index])) {
+                selected = fallback_index;
+                used_fallback = true;
+                {
+                    std::lock_guard<std::mutex> lock(g_ui_mu);
+                    g_league_scroll_attempts = 0;
+                    g_league_pause_reason.clear();
+                }
+                if (__android_log_print)
+                    __android_log_print(4, "PGRazorGBL",
+                                        "op=LeagueDiscovery status=fallback tab=%s reason=chosen_unavailable "
+                                        "selected=%d label=%s id=%lld",
+                                        pgr_gbl_league::league_tab_name(tab), selected,
+                                        leagues[selected].label.c_str(),
+                                        static_cast<long long>(leagues[selected].league_id));
+            } else if (count > 0) {
+                // No open league at all: bounded scroll + hub re-entry (same safe path as
+                // AUTO) instead of stalling silently on the chosen tab.
+                LeagueFallbackPlan plan;
+                {
+                    std::lock_guard<std::mutex> lock(g_ui_mu);
+                    prune_league_click_state_locked(now);
+                    plan = plan_league_no_panels_locked(now, count, count);
+                }
+                if (plan.scroll) {
+                    const bool scrolled = ui_scroll_leagues();
+                    if (__android_log_print)
+                        __android_log_print(4, "PGRazorGBL",
+                                            "op=LeagueDiscovery status=no_open_retry tab=%s panels=%d "
+                                            "disabled=%d scroll=%d",
+                                            pgr_gbl_league::league_tab_name(tab), count, count,
+                                            scrolled ? 1 : 0);
+                    return scrolled ? plan.stage : "league_no_panels";
+                }
+                if (plan.hub_retry) {
+                    if (__android_log_print)
+                        __android_log_print(4, "PGRazorGBL",
+                                            "op=LeagueDiscovery status=hub_retry tab=%s panels=%d disabled=%d",
+                                            pgr_gbl_league::league_tab_name(tab), count, count);
+                    return "league_hub_retry";
+                }
+                return plan.stage;
+            } else {
+                return "league_loading";
+            }
         }
-        if (have_current && count == 0) return {};
+        if (tab == pgr_gbl_league::LeagueTab::AUTO && have_current && count == 0) return {};
         // AUTO rotation with discovered panels but none open (all locked/future/disabled):
         // bounded scroll + hub re-entry path instead of spinning on league_no_panels.
         if (tab == pgr_gbl_league::LeagueTab::AUTO && count > 0) {
@@ -1875,19 +2077,25 @@ std::string ui_hub_retry(uint64_t token, uint64_t now) {
         {"Niantic.Holoholo.Combat.VsSeeker", "GoBattleLeagueEntryGuiController"},
         {"Niantic.Holoholo.Combat.VsSeeker", "VsSeekerGuiController"},
     };
-    static const char *methods[] = {"OnBackButtonPressed", "BackButtonPressed", "Close", "OnClose",
+    static const char *methods[] = {"OnBackButtonPressed", "BackButtonPressed", "OnBackPressed",
+                                    "Back", "OnBack", "Close", "OnClose",
                                     "OnCloseButtonClicked", "Dismiss", "OnDismiss"};
+    int objects_seen = 0;
+    int methods_seen = 0;
+    int invoke_failures = 0;
     for (const auto &target : targets) {
         void *cls = ui_cls_or_null(target.ns, target.name);
         if (!cls) continue;
         UiRoot obj = ui_screen(cls, true);
         if (!obj) obj = ui_live(cls);
         if (!obj) continue;
+        ++objects_seen;
         for (const char *mname : methods) {
             void *m = nullptr;
             try { m = ui_method_or_null(ui_klass(obj.get()), mname, 0); }
             catch (const UiFailure &) { m = nullptr; }
             if (!m) continue;
+            ++methods_seen;
             bool invoked = false;
             try {
                 ui_invoke(m, obj.get());
@@ -1897,7 +2105,10 @@ std::string ui_hub_retry(uint64_t token, uint64_t now) {
             } catch (...) {
                 invoked = false;
             }
-            if (!invoked) continue;
+            if (!invoked) {
+                ++invoke_failures;
+                continue;
+            }
             ui_mark_scene_transition(now, 1400);
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
@@ -1915,10 +2126,17 @@ std::string ui_hub_retry(uint64_t token, uint64_t now) {
             return "league_hub_back";
         }
     }
+    int attempts = 0;
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         if (g_ui_hub_attempts < 32) ++g_ui_hub_attempts;
+        attempts = g_ui_hub_attempts;
     }
+    // Never spin silently when no matching controller/0-arg back method exists.
+    log_ui_status_throttled("LeagueDiscovery", "hub_wait",
+                            objects_seen == 0 ? "no_controller" :
+                            methods_seen == 0 ? "no_back_method" : "back_invoke_failed",
+                            attempts, invoke_failures);
     ui_mark_scene_transition(now, kLeagueHubBackholdMs);
     return "league_hub_wait";
 }
@@ -2575,15 +2793,57 @@ bool pressed_charge_still(bool &still) {
     }
 }
 
+// Finds a live CombatVNextGuiController even when it is temporarily inactive/transitioning:
+// FindObjectsOfType only returns active objects, so fall back to FindObjectsOfTypeAll and
+// validate the required field (for the fast-attack gesture) before accepting the object.
+UiRoot ui_find_vnext_gui(void *required_field) {
+    void *classes[2] = {native_class(OC_RVUI),
+                        ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController")};
+    auto usable = [&](void *o) -> bool {
+        if (!o || !ui_alive(o)) return false;
+        if (!required_field) return true;
+        try {
+            void *value = ui_read<void *>(o, required_field);
+            return value && ui_alive(value);
+        } catch (...) {
+            return false;
+        }
+    };
+    auto pick = [&](void *arr) -> void * {
+        if (!arr) return nullptr;
+        const size_t n = ui_array_length(arr);
+        for (size_t i = 0; i < n && i < 16; ++i) {
+            void *o = ui_element(arr, i);
+            if (usable(o)) return o;
+        }
+        return nullptr;
+    };
+    for (void *cls : classes) {
+        if (!cls) continue;
+        try {
+            UiRoot active = ui_find_active(cls);
+            if (void *o = pick(active.get())) return UiRoot(o);
+        } catch (...) {
+        }
+        try {
+            static void *find = nullptr;
+            if (!find) find = ui_method(ui_cls("UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1);
+            void *args[] = {ui_type_object(cls)};
+            UiRoot all(ui_invoke(find, nullptr, args));
+            if (void *o = pick(all.get())) return UiRoot(o);
+        } catch (const UiFailure &) {
+        } catch (...) {
+        }
+    }
+    return UiRoot();
+}
+
 bool native_input_blocked() {
     if (!native_metadata_ready()) return false;
     void *blocked_m = native_handle(H_RK_VN_BLOCKED_M);
     if (!blocked_m) return false;
-    void *gui_cls = native_class(OC_RVUI);
-    if (!gui_cls) gui_cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
-    if (!gui_cls) return false;
     ui_ensure_boot();
-    UiRoot gui = ui_live(gui_cls);
+    UiRoot gui = ui_find_vnext_gui(nullptr);
     if (!gui) return false;
     try {
         return ui_unbox<bool>(ui_invoke(blocked_m, gui.get()));
@@ -2597,11 +2857,9 @@ bool native_input_blocked() {
 NativeDispatch native_dispatch_fast(uint64_t &out_ms) {
     NativeDispatch r;
     r.path = "vnext";
-    void *rvui_cls = native_class(OC_RVUI);
-    if (!rvui_cls) rvui_cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
-    UiRoot gui = ui_live(rvui_cls);
-    if (!gui) { r.detail = "vnext-gui-missing"; return r; }
     void *gesture_field = native_handle(H_RK_VN_GESTURE);
+    UiRoot gui = ui_find_vnext_gui(gesture_field);
+    if (!gui) { r.detail = "vnext-gui-missing"; return r; }
     void *fast_method = native_handle(H_RK_VN_FAST_M);
     void *tap_field = native_handle(H_RK_VN_TAP);
     if (!gesture_field || !fast_method || !tap_field) { r.detail = "vnext-handles-missing"; return r; }
@@ -3085,19 +3343,45 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
             bool paused_party = false;
             bool party_pending = false;
             bool can_click = true;
+            std::string party_pause_reason;
+            int party_clicks = 0;
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
                 g_party_last_seen_ms = now;
+                const bool context_changed = note_party_context_locked(party.get(), known_league_id);
+                if (context_changed) {
+                    // New party widget or league: drop a previous league's pause/rank latch
+                    // so the chosen league's party is evaluated instead of rejected.
+                    g_party_paused = false;
+                    g_party_pause_reason.clear();
+                    g_party_rank_done = false;
+                    g_party_widget = party.get();
+                    g_party_league_id = known_league_id;
+                }
                 paused_party = g_party_paused;
-                note_party_context_locked(party.get(), known_league_id);
+                party_pause_reason = g_party_pause_reason;
                 prune_party_click_state_locked(now);
                 party_pending = g_ui_party_clicked && now >= g_ui_party_clicked &&
                                 now - g_ui_party_clicked < 1200;
                 if (g_ui_party_clicks >= 3) can_click = false;
+                party_clicks = g_ui_party_clicks;
             }
-            if (paused_party) return ui_set_stage("party_paused");
-            if (party_pending) return ui_set_stage("party_confirm_pending");
-            if (!can_click) return ui_set_stage("party_wait");
+            if (paused_party) {
+                log_ui_status_throttled("TeamSelect", "party_paused",
+                                        party_pause_reason.empty() ? "unknown" : party_pause_reason.c_str(),
+                                        party_clicks);
+                return ui_set_stage("party_paused");
+            }
+            if (party_pending) {
+                log_ui_status_throttled("TeamSelect", "party_confirm_pending", "awaiting widget confirm",
+                                        party_clicks);
+                return ui_set_stage("party_confirm_pending");
+            }
+            if (!can_click) {
+                log_ui_status_throttled("TeamSelect", "party_wait", "confirm retry budget exhausted",
+                                        party_clicks);
+                return ui_set_stage("party_wait");
+            }
             // Rank and pick the best legal party once per party screen before submitting. Any
             // reflection/discovery failure is contained here so SubmitButtonPressed always runs.
             {
@@ -3150,11 +3434,18 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
                 }
             }
             bool paused_now = false;
+            std::string paused_reason;
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
                 paused_now = g_party_paused;
+                paused_reason = g_party_pause_reason;
             }
-            if (paused_now) return ui_set_stage("party_paused");
+            if (paused_now) {
+                log_ui_status_throttled("TeamSelect", "party_paused",
+                                        paused_reason.empty() ? "rank failed" : paused_reason.c_str(),
+                                        party_clicks);
+                return ui_set_stage("party_paused");
+            }
             bool submitted = false;
             const char *submit_methods[] = {"SubmitButtonPressed", "SubmitButtonClicked",
                                             "ConfirmButtonPressed", "OnConfirmClicked", "ConfirmTeam"};
@@ -3334,9 +3625,13 @@ void set_mode_impl(Mode mode, uint64_t session_token) {
         // Stop always clears the session token so no stale token survives a Stop -> Map -> Start.
         g_token = mode == Mode::OFF ? 0 : session_token;
         if (mode == Mode::OFF || changed) {
+            // Stop/fresh start: no stale match, telemetry, observed moves, UI stage,
+            // matchup log or league/party entry latches may survive from the last battle.
             clear_match_locked();
+            g_last_telemetry = Telemetry{};
             g_busy.store(false, std::memory_order_release);
             clear_ui_stage_locked();
+            reset_league_entry_latches_locked();
             g_pass_modal = PassModalGuard{};
             g_metadata = nullptr;
         }
@@ -3752,6 +4047,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
                     clear_guard_state_locked();
                 }
+                clear_observed_foe_moves_locked();
                 m = MatchState{};
                 m.active = true;
                 m.started = now;
@@ -3761,6 +4057,8 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             }
         }
         if (!awaiting_combat) {
+        // Latch real opponent moves/types as soon as live combat telemetry is available.
+        if (m.active && telemetry.valid) observe_foe_moves_locked(telemetry);
         // Black-screen, minigame and scene-transition pauses must not age the end grace
         // while combat/UI or a transition is still active.
         const bool in_transition = ui_scene_transition_active(now);
@@ -3854,10 +4152,11 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     else skip_why = "no_ready_input";
                 }
             }
-            if (action == Action::TAP_FAST && want_win && telemetry.valid && telemetry.bench_count > 0 &&
-                now >= m.swap_fail_until) {
-                // Smart type-based switching: score surviving bench on offensive + defensive
-                // matchups, with cooldown, switch-timer lock and energy-carryover guards.
+            if (want_win && telemetry.valid && telemetry.bench_count > 0 &&
+                !do_swap && !swap_wait) {
+                // Smart type-based switching: evaluate on every live combat tick (so logs
+                // always show swap_score/foe_types/cooldown) while charge/shield actions
+                // keep priority over the actual swap. Respect AUTO_LOSS/tanking and pauses.
                 pgr_gbl_switch::SwitchContext ctx;
                 ctx.active_type[0] = telemetry.active_type[0];
                 ctx.active_type[1] = telemetry.active_type[1];
@@ -3940,12 +4239,36 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 swap_why = decision.why;
                 swap_foe0 = decision.foe_types[0];
                 swap_foe1 = decision.foe_types[1];
-                if (decision.swap_index >= 0 && decision.swap_index < telemetry.bench_count) {
+                // Strict cooldown gate: never queue a swap while the game switch timer or
+                // local swap cooldown/lock is active. Charge/shield/quit actions retain
+                // priority; a tap or an idle non-blocked tick can be replaced by the swap.
+                const bool fast_tap_paused = m.charge_ms && now >= m.charge_ms &&
+                                             now - m.charge_ms < kFastTapPauseMs;
+                const bool can_execute = !input_blocked && !fast_tap_paused &&
+                    now >= m.swap_fail_until &&
+                    (action == Action::TAP_FAST || action == Action::NONE);
+                bool queued = false;
+                if (decision.swap_index >= 0 && decision.swap_index < telemetry.bench_count &&
+                    decision.cooldown_ms == 0 && telemetry.switch_timer_ms <= 0 &&
+                    can_execute) {
                     do_swap = true;
                     swap_slot = decision.party_index >= 0 ? decision.party_index : decision.swap_index;
                     swap_target = telemetry.bench_id[decision.swap_index];
                     action = Action::NONE;
+                    queued = true;
+                } else if (decision.swap_index >= 0 && decision.why &&
+                           std::strcmp(decision.why, "fainted") == 0 &&
+                           decision.cooldown_ms == 0 && telemetry.switch_timer_ms <= 0 &&
+                           !input_blocked) {
+                    // Forced faint prompt: still gated on a zero switch timer/cooldown.
+                    do_swap = true;
+                    swap_slot = decision.party_index >= 0 ? decision.party_index : decision.swap_index;
+                    swap_target = telemetry.bench_id[decision.swap_index];
+                    action = Action::NONE;
+                    queued = true;
                 }
+                log_switch_decision_locked(decision, telemetry, action_name(action), queued,
+                                           active_mode, token);
             }
             if (input_blocked && (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2)) {
                 skip_why = "input_blocked";
@@ -4106,13 +4429,15 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     }
                 }
                 if (action == Action::CHARGE_1 || action == Action::CHARGE_2) {
-                    if (native.ok)
+                    if (native.ok) {
+                        g_last_charge_skip_energy = -1;
                         log_gbl_action_locked("CHARGE", "triggered", "energy", native.detail.c_str(),
                                               active_mode, token);
-                    else
+                    } else {
                         log_gbl_action_locked("CHARGE", "skipped",
                                               pgr_gbl_combat::charge_failure_reason(native.detail),
                                               native.detail.c_str(), active_mode, token);
+                    }
                 } else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
                     if (native.ok) {
                         const bool used = action == Action::SHIELD_YES;
@@ -4126,8 +4451,15 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     }
                 } else if (action == Action::TAP_FAST && action_want_win && telemetry.valid &&
                            (charge_why == "energy" || charge_why == "cooldown")) {
-                    log_gbl_action_locked("CHARGE", "skipped", charge_why.c_str(), "fast tap",
-                                          active_mode, token);
+                    // Energy below the charged move cost is expected while tapping fast;
+                    // log it once per energy value instead of spamming every throttle window.
+                    const bool log_skip = charge_why != "energy" ||
+                                          g_last_charge_skip_energy != telemetry.energy;
+                    if (log_skip) {
+                        if (charge_why == "energy") g_last_charge_skip_energy = telemetry.energy;
+                        log_gbl_action_locked("CHARGE", "skipped", charge_why.c_str(), "fast tap",
+                                              active_mode, token);
+                    }
                 }
                 if (__android_log_print) {
                     const uint64_t since_charge = m.last_charge && now >= m.last_charge ? now - m.last_charge : UINT64_MAX;
@@ -4166,8 +4498,13 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                                            : (skip_why == "input_blocked" ? "button not found" : skip_why);
             if (action_want_win && telemetry.valid &&
                 (cwhy == "energy" || cwhy == "cooldown" || cwhy == "button not found")) {
-                log_gbl_action_locked("CHARGE", "skipped", cwhy.c_str(),
-                                      skip_why.empty() ? "none" : skip_why.c_str(), active_mode, token);
+                const bool log_skip = cwhy != "energy" ||
+                                      g_last_charge_skip_energy != telemetry.energy;
+                if (log_skip) {
+                    if (cwhy == "energy") g_last_charge_skip_energy = telemetry.energy;
+                    log_gbl_action_locked("CHARGE", "skipped", cwhy.c_str(),
+                                          skip_why.empty() ? "none" : skip_why.c_str(), active_mode, token);
+                }
             }
         }
     }
@@ -4258,6 +4595,7 @@ std::string side_matchup_json(int dex, const int types[2], int hp, int max_hp, i
 const char *pgr_gbl::matchup_json() {
     try {
         Telemetry t;
+        FoeObservedMoves observed{};
         bool active = false;
         bool live_mode = false;
         {
@@ -4265,8 +4603,59 @@ const char *pgr_gbl::matchup_json() {
             t = g_last_telemetry;
             active = g_match.active;
             live_mode = g_mode != Mode::OFF && g_token != 0;
+            if (const FoeObservedMoves *cached = find_observed_foe_locked(0, t.foe_dex, false))
+                observed = *cached;
         }
         const bool in_battle = live_mode && active && t.valid && t.combat_active;
+        // Display-only copies: fallback guesses never mutate t.foe_charge_type or the switch /
+        // shield telemetry. Latched real observations win over guesses.
+        int display_fast_type = t.foe_fast_type;
+        int display_fast_power = t.foe_fast_power;
+        int display_fast_energy = t.foe_fast_energy;
+        if (display_fast_type <= 0) {
+            if (observed.fast.type > 0) {
+                display_fast_type = observed.fast.type;
+                display_fast_power = observed.fast.power;
+                display_fast_energy = observed.fast.energy;
+            } else {
+                display_fast_type = t.foe_type[0] > 0 ? t.foe_type[0] : t.foe_type[1];
+            }
+        }
+        int display_charge_type[2] = {t.foe_charge_type[0], t.foe_charge_type[1]};
+        int display_charge_power[2] = {t.foe_charge_power[0], t.foe_charge_power[1]};
+        int display_charge_energy[2] = {t.foe_charge_energy[0], t.foe_charge_energy[1]};
+        bool observed_used[2] = {false, false};
+        for (int i = 0; i < 2; ++i) {
+            if (display_charge_type[i] <= 0) continue;
+            for (int j = 0; j < observed.charge_count && j < 2; ++j) {
+                if (!observed_used[j] && observed.charged[j].type == display_charge_type[i]) {
+                    observed_used[j] = true;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (display_charge_type[i] > 0) continue;
+            for (int j = 0; j < observed.charge_count && j < 2; ++j) {
+                if (observed_used[j]) continue;
+                observed_used[j] = true;
+                display_charge_type[i] = observed.charged[j].type;
+                display_charge_power[i] = observed.charged[j].power;
+                display_charge_energy[i] = observed.charged[j].energy;
+                break;
+            }
+        }
+        if (display_charge_type[0] <= 0 && display_charge_type[1] <= 0) {
+            display_charge_type[0] = t.foe_type[0];
+            display_charge_type[1] = t.foe_type[1] > 0 ? t.foe_type[1] : t.foe_type[0];
+        } else if (display_charge_type[0] <= 0 || display_charge_type[1] <= 0) {
+            const int missing = display_charge_type[0] <= 0 ? 0 : 1;
+            const int other = display_charge_type[1 - missing];
+            int fill = other;
+            if (t.foe_type[0] > 0 && t.foe_type[0] != other) fill = t.foe_type[0];
+            else if (t.foe_type[1] > 0 && t.foe_type[1] != other) fill = t.foe_type[1];
+            display_charge_type[missing] = fill;
+        }
         std::string out = "{";
         out += "\"valid\":" + std::to_string(t.valid ? 1 : 0);
         out += ",\"inBattle\":" + std::to_string(in_battle ? 1 : 0);
@@ -4277,8 +4666,8 @@ const char *pgr_gbl::matchup_json() {
             t.active_charge_type, t.active_charge_power, t.active_charge_energy);
         out += ",\"foe\":" + side_matchup_json(
             t.foe_dex, t.foe_type, t.foe_hp, t.foe_max_hp, t.foe_energy,
-            t.foe_fast_type, t.foe_fast_power, t.foe_fast_energy,
-            t.foe_charge_type, t.foe_charge_power, t.foe_charge_energy);
+            display_fast_type, display_fast_power, display_fast_energy,
+            display_charge_type, display_charge_power, display_charge_energy);
         out += ",\"moveCount\":" + std::to_string(t.foe_fast_count);
         out += ",\"headroom\":" + std::to_string(t.overfarm_headroom);
         out += ",\"catchState\":" + std::to_string(t.catch_state);
