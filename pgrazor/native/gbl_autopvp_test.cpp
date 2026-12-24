@@ -4,6 +4,7 @@
 #include "smart_battle.h"
 
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <time.h>
@@ -311,6 +312,182 @@ int main() {
 
         pgr_gbl::g_boot = saved_boot;
         pgr_gbl::g_boot_ready = saved_ready;
+    }
+
+    // --- choose_action telemetry-gap and fallback states --------------------------------
+    {
+        pgr_gbl::MatchState m{};
+        pgr_gbl::Telemetry t{};  // valid=false, charge_choice=-2, shield_choice=-1
+        uint64_t cooldown = 0;
+        std::string why, shield_why;
+        const uint64_t now = 1000000;
+        // Live shield prompt with unavailable kPvp choice still answers the prompt.
+        auto chosen = pgr_gbl::choose_action(t, true, true, m, now, false, true,
+                                             cooldown, why, shield_why);
+        assert(chosen == pgr_gbl::Action::SHIELD_YES && why == "shield prompt");
+        // Telemetry gap: fast tap still fires while the charged-minigame pause is clear.
+        m.last_tap = now - pgr_gbl::kTapCooldownMs;
+        chosen = pgr_gbl::choose_action(t, true, true, m, now, false, false,
+                                        cooldown, why, shield_why);
+        assert(chosen == pgr_gbl::Action::TAP_FAST);
+        // Manual minigame window: kFastTapPauseMs blocks fast taps during telemetry gaps.
+        m.last_tap = now - pgr_gbl::kTapCooldownMs;
+        m.charge_ms = now - 1000;
+        chosen = pgr_gbl::choose_action(t, true, true, m, now, false, false,
+                                        cooldown, why, shield_why);
+        assert(chosen == pgr_gbl::Action::NONE);
+        // After the pause expires the fast tap resumes.
+        m.charge_ms = now - pgr_gbl::kFastTapPauseMs;
+        m.last_tap = now - pgr_gbl::kTapCooldownMs;
+        chosen = pgr_gbl::choose_action(t, true, true, m, now, false, false,
+                                        cooldown, why, shield_why);
+        assert(chosen == pgr_gbl::Action::TAP_FAST);
+        // kPvp keep-shield choice (0) answers the prompt with SHIELD_NO.
+        pgr_gbl::Telemetry keep = t;
+        keep.valid = true;
+        keep.combat_active = true;
+        keep.incoming_charged_id = 42;
+        keep.shield_choice = 0;
+        keep.shields = 2;
+        chosen = pgr_gbl::choose_action(keep, true, true, m, now, false, true,
+                                        cooldown, why, shield_why);
+        assert(chosen == pgr_gbl::Action::SHIELD_NO);
+        // charge_choice 1 selects the second charged slot even with unknown costs/energy.
+        pgr_gbl::Telemetry slot = keep;
+        slot.incoming_charged_id = 0;
+        slot.shield_choice = -1;
+        slot.energy = 0;
+        slot.charge_choice = 1;
+        chosen = pgr_gbl::choose_action(slot, true, true, m, now, false, false,
+                                        cooldown, why, shield_why);
+        assert(chosen == pgr_gbl::Action::CHARGE_2);
+    }
+
+    // --- League retry budget and party-rank state survive scene transitions -------------
+    {
+        pgr_gbl::clear_ui_stage_locked();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+            pgr_gbl::g_ui_league_clicks = 3;
+            pgr_gbl::g_ui_league_clicked = 1000;
+        }
+        pgr_gbl::prune_league_click_state_locked(2000);
+        assert(pgr_gbl::g_ui_league_clicks == 3);
+        // After the 8 s retry window the AUTO/rotate budget resets instead of wedging.
+        pgr_gbl::prune_league_click_state_locked(9001);
+        assert(pgr_gbl::g_ui_league_clicks == 0 && pgr_gbl::g_ui_league_clicked == 0);
+        // A stale cap without a timestamp or with a backwards clock also resets.
+        pgr_gbl::g_ui_league_clicks = 3;
+        pgr_gbl::g_ui_league_clicked = 0;
+        pgr_gbl::prune_league_click_state_locked(5000);
+        assert(pgr_gbl::g_ui_league_clicks == 0);
+        pgr_gbl::g_ui_league_clicks = 3;
+        pgr_gbl::g_ui_league_clicked = 9000;
+        pgr_gbl::prune_league_click_state_locked(1000);
+        assert(pgr_gbl::g_ui_league_clicks == 0);
+        pgr_gbl::set_league_config("auto", 0, "", true);
+        assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        assert(pgr_gbl::g_ui_league_clicks == 0);
+
+        // Party rank state survives a single-tick widget flicker, then clears after grace.
+        pgr_gbl::g_party_widget = reinterpret_cast<const void *>(static_cast<uintptr_t>(0x1234));
+        pgr_gbl::g_party_rank_done = true;
+        pgr_gbl::g_party_league_id = 1500;
+        pgr_gbl::g_party_rank_ms = 1000;
+        pgr_gbl::g_party_last_seen_ms = 1000;
+        pgr_gbl::prune_party_state_locked(1200);
+        assert(pgr_gbl::g_party_widget != nullptr);
+        assert(pgr_gbl::g_party_rank_done);
+        assert(pgr_gbl::g_party_league_id == 1500);
+        pgr_gbl::prune_party_state_locked(1000 + pgr_gbl::kPartyStateGraceMs + 1);
+        assert(pgr_gbl::g_party_widget == nullptr);
+        assert(!pgr_gbl::g_party_rank_done);
+        assert(pgr_gbl::g_party_league_id == 0);
+        pgr_gbl::clear_ui_stage_locked();
+    }
+
+    // --- AutoWin latch, pre-battle awaiting and post-win claim pacing -------------------
+    {
+        pgr_gbl::reset_for_test();
+        fake_host_stopping = true;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 100;
+        telemetry.max_hp = 100;
+        telemetry.energy = 10;
+        telemetry.shields = 1;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 201);
+        callback_count = 0;
+        last_action = pgr_gbl::Action::NONE;
+        // host_stopping flicker with live combat telemetry must latch, not await.
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::match_active());
+        assert(callback_count == 1 && last_action == pgr_gbl::Action::TAP_FAST);
+        fake_host_stopping = false;
+
+        // No combat telemetry or battle UI: stay in pre-battle awaiting without a match.
+        pgr_gbl::reset_for_test();
+        telemetry_valid = false;
+        fake_host_stopping = false;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 202);
+        callback_count = 0;
+        pgr_gbl::tick(1, nullptr);
+        assert(!pgr_gbl::match_active() && !pgr_gbl::busy());
+        assert(callback_count == 0);
+
+        // Post-win reward claim: one tap per cooldown, then MatchState/busy reset.
+        pgr_gbl::reset_for_test();
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 100;
+        telemetry.max_hp = 100;
+        telemetry.shields = 1;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        report_count = 0;
+        last_report = -1;
+        callback_count = 0;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 203);
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::match_active() && pgr_gbl::busy());
+        sleep_ms(110);
+        telemetry_valid = false;
+        fake_host_stopping = true;
+        callback_count = 0;
+        last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(callback_count == 1 && last_action == pgr_gbl::Action::CLAIM_REWARD);
+        assert(report_count == 1 && last_report == 1);
+        assert(pgr_gbl::match_active() && pgr_gbl::busy());
+        assert(pgr_gbl::g_match.last_claim != 0);
+        // Inside the cooldown the claim is not repeated (no double tap).
+        sleep_ms(110);
+        callback_count = 0;
+        pgr_gbl::tick(1, nullptr);
+        assert(callback_count == 0 && pgr_gbl::match_active());
+        // After the cooldown with no combat, MatchState and busy reset cleanly.
+        sleep_ms(920);
+        callback_count = 0;
+        pgr_gbl::tick(1, nullptr);
+        assert(callback_count == 0);
+        assert(!pgr_gbl::match_active() && !pgr_gbl::busy());
+        int ended_action = -1;
+        assert(pgr_gbl::take_match_end(&ended_action));
+        assert(ended_action == int(pgr_gbl::Action::CLAIM_REWARD));
+        assert(!pgr_gbl::take_match_end(&ended_action));
+        fake_host_stopping = false;
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
     }
 
     std::puts("PASS gbl_autopvp stale token, actions, shield, tank and watchdog gates");

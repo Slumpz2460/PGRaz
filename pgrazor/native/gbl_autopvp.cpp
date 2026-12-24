@@ -57,7 +57,8 @@ constexpr uint64_t kQuitFirstDelayMs = 450;
 constexpr uint64_t kQuitRetryMinMs = 1800;
 constexpr uint64_t kQuitRetryMaxMs = 8000;
 constexpr uint64_t kClaimCooldownMs = 900;
-constexpr uint64_t kEndGraceMs = 1400;
+constexpr uint64_t kEndGraceMs = 3500;
+constexpr uint64_t kPartyStateGraceMs = 3000;
 constexpr uint64_t kWatchdogMs = 180000;
 constexpr uint64_t kGuardHeartbeatMs = 15000;
 constexpr uint64_t kTickThrottleLogMs = 5000;
@@ -136,6 +137,7 @@ std::string g_league_pause_reason;
 const void *g_party_widget = nullptr;
 int64_t g_party_league_id = 0;
 uint64_t g_party_rank_ms = 0;
+uint64_t g_party_last_seen_ms = 0;
 bool g_party_rank_done = false;
 bool g_party_paused = false;
 std::string g_party_pause_reason;
@@ -460,6 +462,43 @@ uint64_t g_ui_party_clicked = 0;
 int g_ui_party_clicks = 0;
 int g_ui_hub_attempts = 0;
 
+void reset_party_state_locked() {
+    g_ui_party_clicks = 0;
+    g_ui_party_clicked = 0;
+    g_party_widget = nullptr;
+    g_party_rank_done = false;
+    g_party_paused = false;
+    g_party_pause_reason.clear();
+    g_party_league_id = 0;
+    g_party_rank_ms = 0;
+    g_party_last_seen_ms = 0;
+}
+
+// Keeps party rank state across single-tick CombatPokemonPartyWidget flickers and only
+// drops it after the widget has stayed absent for the grace window.
+void prune_party_state_locked(uint64_t now) {
+    if (!g_party_widget && !g_party_rank_done && !g_party_paused && !g_party_league_id &&
+        !g_ui_party_clicks && !g_ui_party_clicked)
+        return;
+    if (g_party_last_seen_ms && now && now >= g_party_last_seen_ms &&
+        now - g_party_last_seen_ms < kPartyStateGraceMs)
+        return;
+    reset_party_state_locked();
+}
+
+// Drops the league click retry budget after the retry window (or a clock reset) so
+// AUTO/rotate league picking cannot stay wedged at the cap across transitions.
+void prune_league_click_state_locked(uint64_t now) {
+    constexpr uint64_t kLeagueClickRetryWindowMs = 8000;
+    if (g_ui_league_clicks &&
+        (!g_ui_league_clicked || !now || now < g_ui_league_clicked ||
+         now - g_ui_league_clicked > kLeagueClickRetryWindowMs)) {
+        g_ui_league_clicks = 0;
+        g_ui_league_clicked = 0;
+        g_league_pause_reason.clear();
+    }
+}
+
 void clear_ui_stage_locked() {
     std::lock_guard<std::mutex> ui_lock(g_ui_mu);
     g_ui_stage = "idle";
@@ -467,18 +506,11 @@ void clear_ui_stage_locked() {
     g_scene_transition_until.store(0, std::memory_order_release);
     g_ui_league_clicks = 0;
     g_ui_league_clicked = 0;
-    g_ui_party_clicks = 0;
-    g_ui_party_clicked = 0;
     g_ui_hub_attempts = 0;
     g_league_scroll_attempts = 0;
     g_league_scroll_ms = 0;
     g_league_pause_reason.clear();
-    g_party_widget = nullptr;
-    g_party_rank_done = false;
-    g_party_paused = false;
-    g_party_pause_reason.clear();
-    g_party_league_id = 0;
-    g_party_rank_ms = 0;
+    reset_party_state_locked();
 }
 
 std::string ui_set_stage(const std::string &stage) {
@@ -1584,6 +1616,8 @@ std::string ui_setup_league(uint64_t now) {
     if (have_current && selected >= 0 && leagues[selected].league_id &&
         current == leagues[selected].league_id) {
         std::lock_guard<std::mutex> lock(g_ui_mu);
+        g_ui_league_clicks = 0;
+        g_ui_league_clicked = 0;
         g_league_scroll_attempts = 0;
         g_league_pause_reason.clear();
         return {};
@@ -1634,9 +1668,7 @@ std::string ui_setup_league(uint64_t now) {
     bool can_click = true;
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
-        if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked > 8000) {
-            g_ui_league_clicks = 0;
-        }
+        prune_league_click_state_locked(now);
         if (g_ui_league_clicked && now >= g_ui_league_clicked && now - g_ui_league_clicked < 1200) {
             return "league_pick_pending";
         }
@@ -2839,6 +2871,7 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
             bool paused_party = false;
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
+                g_party_last_seen_ms = now;
                 paused_party = g_party_paused;
             }
             if (paused_party) return ui_set_stage("party_paused");
@@ -2943,14 +2976,7 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
         }
         {
             std::lock_guard<std::mutex> lock(g_ui_mu);
-            g_ui_party_clicks = 0;
-            g_ui_party_clicked = 0;
-            g_party_widget = nullptr;
-            g_party_rank_done = false;
-            g_party_paused = false;
-            g_party_pause_reason.clear();
-            g_party_league_id = 0;
-            g_party_rank_ms = 0;
+            prune_party_state_locked(now);
         }
 
         // GBL battle entry / queue buttons.
@@ -3165,6 +3191,9 @@ void set_league_config(const char *league_tab, int team_slot, const char *team_n
         g_team_prefs.preferred_name = team_name ? std::string(team_name) : std::string();
         if (g_team_prefs.preferred_name.size() > 64) g_team_prefs.preferred_name.resize(64);
         g_team_prefs.auto_pick = auto_team;
+        g_ui_league_clicks = 0;
+        g_ui_league_clicked = 0;
+        reset_party_state_locked();
         g_league_scroll_attempts = 0;
         g_league_scroll_ms = 0;
         g_league_pause_reason.clear();
@@ -3403,6 +3432,8 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     const bool ui_battle = (!telemetry.valid && !telemetry.combat_active && !combat_scope) ?
                            ui_battle_present() : false;
     const bool combat = telemetry.valid || telemetry.combat_active || combat_scope || ui_battle;
+    // A live battle must win over a brief host stopping/failed flicker during the latch.
+    const bool live_battle = (telemetry.valid && telemetry.combat_active) || ui_battle;
     const bool manual_leave_prompt = combat && ui_manual_leave_prompt();
 
     bool input_blocked = false;
@@ -3445,6 +3476,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     bool report = false;
     bool awaiting_combat = false;
     bool drive_ui = false;
+    bool started_match = false;
     bool do_swap = false;
     int swap_slot = -1;
     uint64_t swap_target = 0;
@@ -3466,20 +3498,17 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         g_last_telemetry = telemetry;
         MatchState &m = g_match;
         if (!m.active) {
-            if (!combat || host_stopping || host_failed) {
+            // A stopped/failed combat host from another feature is bypassed only while no
+            // live battle is visible; a brief host flicker must not trap AutoWin pre-battle
+            // when telemetry.combat_active or the battle UI is already active.
+            if (!combat || ((host_stopping || host_failed) && !live_battle)) {
                 awaiting_combat = true;
-                // Always drive the pre-battle UI while combat telemetry is unavailable;
-                // never stall on CombatStateV2=n/a / ICombatChallengeService=n/a or a
-                // stopped/disabled combat host from another feature.
                 drive_ui = true;
                 if (host_stopping) {
                     log_guard_locked("guard:combat_host_stopping:bypass_prebattle", active_mode, token);
                 } else if (host_failed) {
                     log_guard_locked("guard:combat_host_failed:bypass_prebattle", active_mode, token);
                 }
-                // Missing CombatStateV2 / ICombatChallengeService telemetry must never block
-                // entering or navigating the GBL menu: keep driving the game UI while waiting.
-                drive_ui = true;
                 g_busy.store(false, std::memory_order_release);
             } else {
                 if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
@@ -3490,15 +3519,23 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 m.active = true;
                 m.started = now;
                 m.last_combat = now;
+                started_match = true;
                 g_busy.store(true, std::memory_order_release);
             }
         }
         if (!awaiting_combat) {
-        if (combat) m.last_combat = now;
+        // Black-screen, minigame and scene-transition pauses must not age the end grace
+        // while combat/UI or a transition is still active.
+        const bool in_transition = ui_scene_transition_active(now);
+        if (combat || in_transition) m.last_combat = now;
 
         const bool timed_out = m.started && now >= m.started && now - m.started >= kWatchdogMs;
-        const bool battle_over = host_stopping || host_failed || battle_ended_event ||
-                                 (m.last_combat && now >= m.last_combat && now - m.last_combat >= kEndGraceMs);
+        // A host stopping/failed event ends an active match, but never on the tick that
+        // just latched AutoWin from a live battle (brief host flicker).
+        const bool host_ended = !started_match && (host_stopping || host_failed);
+        const bool grace_expired = m.last_combat && now >= m.last_combat &&
+                                   now - m.last_combat >= kEndGraceMs && !in_transition;
+        const bool battle_over = host_ended || battle_ended_event || grace_expired;
         if (timed_out && !m.watchdog_quit) {
             m.watchdog_quit = true;
             m.last_quit = now;
@@ -3506,10 +3543,6 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             action = Action::QUIT_MATCH;
         } else if (battle_over || timed_out) {
             m.ended = true;
-            if (now - m.last_claim >= kClaimCooldownMs) {
-                action = Action::CLAIM_REWARD;
-                m.last_claim = now;
-            }
             if (!m.reported) {
                 m.reported = true;
                 report = true;
@@ -3518,11 +3551,18 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 else if (active_mode == Mode::AUTO_LOSS) completion_result = 0;
                 else completion_result = scheduled_win ? 1 : 0;
             }
-            if (!combat && m.last_claim && now >= m.last_claim && now - m.last_claim >= kClaimCooldownMs) {
+            const bool claim_window_elapsed = m.last_claim && now >= m.last_claim &&
+                                              now - m.last_claim >= kClaimCooldownMs;
+            if (!combat && claim_window_elapsed) {
+                // Reward dismiss was sent and combat is gone: close the match and release busy.
                 g_matches_ended.emplace_back(Action::CLAIM_REWARD, token);
                 m = MatchState{};
                 clear_pressed_charge();
                 g_busy.store(false, std::memory_order_release);
+            } else if (!m.last_claim || claim_window_elapsed) {
+                // One CLAIM_REWARD tap per cooldown window; no same-tick double taps.
+                action = Action::CLAIM_REWARD;
+                m.last_claim = now;
             }
         } else if (m.active) {
             const bool want_win = active_mode == Mode::AUTO_WIN ||
@@ -3687,7 +3727,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             else if (action == Action::QUIT_MATCH) {
                 m.last_quit = now;
                 ++m.quit_attempts;
-            } else if (action == Action::CLAIM_REWARD) m.last_claim = now;
+            }
             }
         }
         }
@@ -3782,6 +3822,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         }
         if (timed_out) native_dismiss_swap_ui();
         if (accepted) deliver_action(Action::SWAP, token);
+    } else if (action == Action::CLAIM_REWARD) {
+        // Reward dismiss is a screen tap handled by the Java bridge, not a native combat action.
+        deliver_action(action, token);
     } else if (action != Action::NONE) {
         // Fast-taps, charged moves and shield decisions go through the same vNext /
         // smart-battle metadata handles that the working Rocket path uses. No shell
