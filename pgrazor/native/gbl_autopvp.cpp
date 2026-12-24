@@ -3,6 +3,7 @@
 #include "combat_host.h"
 #include "gbl_combat_policy.h"
 #include "gbl_league.h"
+#include "gbl_predict.h"
 #include "gbl_switch.h"
 #include "battle_tactics.h"
 #include "safe_text.h"
@@ -71,9 +72,9 @@ constexpr uint64_t kGuardHeartbeatMs = 15000;
 constexpr uint64_t kTickThrottleLogMs = 5000;
 constexpr uint64_t kUiActionMs = 650;
 constexpr uint64_t kChargeSwitchLockMs = 2000;
-// GBL switch timer is 60 seconds after a switch. A live timer from the game overrides this lock
-// when it is available; fainted forced switches bypass it.
-constexpr uint64_t kSwitchCooldownMs = 60000;
+// GBL switch timer is 45 seconds after a switch. A live timer from the game overrides this lock
+// when it is available; fainted forced switches and 0-turn post-charge windows bypass it.
+constexpr uint64_t kSwitchCooldownMs = 45000;
 constexpr uint64_t kDecisionLogMs = 800;
 constexpr uint64_t kSwapOpenGiveUpMs = 4500;
 constexpr uint64_t kSwapRetryMs = 350;
@@ -112,8 +113,9 @@ struct MatchState {
     int swap_slot = -1;
     uint64_t swap_since = 0;
     uint64_t swap_next = 0;
-    uint64_t swap_fail_until = 0;  // short back-off after a swap UI timeout (never the 60s timer)
+    uint64_t swap_fail_until = 0;  // short back-off after a swap UI timeout (never the 45s timer)
     pgr_tactics::MoveTracker foe_moves;  // read-only foe fast-move count / catch hint
+    pgr_gbl_predict::MatchPredictor predictor;  // fixed-size zero-allocation prediction state
 };
 
 std::mutex g_mu;
@@ -396,12 +398,17 @@ void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
     char line[512];
     std::snprintf(line, sizeof(line),
                   "op=Switch mode=%d(%s) sessionToken=%llu decision=%s why=%s swap_score=%.2f "
-                  "active_score=%.2f foe_types=%d/%d cooldown_ms=%llu switchTimerMs=%d "
+                  "active_score=%.2f net_delta=%.2f foe_types=%d/%d cooldown_ms=%llu "
+                  "switchTimerMs=%d fastPhase=%d postCharge=%d forceSwap=%d banked=%d "
                   "bench=%d action=%s",
                   int(mode), mode_name(mode), static_cast<unsigned long long>(token), name, why,
-                  decision.swap_score, decision.active_score, decision.foe_types[0],
-                  decision.foe_types[1], static_cast<unsigned long long>(decision.cooldown_ms),
-                  telemetry.switch_timer_ms, telemetry.bench_count, action ? action : "NONE");
+                  decision.swap_score, decision.active_score, decision.net_delta,
+                  decision.foe_types[0], decision.foe_types[1],
+                  static_cast<unsigned long long>(decision.cooldown_ms),
+                  telemetry.switch_timer_ms, decision.fast_move_phase ? 1 : 0,
+                  decision.post_charge_window ? 1 : 0, decision.force_swap ? 1 : 0,
+                  decision.banked_switch ? 1 : 0, telemetry.bench_count,
+                  action ? action : "NONE");
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
@@ -4058,7 +4065,37 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         }
         if (!awaiting_combat) {
         // Latch real opponent moves/types as soon as live combat telemetry is available.
-        if (m.active && telemetry.valid) observe_foe_moves_locked(telemetry);
+        if (m.active && telemetry.valid) {
+            observe_foe_moves_locked(telemetry);
+            m.predictor.observe_foe(telemetry.foe_dex, telemetry.foe_energy,
+                                    telemetry.foe_fast_type, telemetry.foe_fast_power,
+                                    telemetry.foe_fast_energy, telemetry.foe_charge_type,
+                                    telemetry.foe_charge_power, telemetry.foe_charge_energy,
+                                    telemetry.valid);
+            if (telemetry.incoming_charged_id > 0 && telemetry.shields > 0 &&
+                active_mode != Mode::AUTO_LOSS) {
+                pgr_gbl_predict::ShieldEvInput si;
+                si.incoming_type = telemetry.foe_charge_type[0] > 0
+                    ? telemetry.foe_charge_type[0] : telemetry.foe_type[0];
+                si.incoming_power = telemetry.foe_charge_power[0] > 0
+                    ? telemetry.foe_charge_power[0] : 90;
+                si.incoming_energy = telemetry.foe_charge_energy[0] > 0
+                    ? telemetry.foe_charge_energy[0] : 50;
+                for (int i = 0; i < 2; ++i) {
+                    si.attacker_types[i] = telemetry.foe_type[i];
+                    si.defender_types[i] = telemetry.active_type[i];
+                }
+                si.attack = 170.0;
+                si.defense = telemetry.active_defense > 0.0 ? telemetry.active_defense : 170.0;
+                si.hp = telemetry.hp > 0 ? telemetry.hp : 1;
+                si.max_hp = telemetry.max_hp > 0 ? telemetry.max_hp : 1;
+                si.shields = telemetry.shields;
+                si.foe_shields = telemetry.foe_shields >= 0 ? telemetry.foe_shields : 1;
+                si.early_pivot = telemetry.shields >= 2 && telemetry.foe_shields >= 2;
+                si.bait_ratio = m.predictor.bait_ratio(telemetry.foe_dex);
+                m.predictor.last_shield_ev = pgr_gbl_predict::shield_ev(si);
+            }
+        }
         // Black-screen, minigame and scene-transition pauses must not age the end grace
         // while combat/UI or a transition is still active.
         const bool in_transition = ui_scene_transition_active(now);
@@ -4085,6 +4122,11 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 if (active_mode == Mode::AUTO_WIN) completion_result = 1;
                 else if (active_mode == Mode::AUTO_LOSS) completion_result = 0;
                 else completion_result = scheduled_win ? 1 : 0;
+                if (telemetry.valid) {
+                    const double outcome = completion_result == 1 ? 1.0
+                        : (completion_result == 0 ? 0.0 : 0.5);
+                    m.predictor.note_result(telemetry.foe_dex, outcome);
+                }
             }
             const bool claim_window_elapsed = m.last_claim && now >= m.last_claim &&
                                               now - m.last_claim >= kClaimCooldownMs;
@@ -4117,7 +4159,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (m.swap_pending) {
                 if (now >= m.swap_since && now - m.swap_since > kSwapOpenGiveUpMs) {
                     // Swap menu never became usable: stop retrying, log once, and back off briefly
-                    // without arming the full 60-second switch timer on a UI failure.
+                    // without arming the full 45-second switch timer on a UI failure.
                     m.swap_pending = false;
                     m.swap_target = 0;
                     m.swap_slot = -1;
@@ -4160,6 +4202,12 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 pgr_gbl_switch::SwitchContext ctx;
                 ctx.active_type[0] = telemetry.active_type[0];
                 ctx.active_type[1] = telemetry.active_type[1];
+                if (!ctx.active_type[0] && !ctx.active_type[1]) {
+                    if (telemetry.active_fast_type > 0)
+                        ctx.active_type[0] = telemetry.active_fast_type;
+                    else if (telemetry.active_charge_type[0] > 0)
+                        ctx.active_type[0] = telemetry.active_charge_type[0];
+                }
                 ctx.active_attack = telemetry.active_attack > 0 ? telemetry.active_attack : 170.0;
                 ctx.active_defense = telemetry.active_defense > 0 ? telemetry.active_defense : 170.0;
                 ctx.active_hp = telemetry.hp;
@@ -4199,12 +4247,22 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 ctx.foe_hp = telemetry.foe_hp;
                 ctx.foe_max_hp = telemetry.foe_max_hp;
                 ctx.foe_shields = telemetry.foe_shields;
+                ctx.foe_energy = telemetry.foe_energy;
                 ctx.now_ms = now;
                 ctx.last_switch_ms = m.last_switch;
                 ctx.last_charge_ms = m.last_charge;
                 ctx.last_shield_ms = m.last_shield;
                 ctx.game_switch_timer_ms = telemetry.switch_timer_ms > 0 ? uint64_t(telemetry.switch_timer_ms) : 0;
                 ctx.guaranteed_faint = telemetry.hp <= 0 || telemetry.guaranteed_faint != 0;
+                const pgr_gbl_predict::PhaseInfo phase = m.predictor.phase(
+                    now, m.last_charge, telemetry.active_fast_ms);
+                ctx.fast_move_phase = phase.fast_move_phase;
+                ctx.post_charge_zero_turn = pgr_gbl_predict::post_charge_swap_window(
+                    now, m.last_charge, kChargeSwitchLockMs, telemetry.active_fast_ms);
+                ctx.banked_switch = m.swap_pending;
+                ctx.force_swap = telemetry.hp <= 0 || telemetry.guaranteed_faint != 0;
+                ctx.species_prior = m.predictor.species_prior(telemetry.foe_dex);
+                ctx.bait_ratio = m.predictor.bait_ratio(telemetry.foe_dex);
                 pgr_gbl_switch::BenchMon bench[5];
                 for (int i = 0; i < telemetry.bench_count; ++i) {
                     pgr_gbl_switch::BenchMon &b = bench[i];
@@ -4213,6 +4271,12 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     b.max_hp = telemetry.bench_max_hp[i];
                     b.type[0] = telemetry.bench_type[i][0];
                     b.type[1] = telemetry.bench_type[i][1];
+                    if (!b.type[0] && !b.type[1]) {
+                        if (telemetry.bench_fast_type[i] > 0)
+                            b.type[0] = telemetry.bench_fast_type[i];
+                        else if (telemetry.bench_charge_type[i] > 0)
+                            b.type[0] = telemetry.bench_charge_type[i];
+                    }
                     b.attack = telemetry.bench_attack[i] > 0 ? telemetry.bench_attack[i] : 170.0;
                     b.defense = telemetry.bench_defense[i] > 0 ? telemetry.bench_defense[i] : 170.0;
                     b.fast.type = telemetry.bench_fast_type[i];
@@ -4244,23 +4308,17 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 // priority; a tap or an idle non-blocked tick can be replaced by the swap.
                 const bool fast_tap_paused = m.charge_ms && now >= m.charge_ms &&
                                              now - m.charge_ms < kFastTapPauseMs;
+                const bool action_replaceable = action == Action::TAP_FAST || action == Action::NONE;
                 const bool can_execute = !input_blocked && !fast_tap_paused &&
-                    now >= m.swap_fail_until &&
-                    (action == Action::TAP_FAST || action == Action::NONE);
+                    now >= m.swap_fail_until && action_replaceable;
+                const bool can_execute_window = !input_blocked && now >= m.swap_fail_until &&
+                    action_replaceable;
+                const bool cooldown_clear = decision.cooldown_ms == 0 &&
+                                            telemetry.switch_timer_ms <= 0;
+                const bool swap_window = decision.post_charge_window || decision.force_swap;
                 bool queued = false;
                 if (decision.swap_index >= 0 && decision.swap_index < telemetry.bench_count &&
-                    decision.cooldown_ms == 0 && telemetry.switch_timer_ms <= 0 &&
-                    can_execute) {
-                    do_swap = true;
-                    swap_slot = decision.party_index >= 0 ? decision.party_index : decision.swap_index;
-                    swap_target = telemetry.bench_id[decision.swap_index];
-                    action = Action::NONE;
-                    queued = true;
-                } else if (decision.swap_index >= 0 && decision.why &&
-                           std::strcmp(decision.why, "fainted") == 0 &&
-                           decision.cooldown_ms == 0 && telemetry.switch_timer_ms <= 0 &&
-                           !input_blocked) {
-                    // Forced faint prompt: still gated on a zero switch timer/cooldown.
+                    ((cooldown_clear && can_execute) || (swap_window && can_execute_window))) {
                     do_swap = true;
                     swap_slot = decision.party_index >= 0 ? decision.party_index : decision.swap_index;
                     swap_target = telemetry.bench_id[decision.swap_index];

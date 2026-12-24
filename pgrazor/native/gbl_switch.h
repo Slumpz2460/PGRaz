@@ -5,6 +5,7 @@
 // multiplies by 1.2x STAB when move typing is known. Pure math: gbl_autopvp.cpp fills the live
 // context from telemetry and logs swap_score, foe_types and cooldown_ms.
 #include "battle_counter.h"
+#include "gbl_predict.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,7 @@ enum class Matchup { Weak, Neutral, Resisted, DoubleResisted };
 
 // Single resisted (0.625) is not a hard block; only double resisted/immune (0.390625) is.
 inline double effectiveness(int move_type, const int target[2]) {
-    return pgr_counter::effectiveness(move_type, target);
+    return pgr_gbl_predict::effectiveness(move_type, target);
 }
 
 inline Matchup classify(double mult) {
@@ -38,7 +39,7 @@ inline bool hard_blocked(int move_type, const int target[2]) {
 }
 
 inline double stab(int move_type, const int types[2]) {
-    return move_type && (move_type == types[0] || move_type == types[1]) ? 1.2 : 1.0;
+    return pgr_gbl_predict::stab(move_type, types);
 }
 
 struct BenchMon {
@@ -72,10 +73,19 @@ struct SwitchContext {
     // True when the game's own state proves the active Pokemon will faint before its charged
     // move can fire (for example its queued actions contain no charged attack).
     bool guaranteed_faint = false;
+    // Prediction-engine state: foe energy, fast-move phase, 0-turn post-charge window,
+    // banked-switch / forced-swap flags, local EWMA species prior and bait/nuke ratio.
+    int foe_energy = 0;
+    bool fast_move_phase = false;
+    bool post_charge_zero_turn = false;
+    bool banked_switch = false;
+    bool force_swap = false;
+    double species_prior = 0.5;
+    double bait_ratio = 1.0;
 };
 
 struct Policy {
-    uint64_t cooldown_ms = 4000;     // minimum time between swaps
+    uint64_t cooldown_ms = 45000;    // 45s GBL switch cooldown before a voluntary swap
     uint64_t switch_lock_ms = 2000;  // lock after charge/shield dispatch (animation window)
     int min_hp_pct = 25;             // low-HP swap is allowed below this fraction
     double swap_margin = 1.25;       // bench must be clearly better while healthy
@@ -143,6 +153,11 @@ inline double defensive_score(const BenchMon &mon, const SwitchContext &ctx) {
         consider(Move{}, ctx.foe_type[1]);
     }
     if (threat <= 0.0) threat = 12.0;
+    // More observed bait moves than nukes means the next charged hit is less likely to
+    // be a nuke; keep the neutral 1.0 scale at the default ratio of 1.0.
+    const double bait_ratio = ctx.bait_ratio > 0.0 ? ctx.bait_ratio : 0.0;
+    const double bait_scale = 2.0 / (1.0 + bait_ratio);
+    if (bait_scale > 0.0 && bait_scale < 2.0) threat *= bait_scale;
     const double bulk = (double(hp) * std::max(1.0, mon.defense)) / 1000.0;
     return bulk / threat * 20.0;
 }
@@ -150,7 +165,9 @@ inline double defensive_score(const BenchMon &mon, const SwitchContext &ctx) {
 // Combined offensive + defensive matchup score for a bench Pokemon.
 inline double bench_score(const BenchMon &mon, const SwitchContext &ctx) {
     if (!mon.known || mon.hp <= 0) return 0.0;
-    return 0.55 * offensive_score(mon, ctx) + 0.45 * defensive_score(mon, ctx);
+    const double prior = ctx.species_prior < 0.0 ? 0.0 : (ctx.species_prior > 1.0 ? 1.0 : ctx.species_prior);
+    const double prior_scale = 0.9 + 0.2 * prior;  // 1.0 at the neutral 0.5 prior
+    return prior_scale * (0.55 * offensive_score(mon, ctx) + 0.45 * defensive_score(mon, ctx));
 }
 
 inline double active_score(const SwitchContext &ctx) {
@@ -197,6 +214,11 @@ struct Decision {
     double active_score = 0.0;
     int foe_types[2] = {0, 0};
     uint64_t cooldown_ms = 0;     // remaining switch cooldown/lock when not swapping
+    double net_delta = 0.0;       // bench score minus active score
+    bool fast_move_phase = false;
+    bool post_charge_window = false;
+    bool banked_switch = false;
+    bool force_swap = false;
     const char *why = "no bench";
 };
 
@@ -233,6 +255,10 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     const bool low_hp = ctx.active_max_hp > 0 &&
                         ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct;
     out.cooldown_ms = wait;
+    out.fast_move_phase = ctx.fast_move_phase;
+    out.post_charge_window = ctx.post_charge_zero_turn;
+    out.banked_switch = ctx.banked_switch;
+    out.force_swap = fainted || ctx.force_swap;
     out.active_score = active_score(ctx);
     const bool active_known = (ctx.active_type[0] || ctx.active_type[1]) != 0;
     int best = -1;
@@ -259,6 +285,7 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
         }
     }
     if (best >= 0) out.swap_score = best_score;
+    out.net_delta = out.swap_score - out.active_score;
     if (best < 0) {
         out.why = "no surviving bench";
         return out;
@@ -266,24 +293,24 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     // Unknown own typing still reports the bench score for diagnostics; only a fainted or
     // low-HP active can safely switch without knowing whether it is at a disadvantage.
     if (!active_known) {
-        if (fainted || low_hp) {
+        if (fainted || low_hp || ctx.force_swap) {
             out.swap_index = best;
             out.party_index = bench[best].index;
-            out.why = fainted ? "fainted" : "low hp";
+            out.why = fainted ? "fainted" : (ctx.force_swap ? "force swap" : "low hp");
             return out;
         }
         out.why = "active type unknown";
         return out;
     }
-    if (fainted) {
+    if (fainted || ctx.force_swap) {
         out.swap_index = best;
         out.party_index = bench[best].index;
-        out.why = "fainted";
+        out.why = fainted ? "fainted" : "force swap";
         return out;
     }
-    // A fainted active Pokemon is a forced switch prompt; normal swaps always respect the
-    // switch cooldown and live game timer.
-    if (wait > 0) {
+    // Every voluntary switch obeys switchTimerMs <= 0 and the 45s cooldown. Only a
+    // 0-turn post-charge window or a forced-KO window bypasses the cooldown gate.
+    if (wait > 0 && !ctx.post_charge_zero_turn) {
         if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
             ctx.game_switch_timer_ms >= lock_shield && ctx.game_switch_timer_ms >= lock_switch)
             out.why = "game_switch_timer";
@@ -322,7 +349,7 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     }
     out.swap_index = best;
     out.party_index = bench[best].index;
-    out.why = "better matchup";
+    out.why = ctx.post_charge_zero_turn ? "post-charge swap" : "better matchup";
     return out;
 }
 

@@ -1,9 +1,11 @@
 // Focused tests for Auto PvP action decisions, stale token rejection and match end.
 #include "gbl_autopvp.h"
 #include "combat_host.h"
+#include "gbl_predict.h"
 #include "smart_battle.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1004,6 +1006,11 @@ int main() {
         for (int i = 0; i < pgr_gbl::kFoeObservedMax; ++i)
             observed_before = observed_before || pgr_gbl::g_foe_observed[i].used;
         assert(observed_before);
+        assert(pgr_gbl::g_match.predictor.initialized);
+        assert(pgr_gbl::g_match.predictor.observed_fast_type == 11);
+        assert(pgr_gbl::g_match.predictor.observed_charge_type[0] == 11);
+        assert(pgr_gbl::g_match.predictor.ewma.update(6, 1.0, 0.25) > 0.5);
+        assert(pgr_gbl::g_match.predictor.bait.observe(6, 40, 35));
         {
             std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
             pgr_gbl::g_ui_stage = "party_wait";
@@ -1028,6 +1035,13 @@ int main() {
         assert(pgr_gbl::g_ui_stage == "idle");
         for (int i = 0; i < pgr_gbl::kFoeObservedMax; ++i)
             assert(!pgr_gbl::g_foe_observed[i].used);
+        // Prediction, observed-move, bait and EWMA caches reset on stop.
+        assert(!pgr_gbl::g_match.predictor.initialized);
+        assert(pgr_gbl::g_match.predictor.observed_fast_type == 0);
+        assert(pgr_gbl::g_match.predictor.foe_charged_pool.observed_count() == 0);
+        assert(pgr_gbl::g_match.predictor.foe_energy_bounds.max_e == 0.0);
+        assert(pgr_gbl::g_match.predictor.bait_ratio(6) == 1.0);
+        assert(pgr_gbl::g_match.predictor.species_prior(6) == 0.5);
         {
             std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
             assert(pgr_gbl::g_ui_league_clicks == 0 && pgr_gbl::g_ui_league_clicked == 0);
@@ -1051,7 +1065,261 @@ int main() {
         assert(!pgr_gbl::g_last_telemetry.valid && pgr_gbl::g_last_telemetry.active_dex == 0);
         assert(pgr_gbl::g_matchup_last_log.empty() && pgr_gbl::g_ui_stage == "idle");
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        assert(!pgr_gbl::g_match.predictor.initialized);
+        assert(pgr_gbl::g_match.predictor.species_prior(6) == 0.5);
+        assert(pgr_gbl::g_match.predictor.bait_ratio(6) == 1.0);
         assert(!pgr_gbl::deliver_action(pgr_gbl::Action::TAP_FAST, 601));
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- gbl_predict.h: 18x18 chart, Bayesian pool, energy, Shield-EV, gating -------
+    {
+        using namespace pgr_gbl_predict;
+        enum { T_NORMAL = 1, T_FIGHTING, T_FLYING, T_POISON, T_GROUND, T_ROCK, T_BUG,
+               T_GHOST, T_STEEL, T_FIRE, T_WATER, T_GRASS, T_ELECTRIC, T_PSYCHIC,
+               T_ICE, T_DRAGON, T_DARK, T_FAIRY };
+        auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+        // Full 18x18 matrix: super effective, resisted, immunity/double resist and STAB.
+        assert(near(type_multiplier(T_WATER, T_FIRE), 1.6));
+        assert(near(type_multiplier(T_WATER, T_WATER), 0.625));
+        assert(near(type_multiplier(T_WATER, T_DRAGON), 0.625));
+        assert(near(type_multiplier(T_ICE, T_DRAGON), 1.6));
+        assert(near(type_multiplier(T_ICE, T_WATER), 0.625));
+        assert(is_immune_type(T_NORMAL, T_GHOST));
+        assert(near(type_multiplier(T_NORMAL, T_GHOST), kImmuneMultiplier));
+        assert(is_immune_type(T_GROUND, T_FLYING));
+        assert(near(type_multiplier(T_ELECTRIC, T_GROUND), kImmuneMultiplier));
+        assert(is_immune_type(T_DRAGON, T_FAIRY));
+        assert(is_immune_type(T_PSYCHIC, T_DARK));
+        const int dragon_flying[2] = {T_DRAGON, T_FLYING};
+        assert(near(effectiveness(T_ICE, dragon_flying), 1.6 * 1.6));
+        const int ghost_dark[2] = {T_GHOST, T_DARK};
+        assert(near(effectiveness(T_NORMAL, ghost_dark), kImmuneMultiplier));
+        const int repeated[2] = {T_FIRE, T_FIRE};
+        assert(near(effectiveness(T_WATER, repeated), 1.6));
+        const int water_repeated[2] = {T_WATER, T_WATER};
+        assert(near(effectiveness(T_WATER, water_repeated), 0.625));
+        const int water_flying[2] = {T_WATER, T_FLYING};
+        assert(near(stab(T_WATER, water_flying), 1.2));
+        assert(near(stab(T_ICE, water_flying), 1.0));
+
+        // Bayesian move pool: prior stays immutable, observations update posterior and
+        // impossible high-cost candidates are zeroed out.
+        const int ptypes[3] = {T_WATER, T_WATER, T_ICE};
+        const int ppower[3] = {90, 110, 100};
+        const int pcost[3] = {40, 75, 60};
+        MovePool pool;
+        assert(pool.init(ptypes, ppower, pcost, 3, true, 2));
+        assert(near(pool.moves[0].prior, 1.0 / 3.0));
+        assert(pool.origin(0) == MoveOrigin::PRIOR);
+        pool.observe_throw(T_WATER, 90, 40, 65.0);  // Hydro Pump (75) impossible at <=65
+        assert(pool.moves[0].observed && pool.origin(0) == MoveOrigin::OBSERVED);
+        assert(pool.moves[1].impossible && pool.moves[1].posterior == 0.0);
+        assert(near(pool.moves[1].prior, 1.0 / 3.0));
+        assert(pool.moves[0].posterior > pool.moves[2].posterior);
+        assert(near(pool.moves[0].prior, 1.0 / 3.0));
+        pool.observe_throw(T_ICE, 100, 60, 65.0);
+        assert(pool.moves[2].observed && pool.probability(T_ICE) > 0.0);
+        assert(pool.observed_count() == 2);
+        assert(pool.impossible_count() == 1);
+        MovePool fast_pool;
+        const int ftypes[2] = {T_NORMAL, T_WATER};
+        const int fpower[2] = {10, 12};
+        const int fcost[2] = {0, 0};
+        assert(fast_pool.init(ftypes, fpower, fcost, 2, false, 1));
+        fast_pool.observe_fast(T_WATER, 12);
+        assert(fast_pool.observed_count() == 1 && fast_pool.impossible_count() == 1);
+        assert(fast_pool.probability(T_NORMAL) == 0.0 && fast_pool.probability(T_WATER) == 1.0);
+        assert(near(fast_pool.moves[0].prior, 0.5));
+
+        // Energy interval updates and desync widening on impossible throws.
+        EnergyBounds bounds;
+        bounds.min_e = 10.0;
+        bounds.max_e = 20.0;
+        bounds.point_e = 20.0;
+        bounds.observe_throw(15.0);
+        assert(bounds.desyncs == 0 && near(bounds.min_e, 0.0) && near(bounds.max_e, 5.0));
+        assert(near(bounds.point_e, 5.0));
+        bounds.reset();
+        bounds.add_fast_ticks(2, 10.0);
+        assert(near(bounds.min_e, 20.0) && near(bounds.max_e, 20.0) && near(bounds.point_e, 20.0));
+        bounds.observe_throw(50.0);  // above max bound: widen and record desync
+        assert(bounds.desyncs == 1 && bounds.widened);
+        assert(bounds.max_e > bounds.min_e && bounds.max_e > 0.0);
+        EnergyBounds low;
+        low.add_fast_ticks(4, 10.0);  // 40..40
+        low.observe_throw(10.0);      // below tracked minimum: widen down
+        assert(low.desyncs == 1 && low.widened && low.min_e == 0.0);
+        assert(near(low.max_e, 30.0));
+
+        // Per-species bait/nuke ratio and Shield-EV: STAB, KO, bait ratio, shield horizon.
+        BaitTracker bait;
+        assert(bait.observe(131, 40, 35));
+        assert(!bait.observe(131, 110, 60));
+        assert(near(bait.ratio(131), 1.0));
+        assert(bait.observe(131, 35, 35));
+        assert(near(bait.ratio(131), 2.0));
+
+        ShieldEvInput si;
+        si.incoming_type = T_ICE;
+        si.incoming_power = 90;
+        si.incoming_energy = 60;
+        si.attacker_types[0] = T_WATER;
+        si.attacker_types[1] = T_ICE;
+        si.defender_types[0] = T_GRASS;
+        si.defender_types[1] = 0;
+        si.attack = 200.0;
+        si.defense = 150.0;
+        si.hp = 100.0;
+        si.max_hp = 100.0;
+        si.shields = 1;
+        si.foe_shields = 1;
+        si.bait_ratio = 1.0;
+        ShieldEvResult lethal = shield_ev(si);
+        assert(lethal.lethal && lethal.use && lethal.ko_penalty == 1.0);
+        assert(lethal.damage > 100.0);
+        si.tanking = true;
+        ShieldEvResult tanked = shield_ev(si);
+        assert(!tanked.use && tanked.tank && tanked.use_ev == 0.0);
+        si.tanking = false;
+        si.foe_shields = 0;  // 0-shield endgame
+        ShieldEvResult endgame = shield_ev(si);
+        si.foe_shields = 2;
+        si.shields = 2;
+        si.early_pivot = true;
+        ShieldEvResult early = shield_ev(si);
+        assert(endgame.endgame && !early.endgame);
+        assert(endgame.horizon_weight > early.horizon_weight);
+        assert(endgame.use_ev > early.use_ev);
+        si.shields = 1;
+        si.foe_shields = 1;
+        si.early_pivot = false;
+        si.incoming_power = 40;
+        si.incoming_energy = 35;
+        si.bait_ratio = 0.0;
+        ShieldEvResult bait_low = shield_ev(si);
+        si.bait_ratio = 4.0;
+        ShieldEvResult bait_high = shield_ev(si);
+        assert(bait_low.bait_factor > bait_high.bait_factor);
+        assert(bait_low.use_ev > bait_high.use_ev);
+        si.shields = 0;
+        ShieldEvResult no_shield = shield_ev(si);
+        assert(!no_shield.use && no_shield.use_ev == 0.0);
+
+        // EWMA species prior and net matchup delta (Lapras Water/Ice vs Grass/Electric).
+        SpeciesEwma ewma;
+        assert(near(ewma.prior(131), 0.5));
+        assert(near(ewma.update(131, 1.0, 0.25), 0.625));
+        assert(near(ewma.update(131, 0.0, 0.25), 0.46875));
+        ewma.reset();
+        assert(near(ewma.prior(131), 0.5));
+        MatchupInput active_in;
+        active_in.self_type[0] = T_GRASS;
+        active_in.self_attack = 180.0;
+        active_in.self_defense = 150.0;
+        active_in.self_hp = 120.0;
+        active_in.self_max_hp = 150.0;
+        active_in.foe_type[0] = T_WATER;
+        active_in.foe_type[1] = T_ICE;
+        active_in.fast_type = T_GRASS;
+        active_in.fast_power = 10;
+        active_in.fast_energy = 8;
+        active_in.fast_ms = 1000;
+        active_in.charge_type[0] = T_GRASS;
+        active_in.charge_power[0] = 90;
+        active_in.charge_energy[0] = 60;
+        active_in.charge_ms[0] = 2500;
+        MatchupInput bench_in = active_in;
+        bench_in.self_type[0] = T_ELECTRIC;
+        bench_in.self_attack = 200.0;
+        bench_in.fast_type = T_ELECTRIC;
+        bench_in.fast_power = 12;
+        bench_in.fast_energy = 10;
+        bench_in.charge_type[0] = T_ELECTRIC;
+        bench_in.charge_power[0] = 90;
+        bench_in.charge_energy[0] = 55;
+        bench_in.species_prior = 0.625;
+        MatchupDelta md = net_matchup_delta(active_in, bench_in);
+        assert(md.bench_score > md.active_score && md.delta > 0.0);
+        assert(md.bench_score > 0.0 && md.active_score > 0.0);
+        assert(md.species_prior_bonus > 0.0);
+        active_in.foe_energy = 50.0;
+        active_in.post_charge_zero_turn = true;
+        bench_in.post_charge_zero_turn = true;
+        md = net_matchup_delta(active_in, bench_in);
+        assert(md.post_charge_window && md.nuke_threat == 1.0);
+
+        // Fast-move phase / 0-turn post-charge window.
+        const uint64_t tnow = 200000;
+        PhaseInfo ph = fast_move_phase(tnow, tnow - 500, 1000);
+        assert(ph.fast_move_phase && ph.post_charge_zero_turn);
+        assert(near(ph.fast_phase_fraction, 0.5));
+        ph = fast_move_phase(tnow, tnow - 2000, 1000);
+        assert(!ph.fast_move_phase && !ph.post_charge_zero_turn);
+        assert(post_charge_swap_window(tnow, tnow - 2500, 2000, 1000));
+        assert(!post_charge_swap_window(tnow, tnow - 500, 2000, 1000));
+        assert(!post_charge_swap_window(tnow, tnow - 4000, 2000, 1000));
+
+        // Banked/force flags, observed telemetry latch and predictor caches.
+        MatchPredictor pred;
+        pred.observe_foe(131, 0, T_WATER, 12, 10,
+                         (const int[2]){T_WATER, T_ICE}, (const int[2]){90, 100},
+                         (const int[2]){50, 60}, true);
+        assert(pred.initialized && pred.observed_fast_type == T_WATER);
+        assert(pred.observed_charge_type[0] == T_WATER && pred.observed_charge_type[1] == T_ICE);
+        assert(pred.foe_charged_pool.observed_count() == 2);
+        assert(pred.bait_ratio(131) != 1.0);
+        pred.observe_foe(131, 50, T_WATER, 12, 10,
+                         (const int[2]){T_WATER, T_ICE}, (const int[2]){90, 100},
+                         (const int[2]){50, 60}, true);
+        assert(pred.foe_energy_bounds.max_e >= 50.0);
+        pred.note_result(131, 1.0);
+        assert(pred.species_prior(131) > 0.5);
+        pred.reset();
+        assert(!pred.initialized && pred.foe_energy_bounds.max_e == 0.0);
+        assert(pred.species_prior(131) == 0.5 && pred.bait_ratio(131) == 1.0);
+
+        // Cooldown gating: 45s voluntary cooldown blocks, post-charge and forced windows allow.
+        using namespace pgr_gbl_switch;
+        SwitchContext ctx;
+        ctx.active_type[0] = T_GRASS;
+        ctx.active_attack = 180; ctx.active_defense = 150;
+        ctx.active_hp = 120; ctx.active_max_hp = 150; ctx.active_energy = 10;
+        ctx.active_fast.type = T_GRASS; ctx.active_fast.power = 10;
+        ctx.active_fast.energy = 8; ctx.active_fast.seconds = 1.0; ctx.active_fast.known = true;
+        ctx.active_charged[0].type = T_GRASS; ctx.active_charged[0].power = 90;
+        ctx.active_charged[0].energy = 60; ctx.active_charged[0].seconds = 2.5;
+        ctx.active_charged[0].charged = true; ctx.active_charged[0].known = true;
+        ctx.foe_type[0] = T_WATER; ctx.foe_type[1] = T_ICE;
+        ctx.foe_attack = 200; ctx.foe_defense = 160; ctx.foe_hp = 140; ctx.foe_max_hp = 140;
+        ctx.now_ms = 200000;
+        BenchMon pbench[1];
+        pbench[0].index = 1; pbench[0].hp = 140; pbench[0].max_hp = 150;
+        pbench[0].type[0] = T_ELECTRIC; pbench[0].attack = 200; pbench[0].defense = 170;
+        pbench[0].fast.type = T_ELECTRIC; pbench[0].fast.power = 12;
+        pbench[0].fast.energy = 10; pbench[0].fast.seconds = 1.0; pbench[0].fast.known = true;
+        pbench[0].known = true;
+        Policy ppolicy;
+        ctx.last_switch_ms = ctx.now_ms - 1000;  // 44s left of the 45s cooldown
+        Decision blocked = decide(ctx, pbench, 1, ppolicy);
+        assert(blocked.swap_index < 0 && blocked.cooldown_ms > 0);
+        assert(std::strcmp(blocked.why, "swap_cooldown") == 0);
+        assert(blocked.net_delta > 0.0 && blocked.swap_score > 0.0);
+        ctx.post_charge_zero_turn = true;
+        Decision post = decide(ctx, pbench, 1, ppolicy);
+        assert(post.swap_index == 0 && post.post_charge_window);
+        assert(std::strcmp(post.why, "post-charge swap") == 0);
+        ctx.post_charge_zero_turn = false;
+        ctx.force_swap = true;
+        Decision forced = decide(ctx, pbench, 1, ppolicy);
+        assert(forced.swap_index == 0 && forced.force_swap);
+        assert(std::strcmp(forced.why, "force swap") == 0);
+        ctx.force_swap = false;
+        ctx.last_switch_ms = 0;
+        ctx.game_switch_timer_ms = 30000;
+        Decision timer = decide(ctx, pbench, 1, ppolicy);
+        assert(timer.swap_index < 0 && timer.cooldown_ms >= 30000);
+        assert(std::strcmp(timer.why, "game_switch_timer") == 0);
         pgr_gbl::reset_for_test();
     }
 

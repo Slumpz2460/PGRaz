@@ -1,0 +1,814 @@
+#pragma once
+// Mathematical GBL prediction engine: type chart, Bayesian foe move pool, energy interval,
+// bait/nuke tracking, Shield-EV, net matchup delta, local EWMA prior and fast-move phase.
+// Fixed-size only: no heap allocation, no STL containers and strictly noexcept on hot paths.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace pgr_gbl_predict {
+
+constexpr int kTypeCount = 18;
+constexpr double kImmuneMultiplier = 0.390625;
+
+// HoloPokemonType order: Normal, Fighting, Flying, Poison, Ground, Rock, Bug, Ghost,
+// Steel, Fire, Water, Grass, Electric, Psychic, Ice, Dragon, Dark, Fairy.
+// Row = attacking type, column = defending type. +1 super effective, -1 resisted,
+// -2 immunity (Pokemon GO maps immunity to double resistance 0.390625).
+inline constexpr int8_t kTypeChart[kTypeCount][kTypeCount] = {
+    //NOR FIG FLY POI GRO ROC BUG GHO STE FIR WAT GRA ELE PSY ICE DRA DAR FAI
+    {  0,  0,  0,  0,  0, -1,  0, -2, -1,  0,  0,  0,  0,  0,  0,  0,  0,  0},  // normal
+    {  1,  0, -1, -1,  0,  1, -1, -2,  1,  0,  0,  0,  0, -1,  1,  0,  1, -1},  // fighting
+    {  0,  1,  0,  0,  0, -1,  1,  0, -1,  0,  0,  1, -1,  0,  0,  0,  0,  0},  // flying
+    {  0,  0,  0, -1, -1, -1,  0, -1, -2,  0,  0,  1,  0,  0,  0,  0,  0,  1},  // poison
+    {  0,  0, -2,  1,  0,  1, -1,  0,  1,  1,  0, -1,  1,  0,  0,  0,  0,  0},  // ground
+    {  0, -1,  1,  0, -1,  0,  1,  0, -1,  1,  0,  0,  0,  0,  1,  0,  0,  0},  // rock
+    {  0, -1, -1, -1,  0,  0,  0, -1, -1, -1,  0,  1,  0,  1,  0,  0,  1, -1},  // bug
+    { -2,  0,  0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  0,  1,  0,  0, -1,  0},  // ghost
+    {  0,  0,  0,  0,  0,  1,  0,  0, -1, -1, -1,  0, -1,  0,  1,  0,  0,  1},  // steel
+    {  0,  0,  0,  0,  0, -1,  1,  0,  1, -1, -1,  1,  0,  0,  1, -1,  0,  0},  // fire
+    {  0,  0,  0,  0,  1,  1,  0,  0,  0,  1, -1, -1,  0,  0,  0, -1,  0,  0},  // water
+    {  0,  0, -1, -1,  1,  1, -1,  0, -1, -1,  1, -1,  0,  0,  0, -1,  0,  0},  // grass
+    {  0,  0,  1,  0, -2,  0,  0,  0,  0,  0,  1, -1, -1,  0,  0, -1,  0,  0},  // electric
+    {  0,  1,  0,  1,  0,  0,  0,  0, -1,  0,  0,  0,  0, -1,  0,  0, -2,  0},  // psychic
+    {  0,  0,  1,  0,  1,  0,  0,  0, -1, -1, -1,  1,  0,  0, -1,  1,  0,  0},  // ice
+    {  0,  0,  0,  0,  0,  0,  0,  0, -1,  0,  0,  0,  0,  0,  0,  1,  0, -2},  // dragon
+    {  0, -1,  0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  0,  1,  0,  0, -1, -1},  // dark
+    {  0,  1,  0, -1,  0,  0,  0,  0, -1, -1,  0,  0,  0,  0,  0,  1,  1,  0},  // fairy
+};
+
+constexpr double type_step_value(int8_t change) noexcept {
+    return change > 0 ? 1.6 : (change == -1 ? 0.625 : (change == -2 ? kImmuneMultiplier : 1.0));
+}
+
+struct TypeMatrix {
+    double value[kTypeCount][kTypeCount];
+    constexpr TypeMatrix() noexcept : value{} {
+        for (int move = 0; move < kTypeCount; ++move)
+            for (int defend = 0; defend < kTypeCount; ++defend)
+                value[move][defend] = type_step_value(kTypeChart[move][defend]);
+    }
+};
+inline constexpr TypeMatrix kTypeMatrix{};
+
+inline constexpr int8_t type_chart_step(int move_type, int defend_type) noexcept {
+    if (move_type < 1 || move_type > kTypeCount || defend_type < 1 || defend_type > kTypeCount)
+        return 0;
+    return kTypeChart[move_type - 1][defend_type - 1];
+}
+
+inline constexpr double type_multiplier(int move_type, int defend_type) noexcept {
+    if (move_type < 1 || move_type > kTypeCount || defend_type < 1 || defend_type > kTypeCount)
+        return 1.0;
+    return kTypeMatrix.value[move_type - 1][defend_type - 1];
+}
+
+inline constexpr bool is_immune_type(int move_type, int defend_type) noexcept {
+    return type_chart_step(move_type, defend_type) == -2;
+}
+
+inline constexpr double effectiveness(int move_type, const int defender[2]) noexcept {
+    if (move_type < 1 || move_type > kTypeCount) return 1.0;
+    double mult = 1.0;
+    for (int i = 0; i < 2; ++i) {
+        const int d = defender[i];
+        if (d >= 1 && d <= kTypeCount && (i == 0 || d != defender[0]))
+            mult *= type_multiplier(move_type, d);
+    }
+    return mult;
+}
+
+inline constexpr double stab(int move_type, const int types[2]) noexcept {
+    return move_type > 0 && (move_type == types[0] || move_type == types[1]) ? 1.2 : 1.0;
+}
+
+inline double damage_estimate(double power, double attack, double defense, int move_type,
+                              const int attacker_types[2], const int defender_types[2]) noexcept {
+    if (!(power > 0.0) || !(attack > 0.0) || !(defense > 0.0)) return 0.0;
+    return std::floor(0.5 * power * (attack / defense) * stab(move_type, attacker_types) *
+                      effectiveness(move_type, defender_types)) + 1.0;
+}
+
+// ---------------------------------------------------------------------------
+// Bayesian move pool. prior stays immutable; posterior is the observed update.
+// Impossible high-cost candidates are zeroed and marked impossible.
+// ---------------------------------------------------------------------------
+constexpr int kMovePoolMax = 8;
+
+enum class MoveOrigin : uint8_t { PRIOR = 0, OBSERVED = 1 };
+
+struct MoveBelief {
+    int type = 0;
+    int power = 0;
+    int energy = 0;
+    double prior = 0.0;
+    double posterior = 0.0;
+    uint8_t observed = 0;
+    uint8_t impossible = 0;
+};
+
+struct MovePool {
+    bool charged = false;
+    int max_slots = 2;
+    int count = 0;
+    int observed_distinct = 0;
+    int observed_types[2] = {0, 0};
+    MoveBelief moves[kMovePoolMax]{};
+
+    void reset(bool is_charged = false, int slots = 2) noexcept {
+        charged = is_charged;
+        max_slots = slots < 1 ? 1 : (slots > kMovePoolMax ? kMovePoolMax : slots);
+        count = 0;
+        observed_distinct = 0;
+        observed_types[0] = 0;
+        observed_types[1] = 0;
+        for (int i = 0; i < kMovePoolMax; ++i) moves[i] = MoveBelief{};
+    }
+
+    bool init(const int *types, const int *powers, const int *energies, int n,
+              bool is_charged, int slots = 2) noexcept {
+        reset(is_charged, slots);
+        if (!types || n <= 0) return false;
+        count = n > kMovePoolMax ? kMovePoolMax : n;
+        const double prior = 1.0 / double(count);
+        for (int i = 0; i < count; ++i) {
+            moves[i].type = types[i];
+            moves[i].power = powers ? powers[i] : 0;
+            moves[i].energy = energies ? energies[i] : 0;
+            moves[i].prior = prior;
+            moves[i].posterior = prior;
+        }
+        return count > 0;
+    }
+
+    MoveOrigin origin(int index) const noexcept {
+        if (index < 0 || index >= count) return MoveOrigin::PRIOR;
+        return moves[index].observed ? MoveOrigin::OBSERVED : MoveOrigin::PRIOR;
+    }
+
+    double probability(int type) const noexcept {
+        double sum = 0.0;
+        for (int i = 0; i < count; ++i)
+            if (moves[i].type == type) sum += moves[i].posterior;
+        return sum;
+    }
+
+    int impossible_count() const noexcept {
+        int n = 0;
+        for (int i = 0; i < count; ++i) n += moves[i].impossible ? 1 : 0;
+        return n;
+    }
+
+    int observed_count() const noexcept {
+        int n = 0;
+        for (int i = 0; i < count; ++i) n += moves[i].observed ? 1 : 0;
+        return n;
+    }
+
+    void normalize_posteriors() noexcept {
+        double sum = 0.0;
+        for (int i = 0; i < count; ++i) {
+            if (moves[i].impossible || moves[i].posterior < 0.0) moves[i].posterior = 0.0;
+            sum += moves[i].posterior;
+        }
+        if (sum > 0.0) {
+            for (int i = 0; i < count; ++i) moves[i].posterior /= sum;
+        }
+    }
+
+    void note_observed_type(int type) noexcept {
+        for (int i = 0; i < 2 && i < max_slots; ++i)
+            if (observed_types[i] == type) return;
+        if (observed_distinct < 2 && observed_distinct < max_slots)
+            observed_types[observed_distinct++] = type;
+    }
+
+    void observe_throw(int type, int power, int energy, double max_energy_available = -1.0) noexcept {
+        if (type < 1 || type > kTypeCount) return;
+        if (max_energy_available > 0.0) {
+            for (int i = 0; i < count; ++i) {
+                if (!moves[i].observed && moves[i].energy > 0 &&
+                    double(moves[i].energy) > max_energy_available + 1e-6) {
+                    moves[i].posterior = 0.0;
+                    moves[i].impossible = 1;
+                }
+            }
+        }
+        int match = -1;
+        for (int i = 0; i < count; ++i) {
+            if (moves[i].impossible || moves[i].type != type) continue;
+            if (energy <= 0 || moves[i].energy == energy) { match = i; break; }
+            if (match < 0) match = i;
+        }
+        if (match < 0) {
+            if (count < kMovePoolMax) {
+                MoveBelief &m = moves[count++];
+                m = MoveBelief{};
+                m.type = type;
+                m.power = power > 0 ? power : 0;
+                m.energy = energy > 0 ? energy : 0;
+                m.prior = 0.0;  // observed-only entry: never faked into PRIOR
+                m.posterior = 1.0;
+                m.observed = 1;
+                note_observed_type(type);
+            }
+            normalize_posteriors();
+            return;
+        }
+        MoveBelief &hit = moves[match];
+        if (!hit.observed) {
+            hit.observed = 1;
+            note_observed_type(type);
+        }
+        if (power > 0) hit.power = power;
+        if (energy > 0) hit.energy = energy;
+        for (int i = 0; i < count; ++i) {
+            MoveBelief &m = moves[i];
+            if (m.impossible) {
+                m.posterior = 0.0;
+            } else if (m.observed) {
+                m.posterior = m.prior * 4.0 + 0.5;
+            } else if (observed_distinct >= max_slots) {
+                m.posterior = 0.0;
+                m.impossible = 1;
+            } else if (m.type == type) {
+                m.posterior = m.prior * 4.0 + 0.5;
+            } else {
+                m.posterior = m.prior;
+            }
+        }
+        normalize_posteriors();
+    }
+
+    void observe_fast(int type, int power, double max_energy_available = -1.0) noexcept {
+        if (type < 1 || type > kTypeCount) return;
+        if (max_energy_available > 0.0) {
+            for (int i = 0; i < count; ++i) {
+                if (!moves[i].observed && moves[i].energy > 0 &&
+                    double(moves[i].energy) > max_energy_available + 1e-6) {
+                    moves[i].posterior = 0.0;
+                    moves[i].impossible = 1;
+                }
+            }
+        }
+        int match = -1;
+        for (int i = 0; i < count; ++i)
+            if (!moves[i].impossible && moves[i].type == type) { match = i; break; }
+        if (match < 0 && count < kMovePoolMax) {
+            MoveBelief &m = moves[count++];
+            m = MoveBelief{};
+            m.type = type;
+            m.power = power > 0 ? power : 0;
+            m.prior = 0.0;
+            m.posterior = 1.0;
+            m.observed = 1;
+            match = count - 1;
+        }
+        if (match < 0) {
+            normalize_posteriors();
+            return;
+        }
+        moves[match].observed = 1;
+        if (power > 0) moves[match].power = power;
+        observed_distinct = 1;
+        observed_types[0] = type;
+        observed_types[1] = 0;
+        moves[match].posterior = moves[match].prior * 4.0 + 0.5;
+        for (int i = 0; i < count; ++i) {
+            if (i == match) continue;
+            moves[i].posterior = 0.0;
+            moves[i].impossible = 1;
+        }
+        normalize_posteriors();
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Energy interval bounds [min_e, max_e, point_e] with desync widening.
+// Fast move ticks grow the interval; confirmed throws subtract cost. A throw
+// outside the tracked bounds increments desyncs and widens the interval.
+// ---------------------------------------------------------------------------
+struct EnergyBounds {
+    double min_e = 0.0;
+    double max_e = 0.0;
+    double point_e = 0.0;
+    int desyncs = 0;
+    bool widened = false;
+
+    void reset() noexcept {
+        min_e = 0.0;
+        max_e = 0.0;
+        point_e = 0.0;
+        desyncs = 0;
+        widened = false;
+    }
+
+    void set_point(double energy) noexcept {
+        const double e = energy > 0.0 ? energy : 0.0;
+        min_e = e;
+        max_e = e;
+        point_e = e;
+    }
+
+    void add_fast_gain(double gain, double uncertainty = 0.0) noexcept {
+        if (!(gain > 0.0)) return;
+        const double extra = uncertainty > 0.0 ? uncertainty : 0.0;
+        min_e += gain;
+        point_e += gain;
+        max_e += gain + extra;
+        if (point_e > max_e) point_e = max_e;
+        if (point_e < min_e) point_e = min_e;
+    }
+
+    void add_fast_ticks(int ticks, double gain, double uncertainty = 0.0) noexcept {
+        if (ticks <= 0 || !(gain > 0.0)) return;
+        for (int i = 0; i < ticks; ++i) add_fast_gain(gain, uncertainty);
+    }
+
+    void widen(double extra) noexcept {
+        if (extra > 0.0) max_e += extra;
+        if (point_e > max_e) point_e = max_e;
+        widened = true;
+    }
+
+    void observe_throw(double cost) noexcept {
+        if (!(cost > 0.0)) return;
+        constexpr double eps = 1e-6;
+        if (cost > max_e + eps) {
+            ++desyncs;
+            widened = true;
+            const double slack = cost * 0.5 > 10.0 ? cost * 0.5 : 10.0;
+            max_e = cost + slack;
+            if (point_e < min_e) point_e = min_e;
+            if (point_e > max_e) point_e = max_e;
+        } else if (cost < min_e - eps) {
+            ++desyncs;
+            widened = true;
+            // Lower bound was too high: relax it to the observed throw cost so the
+            // post-throw minimum becomes zero instead of negative.
+            min_e = cost;
+            if (point_e < min_e) point_e = min_e;
+        }
+        min_e = min_e > cost ? min_e - cost : 0.0;
+        max_e = max_e > cost ? max_e - cost : 0.0;
+        point_e = point_e > cost ? point_e - cost : 0.0;
+        if (min_e < 0.0) min_e = 0.0;
+        if (max_e < min_e) max_e = min_e;
+        if (point_e < min_e) point_e = min_e;
+        if (point_e > max_e) point_e = max_e;
+    }
+};
+
+// Per-match/species bait-vs-nuke ratio. Bait = low-cost/low-power charged move.
+constexpr int kFoeMemoryMax = 8;
+
+struct BaitTracker {
+    struct Entry {
+        int dex = 0;
+        int bait = 0;
+        int nuke = 0;
+        uint8_t used = 0;
+    };
+    Entry entries[kFoeMemoryMax]{};
+
+    void reset() noexcept {
+        for (int i = 0; i < kFoeMemoryMax; ++i) entries[i] = Entry{};
+    }
+
+    static bool is_bait(int power, int energy) noexcept {
+        if (energy > 0 && energy <= 40) return true;
+        if (power > 0 && power < 75) return true;
+        return false;
+    }
+
+    Entry *find(int dex, bool create) noexcept {
+        Entry *free_entry = nullptr;
+        for (int i = 0; i < kFoeMemoryMax; ++i) {
+            Entry &e = entries[i];
+            if (e.used && e.dex == dex) return &e;
+            if (!e.used && !free_entry) free_entry = &e;
+        }
+        if (!create || !free_entry) return nullptr;
+        *free_entry = Entry{};
+        free_entry->used = 1;
+        free_entry->dex = dex;
+        return free_entry;
+    }
+
+    const Entry *find(int dex) const noexcept {
+        for (int i = 0; i < kFoeMemoryMax; ++i)
+            if (entries[i].used && entries[i].dex == dex) return &entries[i];
+        return nullptr;
+    }
+
+    bool observe(int dex, int power, int energy) noexcept {
+        Entry *e = find(dex, true);
+        const bool bait = is_bait(power, energy);
+        if (e) {
+            if (bait) ++e->bait;
+            else ++e->nuke;
+        }
+        return bait;
+    }
+
+    // bait / nuke ratio; default 1.0 (neutral) when no observation exists.
+    double ratio(int dex) const noexcept {
+        const Entry *e = find(dex);
+        if (!e) return 1.0;
+        if (e->nuke > 0) return double(e->bait) / double(e->nuke);
+        if (e->bait > 0) return double(e->bait);
+        return 1.0;
+    }
+};
+
+// Local EWMA species prior. Values start at 0.5 and are updated per match/species.
+struct SpeciesEwma {
+    struct Entry {
+        int dex = 0;
+        int samples = 0;
+        double value = 0.5;
+        uint8_t used = 0;
+    };
+    Entry entries[kFoeMemoryMax]{};
+
+    void reset() noexcept {
+        for (int i = 0; i < kFoeMemoryMax; ++i) entries[i] = Entry{};
+    }
+
+    Entry *find(int dex, bool create) noexcept {
+        Entry *free_entry = nullptr;
+        for (int i = 0; i < kFoeMemoryMax; ++i) {
+            Entry &e = entries[i];
+            if (e.used && e.dex == dex) return &e;
+            if (!e.used && !free_entry) free_entry = &e;
+        }
+        if (!create || !free_entry) return nullptr;
+        *free_entry = Entry{};
+        free_entry->used = 1;
+        free_entry->dex = dex;
+        free_entry->value = 0.5;
+        return free_entry;
+    }
+
+    double prior(int dex) const noexcept {
+        for (int i = 0; i < kFoeMemoryMax; ++i) {
+            const Entry &e = entries[i];
+            if (e.used && e.dex == dex) return e.value;
+        }
+        return 0.5;
+    }
+
+    double update(int dex, double outcome, double alpha = 0.25) noexcept {
+        if (dex <= 0) return 0.5;
+        if (!(alpha > 0.0)) return prior(dex);
+        if (alpha > 1.0) alpha = 1.0;
+        const double sample = outcome < 0.0 ? 0.0 : (outcome > 1.0 ? 1.0 : outcome);
+        Entry *e = find(dex, true);
+        if (!e) return 0.5;
+        e->value = (1.0 - alpha) * e->value + alpha * sample;
+        if (e->value < 0.0) e->value = 0.0;
+        if (e->value > 1.0) e->value = 1.0;
+        ++e->samples;
+        return e->value;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Shield-EV vs tanking. STAB and type effectiveness are applied to the
+// incoming hit; bait/nuke ratio lowers EV for suspected baits; the shield
+// horizon values 0-shield endgame higher and early pivots lower.
+// ---------------------------------------------------------------------------
+struct ShieldEvInput {
+    int incoming_type = 0;
+    int incoming_power = 0;
+    int incoming_energy = 0;
+    int attacker_types[2] = {0, 0};
+    int defender_types[2] = {0, 0};
+    double attack = 170.0;   // attacker attack
+    double defense = 170.0;  // defender defense
+    double hp = 100.0;
+    double max_hp = 100.0;
+    int shields = 1;         // our remaining shields
+    int foe_shields = 1;     // foe remaining shields
+    bool early_pivot = false;
+    bool tanking = false;
+    bool bait_move = false;
+    double bait_ratio = 1.0; // per-match/species bait / nuke ratio
+};
+
+struct ShieldEvResult {
+    double use_ev = 0.0;
+    double keep_ev = 0.0;
+    double net_ev = 0.0;
+    double damage = 0.0;
+    double damage_fraction = 0.0;
+    double hp_ratio = 0.0;
+    double ko_penalty = 0.0;
+    double bait_factor = 1.0;
+    double horizon_weight = 1.0;
+    bool lethal = false;
+    bool endgame = false;
+    bool use = false;
+    bool tank = false;
+};
+
+inline ShieldEvResult shield_ev(const ShieldEvInput &in) noexcept {
+    ShieldEvResult out;
+    const double max_hp = in.max_hp > 0.0 ? in.max_hp : 100.0;
+    const double hp = in.hp > 0.0 ? in.hp : 0.0;
+    out.hp_ratio = hp / max_hp;
+    if (out.hp_ratio < 0.0) out.hp_ratio = 0.0;
+    if (out.hp_ratio > 1.0) out.hp_ratio = 1.0;
+    out.damage = damage_estimate(double(in.incoming_power), in.attack, in.defense,
+                                 in.incoming_type, in.attacker_types, in.defender_types);
+    out.lethal = hp > 0.0 && out.damage >= hp;
+    out.damage_fraction = hp > 0.0 ? out.damage / hp : (out.damage > 0.0 ? 2.0 : 0.0);
+    if (out.damage_fraction < 0.0) out.damage_fraction = 0.0;
+    if (out.damage_fraction > 2.0) out.damage_fraction = 2.0;
+    out.ko_penalty = out.lethal ? 1.0 : (out.damage_fraction > 1.0 ? 1.0 : out.damage_fraction);
+
+    const bool bait = in.bait_move ||
+        (in.incoming_energy > 0 && in.incoming_energy <= 40) ||
+        (in.incoming_power > 0 && in.incoming_power < 70);
+    const double ratio = in.bait_ratio > 0.0 ? in.bait_ratio : 0.0;
+    out.bait_factor = bait ? 1.0 / (1.0 + ratio * 2.0) : 1.0 / (1.0 + ratio * 0.25);
+
+    out.endgame = in.foe_shields <= 0;
+    if (out.endgame) out.horizon_weight = 1.25;
+    else if (in.early_pivot || (in.shields >= 2 && in.foe_shields >= 2))
+        out.horizon_weight = 0.85;
+    else
+        out.horizon_weight = 1.0;
+
+    if (in.shields > 0 && !in.tanking) {
+        const double endgame_bonus = out.endgame ? 0.15 : 0.0;
+        out.use_ev = (out.damage_fraction * 0.8 + out.ko_penalty * 0.9 + endgame_bonus) *
+                     out.bait_factor * out.horizon_weight;
+    }
+    const double shield_resource = 0.22 + 0.10 * double(in.shields < 0 ? 0 : (in.shields > 3 ? 3 : in.shields));
+    if (in.shields <= 0) {
+        out.keep_ev = 0.0;
+    } else {
+        out.keep_ev = shield_resource + (out.endgame ? 0.05 : 0.25) +
+                      ((in.early_pivot && !out.endgame) ? 0.15 : 0.0);
+    }
+    out.net_ev = out.use_ev - out.keep_ev;
+    out.use = in.shields > 0 && !in.tanking && out.use_ev > out.keep_ev;
+    out.tank = in.tanking || !out.use;
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Fast-move phase / 0-turn post-charge awareness.
+// ---------------------------------------------------------------------------
+struct PhaseInfo {
+    double since_charge_ms = 0.0;
+    double fast_phase_fraction = 0.0;
+    bool fast_move_phase = false;
+    bool post_charge_zero_turn = false;
+};
+
+inline PhaseInfo fast_move_phase(uint64_t now_ms, uint64_t last_charge_ms, int active_fast_ms) noexcept {
+    PhaseInfo out;
+    if (!last_charge_ms || !now_ms || now_ms < last_charge_ms) return out;
+    out.since_charge_ms = double(now_ms - last_charge_ms);
+    const double duration = active_fast_ms > 0 ? double(active_fast_ms) : 1000.0;
+    out.post_charge_zero_turn = out.since_charge_ms <= duration + 1e-6;
+    out.fast_phase_fraction = out.since_charge_ms < duration
+        ? out.since_charge_ms / duration : 1.0;
+    out.fast_move_phase = out.post_charge_zero_turn;
+    return out;
+}
+
+// 0-turn post-charge swap window: after the charge animation lock expires but before
+// the active fast move lands, a banked swap may be taken immediately.
+inline bool post_charge_swap_window(uint64_t now_ms, uint64_t last_charge_ms,
+                                    uint64_t charge_lock_ms, int active_fast_ms) noexcept {
+    if (!last_charge_ms || !now_ms || now_ms < last_charge_ms) return false;
+    const uint64_t since = now_ms - last_charge_ms;
+    const uint64_t duration = active_fast_ms > 0 ? uint64_t(active_fast_ms) : 1000;
+    return since >= charge_lock_ms && since <= charge_lock_ms + duration;
+}
+
+// ---------------------------------------------------------------------------
+// Net matchup delta swap evaluation.
+// ---------------------------------------------------------------------------
+struct MatchupInput {
+    int self_type[2] = {0, 0};
+    int foe_type[2] = {0, 0};
+    double self_attack = 170.0;
+    double self_defense = 170.0;
+    double self_hp = 100.0;
+    double self_max_hp = 100.0;
+    double foe_attack = 170.0;
+    double foe_defense = 170.0;
+    double foe_hp = 100.0;
+    double foe_max_hp = 100.0;
+    int fast_type = 0;
+    int fast_power = 0;
+    int fast_energy = 0;
+    int fast_ms = 0;
+    int charge_type[2] = {0, 0};
+    int charge_power[2] = {0, 0};
+    int charge_energy[2] = {0, 0};
+    int charge_ms[2] = {0, 0};
+    double foe_energy = 0.0;
+    double foe_fast_energy = 0.0;
+    bool post_charge_zero_turn = false;
+    bool banked_switch = false;
+    bool force_swap = false;
+    double species_prior = 0.5;
+    double bait_ratio = 1.0;
+};
+
+struct MatchupDelta {
+    double active_score = 0.0;
+    double bench_score = 0.0;
+    double delta = 0.0;
+    double nuke_threat = 0.0;
+    double species_prior_bonus = 0.0;
+    bool post_charge_window = false;
+    bool banked_switch = false;
+    bool force_swap = false;
+};
+
+inline double side_net_score(const MatchupInput &in) noexcept {
+    if (in.self_hp <= 0.0) return 0.0;
+    const bool has_types = in.self_type[0] != 0 || in.self_type[1] != 0;
+    const bool has_moves = in.fast_type != 0 || in.charge_type[0] != 0 || in.charge_type[1] != 0;
+    if (!has_types && !has_moves) return 0.0;
+
+    const double attack = in.self_attack > 0.0 ? in.self_attack : 170.0;
+    const double defense = in.self_defense > 0.0 ? in.self_defense : 170.0;
+    const double foe_defense = in.foe_defense > 0.0 ? in.foe_defense : 170.0;
+    const double fast_sec = in.fast_ms > 0 ? double(in.fast_ms) / 1000.0 : 1.0;
+    const double fast_gain = in.fast_energy > 0 ? double(in.fast_energy) : 8.0;
+
+    double best_dps = 0.0;
+    if (in.fast_type > 0) {
+        const double power = in.fast_power > 0 ? double(in.fast_power) : 10.0;
+        const double dmg = damage_estimate(power, attack, foe_defense, in.fast_type,
+                                           in.self_type, in.foe_type);
+        if (fast_sec > 0.05) best_dps = std::max(best_dps, dmg / fast_sec);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (in.charge_type[i] <= 0) continue;
+        const double power = in.charge_power[i] > 0 ? double(in.charge_power[i]) : 80.0;
+        const double cost = in.charge_energy[i] > 0 ? double(in.charge_energy[i]) : 50.0;
+        const double charge_sec = in.charge_ms[i] > 0 ? double(in.charge_ms[i]) / 1000.0 : 2.2;
+        const double fasts = std::ceil(cost / fast_gain);
+        const double total = charge_sec + fasts * fast_sec;
+        const double dmg = damage_estimate(power, attack, foe_defense, in.charge_type[i],
+                                           in.self_type, in.foe_type);
+        if (total > 0.05) best_dps = std::max(best_dps, dmg / total);
+    }
+    if (best_dps <= 0.0) {
+        const int stab_type = in.self_type[0] ? in.self_type[0] : in.self_type[1];
+        const double mult = stab_type ? effectiveness(stab_type, in.foe_type) : 1.0;
+        const double user_stab = stab_type ? 1.2 : 1.0;
+        best_dps = attack * 0.05 * user_stab * mult;
+    }
+    const double offense = best_dps / 25.0;
+
+    double threat = 0.0;
+    const bool foe_types_known = in.foe_type[0] != 0 || in.foe_type[1] != 0;
+    if (foe_types_known) {
+        for (int i = 0; i < 2; ++i) {
+            const int t = in.foe_type[i];
+            if (t <= 0) continue;
+            const double mult = effectiveness(t, in.self_type);
+            threat = std::max(threat, 12.0 * 1.2 * mult);
+        }
+    } else {
+        threat = 12.0 * 1.2;
+    }
+    const double bait_scale = 2.0 / (1.0 + (in.bait_ratio > 0.0 ? in.bait_ratio : 0.0));
+    if (bait_scale > 0.0 && bait_scale < 2.0) threat *= bait_scale;
+    if (threat <= 0.0) threat = 12.0;
+    const double hp = in.self_hp > 0.0 ? in.self_hp : (in.self_max_hp > 0.0 ? in.self_max_hp : 1.0);
+    const double bulk = (hp * std::max(1.0, defense)) / 1000.0;
+    const double defense_score = bulk / threat * 20.0;
+    const double prior = in.species_prior < 0.0 ? 0.0 : (in.species_prior > 1.0 ? 1.0 : in.species_prior);
+    const double prior_bonus = (prior - 0.5) * 0.20;
+    return 0.55 * offense + 0.45 * defense_score + prior_bonus;
+}
+
+inline MatchupDelta net_matchup_delta(const MatchupInput &active, const MatchupInput &bench) noexcept {
+    MatchupDelta out;
+    out.active_score = side_net_score(active);
+    out.bench_score = side_net_score(bench);
+    out.delta = out.bench_score - out.active_score;
+    out.species_prior_bonus = (bench.species_prior - 0.5) * 0.20;
+    out.post_charge_window = active.post_charge_zero_turn;
+    out.banked_switch = active.banked_switch;
+    out.force_swap = active.force_swap;
+    const double e = active.foe_energy > 0.0 ? active.foe_energy : 0.0;
+    out.nuke_threat = e >= 45.0 ? 1.0 : (e / 45.0);
+    if (out.post_charge_window) out.delta += 0.05;
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Match predictor: fixed-size observed-move, energy, bait and EWMA state.
+// ---------------------------------------------------------------------------
+struct MatchPredictor {
+    MovePool foe_fast_pool;
+    MovePool foe_charged_pool;
+    EnergyBounds foe_energy_bounds;
+    BaitTracker bait;
+    SpeciesEwma ewma;
+    int last_dex = 0;
+    int last_energy = -1;
+    int observed_fast_type = 0;
+    int observed_charge_type[2] = {0, 0};
+    ShieldEvResult last_shield_ev{};
+    bool initialized = false;
+
+    MatchPredictor() noexcept { reset(); }
+
+    void reset() noexcept {
+        foe_fast_pool.reset(false, 1);
+        foe_charged_pool.reset(true, 2);
+        foe_energy_bounds.reset();
+        bait.reset();
+        ewma.reset();
+        last_dex = 0;
+        last_energy = -1;
+        observed_fast_type = 0;
+        observed_charge_type[0] = 0;
+        observed_charge_type[1] = 0;
+        last_shield_ev = ShieldEvResult{};
+        initialized = false;
+    }
+
+    void observe_foe(int foe_dex, int foe_energy, int foe_fast_type, int foe_fast_power,
+                     int foe_fast_energy, const int charge_type[2], const int charge_power[2],
+                     const int charge_energy[2], bool valid) noexcept {
+        if (!valid) return;
+        if (!initialized || foe_dex != last_dex) {
+            foe_energy_bounds.reset();
+            foe_fast_pool.reset(false, 1);
+            foe_charged_pool.reset(true, 2);
+            observed_fast_type = 0;
+            observed_charge_type[0] = 0;
+            observed_charge_type[1] = 0;
+            last_energy = -1;
+            last_dex = foe_dex;
+            initialized = true;
+        }
+        const double pre_max = foe_energy_bounds.max_e;
+        if (foe_energy >= 0) {
+            if (last_energy < 0) {
+                foe_energy_bounds.set_point(double(foe_energy));
+            } else {
+                const int delta = foe_energy - last_energy;
+                if (delta > 0) {
+                    if (foe_fast_energy > 0) {
+                        int ticks = (delta + foe_fast_energy / 2) / foe_fast_energy;
+                        if (ticks < 1) ticks = 1;
+                        if (ticks > 16) ticks = 16;
+                        foe_energy_bounds.add_fast_ticks(ticks, double(foe_fast_energy));
+                    } else {
+                        foe_energy_bounds.add_fast_gain(double(delta));
+                    }
+                } else if (delta < 0) {
+                    const double cost = double(-delta);
+                    foe_energy_bounds.observe_throw(cost);
+                }
+            }
+            last_energy = foe_energy;
+        }
+        if (foe_fast_type >= 1 && foe_fast_type <= kTypeCount) {
+            if (observed_fast_type != foe_fast_type) {
+                observed_fast_type = foe_fast_type;
+                foe_fast_pool.observe_fast(foe_fast_type, foe_fast_power);
+            }
+        }
+        if (charge_type && charge_power && charge_energy) {
+            for (int i = 0; i < 2; ++i) {
+                const int type = charge_type[i];
+                if (type < 1 || type > kTypeCount) continue;
+                bool known = observed_charge_type[0] == type || observed_charge_type[1] == type;
+                if (!known) {
+                    if (observed_charge_type[0] == 0) observed_charge_type[0] = type;
+                    else if (observed_charge_type[1] == 0) observed_charge_type[1] = type;
+                    const double max_bound = pre_max > 0.0 ? pre_max : foe_energy_bounds.max_e;
+                    foe_charged_pool.observe_throw(type, charge_power[i], charge_energy[i], max_bound);
+                    bait.observe(last_dex, charge_power[i], charge_energy[i]);
+                }
+            }
+        }
+    }
+
+    void note_result(int foe_dex, double outcome) noexcept {
+        ewma.update(foe_dex, outcome);
+    }
+
+    double bait_ratio(int foe_dex) const noexcept { return bait.ratio(foe_dex); }
+    double species_prior(int foe_dex) const noexcept { return ewma.prior(foe_dex); }
+    PhaseInfo phase(uint64_t now_ms, uint64_t last_charge_ms, int active_fast_ms) const noexcept {
+        return fast_move_phase(now_ms, last_charge_ms, active_fast_ms);
+    }
+};
+
+}  // namespace pgr_gbl_predict
