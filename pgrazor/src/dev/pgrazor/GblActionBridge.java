@@ -81,6 +81,9 @@ public final class GblActionBridge {
     private static boolean shieldPolicy = true, customDay6Set5 = false;
     private static int day6Set5Wins = 0;
     private static boolean overlayEnabled = true;
+    // HUD collapse state and the offline matchup card toggle (both persisted with overlay_enabled).
+    private static boolean overlayCollapsed = false;
+    private static boolean matchupCardEnabled = true;
     // Per-account league/team selection. Defaults keep prior behavior: AUTO rotation, any slot,
     // no preferred name, auto-pick on.
     private static int leagueTab = 0;  // 0 AUTO, 1 GREAT, 2 ULTRA, 3 MASTER, 4 CUP/EVENT
@@ -112,6 +115,7 @@ public final class GblActionBridge {
                                                       long sessionToken, String options);
     private static native void nativeStopGblBatch();
     private static native String nativeGetGblStatusJson();
+    private static native String nativeGetGblMatchupJson();
     private static native void nativeSetGblShieldPolicy(boolean enabled);
 
     /** Binds this singleton to the native callback trampoline. Safe to call repeatedly. */
@@ -178,6 +182,34 @@ public final class GblActionBridge {
         synchronized (LOCK) { overlayEnabled = enabled; }
         savePrefs(app);
         Log.i(TAG, "Overlay enabled=" + enabled);
+    }
+
+    public static boolean overlayCollapsed() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return overlayCollapsed; }
+    }
+
+    /** Persists the collapsed (compact W/L chip) state of the GBL overlay. */
+    public static void setOverlayCollapsed(boolean collapsed) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { overlayCollapsed = collapsed; }
+        savePrefs(app);
+        Log.i(TAG, "Overlay collapsed=" + collapsed);
+    }
+
+    public static boolean matchupCardEnabled() {
+        loadPrefs(Control.application());
+        synchronized (LOCK) { return matchupCardEnabled; }
+    }
+
+    /** Persists the offline matchup card switch (read-only hint, never a combat decision). */
+    public static void setMatchupCardEnabled(boolean enabled) {
+        Application app = Control.application();
+        loadPrefs(app);
+        synchronized (LOCK) { matchupCardEnabled = enabled; }
+        savePrefs(app);
+        Log.i(TAG, "Matchup card enabled=" + enabled);
     }
 
     public static boolean shieldPolicy() {
@@ -292,6 +324,25 @@ public final class GblActionBridge {
             }
         } catch (Throwable ignored) { }
         return "";
+    }
+
+    /** Read-only compact matchup snapshot for the overlay card ("" when unavailable). */
+    public static String matchupJson() {
+        ensureRegistered();
+        try {
+            String text = nativeGetGblMatchupJson();
+            return text == null ? "" : text;
+        } catch (Throwable ignored) { return ""; }
+    }
+
+    /** True while the native engine reports a live battle gate (used for auto-collapse). */
+    public static boolean inBattle() {
+        String text = matchupJson();
+        if (text.isEmpty()) return false;
+        try {
+            JSONObject o = new JSONObject(text);
+            return o.optInt("inBattle", 0) != 0;
+        } catch (Throwable ignored) { return false; }
     }
 
     /** Session wins/losses from the native batch status. Returns {wins, losses}. */
@@ -567,6 +618,8 @@ public final class GblActionBridge {
             customDay6Set5 = p.getBoolean("customDay6Set5", false);
             day6Set5Wins = clamp(p.getInt("day6Set5Wins", 0), 0, 5);
             overlayEnabled = p.getBoolean("overlay_enabled", true);
+            overlayCollapsed = p.getBoolean("overlay_collapsed", false);
+            matchupCardEnabled = p.getBoolean("matchup_card_enabled", true);
             // Per-account league tab and team prefs; legacy keys remain the defaults.
             leagueTab = clamp(p.getInt("league_" + account, p.getInt("league", 0)), 0, LEAGUE_TABS.length - 1);
             teamSlot = clamp(p.getInt("teamSlot_" + account, p.getInt("teamSlot", 0)), 0, 3);
@@ -589,6 +642,8 @@ public final class GblActionBridge {
                 .putBoolean("shieldPolicy", shieldPolicy).putBoolean("customDay6Set5", customDay6Set5)
                 .putInt("day6Set5Wins", day6Set5Wins)
                 .putBoolean("overlay_enabled", overlayEnabled)
+                .putBoolean("overlay_collapsed", overlayCollapsed)
+                .putBoolean("matchup_card_enabled", matchupCardEnabled)
                 .putInt("league_" + account, leagueTab).putInt("teamSlot_" + account, teamSlot)
                 .putString("teamName_" + account, teamName == null ? "" : teamName)
                 .putBoolean("autoTeam_" + account, autoTeam);
@@ -677,6 +732,12 @@ public final class GblActionBridge {
         showOverlay.setChecked(overlayEnabled());
         showOverlay.setOnCheckedChangeListener((v, checked) -> setOverlayEnabled(checked));
         body.addView(showOverlay);
+
+        CheckBox matchupCard = new CheckBox(ui);
+        matchupCard.setText("Show compact matchup card while the GBL box is expanded (offline, read-only)");
+        matchupCard.setChecked(matchupCardEnabled());
+        matchupCard.setOnCheckedChangeListener((v, checked) -> setMatchupCardEnabled(checked));
+        body.addView(matchupCard);
 
         TextView leagueLabel = new TextView(ui); leagueLabel.setText("League tab"); body.addView(leagueLabel);
         RadioGroup leagueGroup = new RadioGroup(ui);
@@ -798,6 +859,8 @@ public final class GblActionBridge {
             stop.setEnabled(active);
             boolean showBox = overlayEnabled();
             if (showOverlay.isChecked() != showBox) showOverlay.setChecked(showBox);
+            boolean showCard = matchupCardEnabled();
+            if (matchupCard.isChecked() != showCard) matchupCard.setChecked(showCard);
             status.setText(statusText());
         };
         update[0] = refreshControls;

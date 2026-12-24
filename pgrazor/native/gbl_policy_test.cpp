@@ -99,6 +99,39 @@ int main() {
     check(!eligible(w, form_cup), "banned form rejected");
     w.form = 0;
 
+    // PvP IV role weighting: CP-capped leagues reward low Attack / high bulk, while uncapped
+    // Master League favours perfect 15/15/15 IVs.
+    {
+        TeamCandidate bulk = w;
+        bulk.iv_attack = 0; bulk.iv_defense = 15; bulk.iv_stamina = 15;
+        TeamCandidate perfect = w;
+        perfect.iv_attack = 15; perfect.iv_defense = 15; perfect.iv_stamina = 15;
+        check(iv_role_bonus(bulk, gl) > iv_role_bonus(perfect, gl),
+              "capped league favours low-attack high-bulk IVs");
+        check(iv_role_bonus(perfect, master) > iv_role_bonus(bulk, master),
+              "uncapped master favours 15/15/15 IVs");
+        TeamCandidate single = bulk;
+        single.charged_moves = 1;
+        TeamCandidate dual = bulk;
+        dual.charged_moves = 2; dual.charged_distinct = true;
+        check(charged_move_bonus(dual) > charged_move_bonus(single) && charged_move_bonus(single) == 0.0,
+              "dual charged moves score higher; single-move fallback unpenalized");
+        // Same species/meta/IV rank: bulk IVs and a second charged move break the tie.
+        TeamCandidate iv_bulk = w;
+        iv_bulk.species_rank = 20; iv_bulk.iv_rank = 100;
+        iv_bulk.iv_attack = 0; iv_bulk.iv_defense = 15; iv_bulk.iv_stamina = 15;
+        TeamCandidate iv_atk = iv_bulk;
+        iv_atk.iv_attack = 15; iv_atk.iv_defense = 0; iv_atk.iv_stamina = 0;
+        check(candidate_score(iv_bulk, gl) > candidate_score(iv_atk, gl),
+              "bulk IV candidate wins capped-league tie");
+        TeamCandidate single_mon = iv_bulk;
+        single_mon.charged_moves = 1;
+        TeamCandidate dual_mon = iv_bulk;
+        dual_mon.charged_moves = 2; dual_mon.charged_distinct = true;
+        check(candidate_score(dual_mon, gl) > candidate_score(single_mon, gl),
+              "second charged move raises candidate score");
+    }
+
     // Team weighting: PvP meta rank ahead of raw IV rank.
     TeamCandidate meta_mon = w; meta_mon.species_rank = 20; meta_mon.iv_rank = 3000;
     TeamCandidate iv_mon = w; iv_mon.species_rank = 900; iv_mon.iv_rank = 1;

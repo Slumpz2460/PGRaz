@@ -1159,6 +1159,7 @@ uint64_t read_switch_timer_ms(void *state, void *actor){
 int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
  if(!out||out->version!=1||out->size!=sizeof(PgrGblTelemetry))return -1;
  out->valid=0;out->combat_active=0;out->charge_choice=-2;out->shield_choice=-1;
+ out->active_dex=0;out->foe_dex=0;
  out->foe_fast_type=0;out->foe_fast_power=0;out->foe_fast_energy=0;out->foe_fast_ms=0;
  for(int i=0;i<2;++i){out->foe_charge_type[i]=0;out->foe_charge_power[i]=0;out->foe_charge_energy[i]=0;out->foe_charge_ms[i]=0;}
  out->switch_timer_ms=0;out->guaranteed_faint=0;
@@ -1180,6 +1181,7 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
   if(!foe.side.known){Foe ff;if(vnext_foe(state,ff,foe_id)){foe.side.type[0]=ff.type[0];foe.side.type[1]=ff.type[1];foe.side.attack=ff.attack;foe.side.defense=ff.defense;foe.side.known=true;}}
   if(!foe.side.known)return 0;
   out->valid=1;out->combat_active=1;
+  out->active_dex=me.dex;out->foe_dex=foe.dex;
   out->hp=me.side.hp;out->max_hp=me.side.max_hp;out->energy=me.side.energy;out->shields=me.side.shields;
   out->foe_hp=foe.side.hp;out->foe_max_hp=foe.side.max_hp;out->foe_energy=foe.side.energy;out->foe_shields=foe.side.shields;
   out->foe_type[0]=foe.side.type[0];out->foe_type[1]=foe.side.type[1];

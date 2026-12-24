@@ -63,6 +63,8 @@ struct PgrGblTelemetry {
     int bench_fast_energy[PGR_GBL_BENCH_MAX], bench_fast_ms[PGR_GBL_BENCH_MAX];
     int bench_charge_type[PGR_GBL_BENCH_MAX], bench_charge_power[PGR_GBL_BENCH_MAX];
     int bench_charge_energy[PGR_GBL_BENCH_MAX], bench_charge_ms[PGR_GBL_BENCH_MAX];
+    // Species dex ids for the offline matchup card / hints (0 = unknown).
+    int active_dex, foe_dex;
 };
 
 // Installs the read-only VNext observers if needed (without enabling Smart battling) and

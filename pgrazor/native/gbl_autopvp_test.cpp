@@ -226,10 +226,35 @@ int main() {
     assert(last_action == pgr_gbl::Action::CLAIM_REWARD && last_action_token == 103);
     assert(report_count >= 1 && last_report == 0);
 
-    // OFF cancels and drops everything.
+    // OFF cancels and drops everything, and clears the stale session token/latches.
+    fake_host_stopping = false;
+    {
+        std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+        pgr_gbl::g_ui_hub_attempts = 2;
+        pgr_gbl::g_ui_league_clicks = 3;
+        pgr_gbl::g_ui_party_clicks = 3;
+        pgr_gbl::g_league_no_panels_streak = 2;
+        pgr_gbl::g_party_widget = reinterpret_cast<const void *>(static_cast<uintptr_t>(0x99));
+    }
     pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 103);
     assert(pgr_gbl::mode() == pgr_gbl::Mode::OFF);
+    assert(pgr_gbl::session_token() == 0);
     assert(!pgr_gbl::deliver_action(pgr_gbl::Action::CLAIM_REWARD, 103));
+    assert(!pgr_gbl::token_current(103));
+    {
+        std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+        assert(pgr_gbl::g_ui_hub_attempts == 0);
+        assert(pgr_gbl::g_ui_league_clicks == 0);
+        assert(pgr_gbl::g_ui_party_clicks == 0);
+        assert(pgr_gbl::g_league_no_panels_streak == 0);
+        assert(pgr_gbl::g_party_widget == nullptr);
+        assert(pgr_gbl::g_ui_stage == "idle");
+    }
+    // Restart after Stop/Map: a new session can drive the UI again with a fresh token.
+    pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 104);
+    assert(pgr_gbl::mode() == pgr_gbl::Mode::AUTO_WIN);
+    assert(pgr_gbl::session_token() == 104);
+    pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 104);
     assert(pgr_gbl::last_telemetry().valid);
 
     // --- Null/unloaded managed object guards --------------------------------------------
@@ -342,6 +367,21 @@ int main() {
         chosen = pgr_gbl::choose_action(t, true, true, m, now, false, false,
                                         cooldown, why, shield_why);
         assert(chosen == pgr_gbl::Action::TAP_FAST);
+        // Tanking (want_win=false) must still choose QUIT_MATCH and never charge from the
+        // new overfarm/headroom telemetry.
+        {
+            pgr_gbl::Telemetry tank = t;
+            tank.valid = true;
+            tank.combat_active = true;
+            tank.energy = 100;
+            tank.active_charge_energy[0] = 35;
+            tank.active_charge_energy[1] = 55;
+            pgr_gbl::MatchState fresh{};
+            fresh.started = now - 1000;
+            chosen = pgr_gbl::choose_action(tank, false, true, fresh, now, false, false,
+                                            cooldown, why, shield_why);
+            assert(chosen == pgr_gbl::Action::QUIT_MATCH);
+        }
         // kPvp keep-shield choice (0) answers the prompt with SHIELD_NO.
         pgr_gbl::Telemetry keep = t;
         keep.valid = true;
@@ -389,6 +429,35 @@ int main() {
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
         assert(pgr_gbl::g_ui_league_clicks == 0);
 
+        // Party confirm retry budget resets on timeout and on widget/league changes.
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+            pgr_gbl::reset_party_click_budget_locked();
+            pgr_gbl::g_ui_party_clicks = 3;
+            pgr_gbl::g_ui_party_clicked = 2000;
+            pgr_gbl::prune_party_click_state_locked(4000);
+            assert(pgr_gbl::g_ui_party_clicks == 3);
+            pgr_gbl::prune_party_click_state_locked(2000 + pgr_gbl::kPartyClickRetryWindowMs + 1);
+            assert(pgr_gbl::g_ui_party_clicks == 0 && pgr_gbl::g_ui_party_clicked == 0);
+            // Widget/league change drops the budget immediately.
+            pgr_gbl::g_party_widget = reinterpret_cast<const void *>(static_cast<uintptr_t>(0x1111));
+            pgr_gbl::g_party_league_id = 1500;
+            pgr_gbl::g_ui_party_clicks = 3;
+            pgr_gbl::g_ui_party_clicked = 5000;
+            assert(pgr_gbl::note_party_context_locked(
+                reinterpret_cast<const void *>(static_cast<uintptr_t>(0x2222)), 1500));
+            assert(pgr_gbl::g_ui_party_clicks == 0 && pgr_gbl::g_ui_party_clicked == 0);
+            assert(!pgr_gbl::note_party_context_locked(
+                reinterpret_cast<const void *>(static_cast<uintptr_t>(0x2222)), 1500));
+            // League change also drops the budget.
+            pgr_gbl::g_ui_party_clicks = 3;
+            pgr_gbl::g_ui_party_clicked = 5100;
+            assert(pgr_gbl::note_party_context_locked(
+                reinterpret_cast<const void *>(static_cast<uintptr_t>(0x2222)), 2500));
+            assert(pgr_gbl::g_ui_party_clicks == 0 && pgr_gbl::g_ui_party_clicked == 0);
+            pgr_gbl::reset_party_state_locked();
+        }
+
         // Party rank state survives a single-tick widget flicker, then clears after grace.
         pgr_gbl::g_party_widget = reinterpret_cast<const void *>(static_cast<uintptr_t>(0x1234));
         pgr_gbl::g_party_rank_done = true;
@@ -403,6 +472,32 @@ int main() {
         assert(pgr_gbl::g_party_widget == nullptr);
         assert(!pgr_gbl::g_party_rank_done);
         assert(pgr_gbl::g_party_league_id == 0);
+        pgr_gbl::clear_ui_stage_locked();
+    }
+
+    // --- AUTO disabled-league fallback: bounded scroll retries, then hub re-entry --------
+    {
+        pgr_gbl::clear_ui_stage_locked();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+            // All panels locked/disabled -> scroll retry plan, never a click on a disabled panel.
+            pgr_gbl::g_league_scroll_attempts = 0;
+            auto plan = pgr_gbl::plan_league_no_panels_locked(10000, 3, 3);
+            assert(plan.scroll && !plan.hub_retry && plan.reset_clicks);
+            assert(std::strcmp(plan.stage, "league_no_open_scroll") == 0);
+            // Same-millisecond retries are throttled (no spin).
+            plan = pgr_gbl::plan_league_no_panels_locked(10100, 3, 3);
+            assert(!plan.scroll && !plan.hub_retry);
+            // Second retry, then the bounded hub-navigation fallback.
+            plan = pgr_gbl::plan_league_no_panels_locked(10000 + pgr_gbl::kLeagueNoPanelsMinGapMs + 1, 3, 3);
+            assert(plan.scroll);
+            plan = pgr_gbl::plan_league_no_panels_locked(10000 + 2 * (pgr_gbl::kLeagueNoPanelsMinGapMs + 1), 3, 3);
+            assert(plan.hub_retry && !plan.scroll && std::strcmp(plan.stage, "league_hub_retry") == 0);
+            assert(pgr_gbl::g_league_no_panels_streak == 0 && pgr_gbl::g_league_scroll_attempts == 0);
+            // Open panels are never treated as the disabled fallback.
+            plan = pgr_gbl::plan_league_no_panels_locked(90000, 3, 2);
+            assert(!plan.scroll && !plan.hub_retry && std::strcmp(plan.stage, "league_no_panels") == 0);
+        }
         pgr_gbl::clear_ui_stage_locked();
     }
 
@@ -486,6 +581,83 @@ int main() {
         assert(ended_action == int(pgr_gbl::Action::CLAIM_REWARD));
         assert(!pgr_gbl::take_match_end(&ended_action));
         fake_host_stopping = false;
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- Offline matchup card JSON, foe fast-move count, catch hint and overfarm -------
+    {
+        pgr_gbl::reset_for_test();
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 90;
+        telemetry.max_hp = 120;
+        telemetry.energy = 100;
+        telemetry.shields = 1;
+        telemetry.active_dex = 6;
+        telemetry.active_type[0] = 10;  // fire
+        telemetry.active_type[1] = 3;   // flying
+        telemetry.active_fast_type = 10;
+        telemetry.active_fast_power = 10;
+        telemetry.active_fast_energy = 8;
+        telemetry.active_charge_type[0] = 10;
+        telemetry.active_charge_power[0] = 55;
+        telemetry.active_charge_energy[0] = 35;
+        telemetry.active_charge_type[1] = 3;
+        telemetry.active_charge_power[1] = 80;
+        telemetry.active_charge_energy[1] = 55;
+        telemetry.foe_dex = 9;
+        telemetry.foe_type[0] = 11;  // water
+        telemetry.foe_hp = 80;
+        telemetry.foe_max_hp = 100;
+        telemetry.foe_energy = 20;
+        telemetry.foe_shields = 1;
+        telemetry.foe_fast_type = 11;
+        telemetry.foe_fast_power = 12;
+        telemetry.foe_fast_energy = 10;
+        telemetry.foe_charge_type[0] = 11;
+        telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 50;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 301);
+        pgr_gbl::tick(1, nullptr);  // latch the match
+        assert(pgr_gbl::match_active());
+        sleep_ms(110);
+        pgr_gbl::tick(1, nullptr);  // first energy sample (20)
+        // Foe gained two fast moves (20 -> 40), one fast move (10 energy) from the 50 cost.
+        sleep_ms(110);
+        telemetry.foe_energy = 40;
+        telemetry.energy = 60;
+        pgr_gbl::tick(1, nullptr);
+        const pgr_gbl::Telemetry seen = pgr_gbl::last_telemetry();
+        assert(seen.foe_fast_count == 2);
+        assert(seen.catch_state == 2 && seen.catch_fast_to_charge == 1);
+        assert(seen.overfarm_headroom == 60 - 35);
+        const std::string json = pgr_gbl::matchup_json();
+        assert(json.find("\"inBattle\":1") != std::string::npos);
+        assert(json.find("\"name\":\"Charizard\"") != std::string::npos);
+        assert(json.find("\"name\":\"Blastoise\"") != std::string::npos);
+        assert(json.find("\"types\":[10,3]") != std::string::npos);
+        assert(json.find("\"moveCount\":2") != std::string::npos);
+        assert(json.find("\"catchState\":2") != std::string::npos);
+        // Foe energy reaches the charged cost: catch state becomes ready.
+        sleep_ms(110);
+        telemetry.foe_energy = 50;
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::last_telemetry().catch_state == 3);
+        assert(pgr_gbl::last_telemetry().catch_fast_to_charge == 0);
+        // A charged move spends foe energy and resets the count.
+        sleep_ms(110);
+        telemetry.foe_energy = 0;
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::last_telemetry().foe_fast_count == 0);
+        pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
         telemetry_valid = false;
         pgr_gbl::reset_for_test();
     }

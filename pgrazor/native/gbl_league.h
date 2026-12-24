@@ -315,6 +315,11 @@ struct TeamCandidate {
     int type[2] = {0, 0};
     int species_rank = 0;  // PvPoke meta position (1 = best, 0 = unranked)
     int iv_rank = 0;       // IV stat-product rank 1..4096 (0 = unknown)
+    int iv_attack = -1;    // IVs 0..15 (-1 = unknown)
+    int iv_defense = -1;
+    int iv_stamina = -1;
+    int charged_moves = 0;    // 0..2 known charged moves
+    bool charged_distinct = false;  // two different charged moves (bait + coverage)
     double pvp_score = 0;  // optional pre-computed PvP viability score
 };
 
@@ -323,6 +328,32 @@ inline void fill_pvp_ranks(TeamCandidate &c, bool shadow, int league, int attack
                            int stamina) {
     c.species_rank = pvp_species_position(c.species, shadow, league);
     c.iv_rank = pvp_iv_position(c.species, league, attack, defense, stamina);
+    c.iv_attack = attack;
+    c.iv_defense = defense;
+    c.iv_stamina = stamina;
+}
+
+// PvP IV role bonus. CP-capped leagues (Great 1500 / Ultra 2500) reward bulk: low Attack
+// gives a higher level under the cap, so Defense + Stamina carry more value than Attack.
+// Uncapped Master League rewards near-perfect 15/15/15 IVs. Returns 0..0.6.
+inline double iv_role_bonus(const TeamCandidate &c, const LeagueInfo &league) {
+    if (c.iv_attack < 0 || c.iv_defense < 0 || c.iv_stamina < 0) return 0.0;
+    const int a = std::max(0, std::min(15, c.iv_attack));
+    const int d = std::max(0, std::min(15, c.iv_defense));
+    const int s = std::max(0, std::min(15, c.iv_stamina));
+    if (league.cp_cap > 0) {
+        const double bulk = double(d + s) - double(a);  // -15 .. 30
+        return 0.6 * std::max(0.0, bulk) / 30.0;
+    }
+    return 0.6 * double(a + d + s) / 45.0;
+}
+
+// Second charged move bonus: a dual-move set enables bait + coverage and is scored higher
+// than a single-move set; distinct move ids add a small coverage bonus. Single-move sets keep
+// their existing score (no penalty) so the single-move fallback is preserved.
+inline double charged_move_bonus(const TeamCandidate &c) {
+    if (c.charged_moves < 2) return 0.0;
+    return 0.8 + (c.charged_distinct ? 0.2 : 0.0);
 }
 
 // Dynamic league eligibility: CP cap, Mega-form eligibility in Mega editions, and the active
@@ -368,7 +399,8 @@ inline double candidate_score(const TeamCandidate &c, const LeagueInfo &league) 
         cp_bonus = 0.05 * c.cp / double(league.cp_cap);
     }
     // Meta range is about 0..909, IV range is capped near 18: meta always wins ties.
-    return meta * 10.0 + iv + cp_bonus;
+    // IV role and second-move bonuses are small tie-breakers within the same meta rank.
+    return meta * 10.0 + iv + cp_bonus + iv_role_bonus(c, league) + charged_move_bonus(c);
 }
 
 // Fills out[] with candidate indexes sorted by score (best first), filtered by league rules.

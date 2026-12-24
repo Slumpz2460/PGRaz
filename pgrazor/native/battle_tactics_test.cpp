@@ -163,6 +163,78 @@ int main() {
         check(choose_shield(half, grunt, mid, 1).use == 0, "last shield: only for a fainting hit");
     }
 
+    // Overfarm windows: with enough energy for a back-to-back charge, apply pressure with the
+    // harder ready move against shields; with shields gone, do not hold a super-effective
+    // move when the energy is overfarmed; tanking/unknown paths stay unchanged.
+    {
+        Side foe = side(FIRE, 0, 500); foe.shields = 2;
+        Side over = side(WATER, 0, 150); over.energy = 100;
+        const Move cheap = move(WATER, 40, 35), big = move(WATER, 110, 55);
+        Option o[2] = {{cheap, true}, {big, true}};
+        Choice c = choose_charge(kPvp, o, 2, over, foe);
+        check(c.index == 1 && std::string(c.why) == "overfarm pressure", "overfarm fires harder move with a follow-up ready");
+        over.energy = 60;
+        c = choose_charge(kPvp, o, 2, over, foe);
+        check(c.index == 0 && std::string(c.why) == "bait a shield", "bait kept when not overfarmed");
+        check(overfarm_headroom_energy(100, (const int[2]){35, 55}, 2) == 65,
+              "overfarm headroom uses cheapest cost");
+        // Type-advantage saving branch: super-effective ready move fires when overfarmed.
+        Side no_shields = side(FIRE, 0, 500); no_shields.shields = 0;
+        Side mid = side(WATER, 0, 150); mid.energy = 70;
+        const Move low = move(WATER, 65, 35), high = move(WATER, 140, 60);
+        Option save[2] = {{low, true}, {high, false}};
+        Choice sc = choose_charge(kPvp, save, 2, mid, no_shields);
+        check(sc.index == 0 && std::string(sc.why) == "most damage per energy",
+              "overfarm fires super-effective ready move instead of saving");
+        // Same situation without type advantage still saves for the stronger move.
+        Side neutral = side(WATER, 0, 500); neutral.shields = 0;
+        sc = choose_charge(kPvp, save, 2, mid, neutral);
+        check(sc.index == -1 && std::string(sc.why) == "saving for the stronger one",
+              "no overfarm hold when the ready move is not super effective");
+    }
+
+    // Move counting and catch hint: read-only foe energy tracking against offline costs.
+    {
+        MoveTracker tracker;
+        tracker.observe(0, 8);
+        tracker.observe(16, 8);
+        check(tracker.fast_count == 2, "tracker counts foe fast moves from energy gain");
+        CatchHint h = catch_hint(tracker, 16, 8, 40, 55);
+        check(h.next_cost == 40 && h.fast_moves_to_charge == 3 && !h.catch_swap &&
+              std::string(h.why) == "building", "catch hint counts moves to cheapest charge");
+        h = catch_hint(tracker, 32, 8, 40, 55);
+        check(h.fast_moves_to_charge == 1 && h.catch_swap &&
+              std::string(h.why) == "catch_swap_next_fast", "catch swap hint one fast move out");
+        h = catch_hint(tracker, 40, 8, 40, 55);
+        check(h.fast_moves_to_charge == 0 && !h.catch_swap && std::string(h.why) == "charge_ready",
+              "catch hint reports ready charge");
+        tracker.observe(0, 8);
+        check(tracker.fast_count == 0, "tracker resets after the foe spends energy");
+    }
+
+    // Shield discipline: discount early low-energy bait, protect a sweeper with the last shield.
+    {
+        Side tank = side(FIRE, 0, 2000, 200, 300);
+        const Move bait = move(GRASS, 20, 35);
+        Side grunt = side(GRASS, 0, 120);
+        ShieldChoice bc = choose_shield(tank, grunt, bait, 2);
+        check(bc.use == 0 && std::string(bc.why) == "bait move", "low-energy bait is not shielded");
+        // A lethal cheap hit still shields (fainting check wins over bait discount).
+        Side almost_dead = side(FIRE, 0, 40, 200, 300);
+        const Move heavy_bait = move(GRASS, 200, 35);
+        check(choose_shield(almost_dead, grunt, heavy_bait, 2).use == 1, "lethal bait hit still shields");
+        // Last shield protects a sweeper from a big hit, but not a low-energy non-sweeper.
+        Side half = side(NORMAL, 0, 200, 200, 150);
+        const Move mid = move(GRASS, 120, 50);
+        const double hit = damage(mid, grunt, half);
+        half.hp = int(hit * 1.5); half.energy = 60;
+        ShieldChoice sc = choose_shield(half, grunt, mid, 1);
+        check(sc.use == 1 && std::string(sc.why) == "protect sweeper", "last shield protects sweeper");
+        half.energy = 0;
+        sc = choose_shield(half, grunt, mid, 1);
+        check(sc.use == 0 && std::string(sc.why) == "can take it", "last shield kept for non-sweeper");
+    }
+
     // Dodges: fast attacks never, small charged hits never, big charged hits yes.
     {
         Side mine = side(WATER, 0, 150);

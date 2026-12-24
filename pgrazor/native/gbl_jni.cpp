@@ -396,6 +396,28 @@ jstring JNICALL native_get_gbl_status_json(JNIEnv *env, jclass) {
     return nullptr;
 }
 
+jstring native_get_gbl_matchup_json_impl(JNIEnv *env) {
+    if (!env) return nullptr;
+    clear_pending(env);
+    const char *raw = pgr_gbl::matchup_json();
+    const std::string out_text = raw ? raw : "{}";
+    jstring out = env->NewStringUTF(out_text.c_str());
+    if (!out) clear_pending(env);
+    return out;
+}
+
+jstring JNICALL native_get_gbl_matchup_json(JNIEnv *env, jclass) {
+    try {
+        return native_get_gbl_matchup_json_impl(env);
+    } catch (const std::exception &error) {
+        disarm_after_fault("matchup_json", error.what());
+    } catch (...) {
+        disarm_after_fault("matchup_json", "unknown exception");
+    }
+    if (env) clear_pending(env);
+    return nullptr;
+}
+
 void native_set_gbl_shield_policy_impl(jboolean enabled) {
     pgr_gbl::set_shield_policy(enabled == JNI_TRUE);
 }
@@ -423,6 +445,8 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void *>(&native_stop_gbl_batch)},
     {const_cast<char *>("nativeGetGblStatusJson"), const_cast<char *>("()Ljava/lang/String;"),
      reinterpret_cast<void *>(&native_get_gbl_status_json)},
+    {const_cast<char *>("nativeGetGblMatchupJson"), const_cast<char *>("()Ljava/lang/String;"),
+     reinterpret_cast<void *>(&native_get_gbl_matchup_json)},
     {const_cast<char *>("nativeSetGblShieldPolicy"), const_cast<char *>("(Z)V"),
      reinterpret_cast<void *>(&native_set_gbl_shield_policy)},
 };

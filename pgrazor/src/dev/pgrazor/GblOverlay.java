@@ -1,39 +1,128 @@
 package dev.pgrazor;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Compact floating GBL control box: session wins/losses plus live toggles for auto-battle,
- * shield policy, tanking, pause/resume and hide. The hide button and the Automation -> GBL
- * settings switch share the same persisted preference through {@link GblActionBridge}.
+ * shield policy, tanking, pause/resume, matchup card and hide. The hide button and the
+ * Automation -> GBL settings switch share the same persisted preference through
+ * {@link GblActionBridge}.
+ *
+ * <p>The header toggle collapses the box to a tight W/L chip (tap the chip to expand back).
+ * While expanded and the matchup card is enabled, a small translucent PokeBattle-style card
+ * shows the live active/opponent species, types, HP and move bars from the read-only native
+ * telemetry. All lookups are offline (bundled assets); the card never changes combat,
+ * shield or AutoWin decisions. The view sits inside the game's own window, has wrap-content
+ * bounds and its card is not clickable, so touches outside the controls reach the battle.
  */
 final class GblOverlay extends LinearLayout {
+    private static final Bitmap MISSING = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8);
+    private static final int EXPANDED_WIDTH_DP = 196;
+
+    /** HoloPokemonType 1..18 (explicit enum/index mapping) with type colors and icon assets. */
+    private enum PogoType {
+        UNKNOWN(0, "unknown", 0xff5A6570),
+        NORMAL(1, "normal", 0xffA8A878),
+        FIGHTING(2, "fighting", 0xffC03028),
+        FLYING(3, "flying", 0xffA890F0),
+        POISON(4, "poison", 0xffA040A0),
+        GROUND(5, "ground", 0xffE0C068),
+        ROCK(6, "rock", 0xffB8A038),
+        BUG(7, "bug", 0xffA8B820),
+        GHOST(8, "ghost", 0xff705898),
+        STEEL(9, "steel", 0xffB8B8D0),
+        FIRE(10, "fire", 0xffF08030),
+        WATER(11, "water", 0xff6890F0),
+        GRASS(12, "grass", 0xff78C850),
+        ELECTRIC(13, "electric", 0xffF8D030),
+        PSYCHIC(14, "psychic", 0xffF85888),
+        ICE(15, "ice", 0xff98D8D8),
+        DRAGON(16, "dragon", 0xff7038F8),
+        DARK(17, "dark", 0xff705848),
+        FAIRY(18, "fairy", 0xffEE99AC);
+
+        final int id;
+        final String key;
+        final int color;
+        final ColorFilter filter;
+
+        PogoType(int id, String key, int color) {
+            this.id = id;
+            this.key = key;
+            this.color = color;
+            this.filter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+        }
+
+        static PogoType of(int id) {
+            for (PogoType t : values()) if (t.id == id) return t;
+            return UNKNOWN;
+        }
+
+        boolean known() { return id >= 1 && id <= 18; }
+
+        String badgeAsset() { return known() ? "type-" + id + ".png" : ""; }
+    }
+
     private final Activity activity;
-    private final TextView title, close, score, leagues, autoValue, shieldValue, tankValue, pauseValue;
-    private final LinearLayout autoRow, shieldRow, tankRow, pauseRow;
+    private final LinearLayout header, bodyContainer;
+    private final TextView title, collapseToggle, close, score, leagues, collapsedChip;
+    private final TextView autoValue, shieldValue, tankValue, pauseValue, matchupValue;
+    private final LinearLayout autoRow, shieldRow, tankRow, pauseRow, matchupRow;
     private final List<TextView> bodyLabels = new ArrayList<>();
+    private final MatchupCardView matchupCard;
+    private final LruCache<String, Bitmap> iconCache = new LruCache<>(2 * 1024 * 1024) {
+        @Override protected int sizeOf(String key, Bitmap value) {
+            return value == MISSING ? 1 : value.getAllocationByteCount();
+        }
+    };
+    private boolean collapsed;
+    private boolean battleWasActive;
+    private boolean manualExpandThisBattle;
+    private long lastMatchupPollMs;
 
     GblOverlay(Activity activity) {
         super(activity);
         this.activity = activity;
         setOrientation(VERTICAL);
-        int pad = SettingsUi.dp(activity, 9);
-        setPadding(pad, pad - SettingsUi.dp(activity, 2), pad - SettingsUi.dp(activity, 2), pad);
         setElevation(SettingsUi.dp(activity, 8));
+        collapsed = GblActionBridge.overlayCollapsed();
 
-        LinearLayout header = new LinearLayout(activity);
+        header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         title = SettingsUi.text(activity, "GBL W/L", (int) Theme.TYPE_MICRO, Theme.accent());
         title.setTypeface(Theme.medium());
         title.setLetterSpacing(0.06f);
         header.addView(title, new LayoutParams(0, -2, 1f));
+        collapseToggle = SettingsUi.text(activity, "-", (int) Theme.TYPE_SECTION, Theme.muted());
+        collapseToggle.setGravity(Gravity.CENTER);
+        collapseToggle.setContentDescription("Collapse GBL overlay");
+        collapseToggle.setBackground(SettingsUi.pressable(activity));
+        collapseToggle.setClickable(true);
+        collapseToggle.setFocusable(true);
+        collapseToggle.setOnClickListener(v -> setCollapsedState(!collapsed, true));
+        header.addView(collapseToggle, new LayoutParams(SettingsUi.dp(activity, 30), SettingsUi.dp(activity, 30)));
         close = SettingsUi.text(activity, "×", (int) Theme.TYPE_SECTION, Theme.muted());
         close.setGravity(Gravity.CENTER);
         close.setContentDescription("Hide GBL overlay");
@@ -47,41 +136,66 @@ final class GblOverlay extends LinearLayout {
         header.addView(close, new LayoutParams(SettingsUi.dp(activity, 32), SettingsUi.dp(activity, 32)));
         addView(header);
 
+        bodyContainer = new LinearLayout(activity);
+        bodyContainer.setOrientation(VERTICAL);
+
         score = SettingsUi.text(activity, "W 0  ·  L 0", (int) Theme.TYPE_BODY, Theme.ink());
         score.setTypeface(Theme.mono());
         score.setPadding(0, SettingsUi.dp(activity, 2), 0, SettingsUi.dp(activity, 4));
-        addView(score);
+        bodyContainer.addView(score);
 
         leagues = SettingsUi.text(activity, "", (int) Theme.TYPE_MICRO, Theme.muted());
         leagues.setMaxLines(2);
         leagues.setPadding(0, 0, 0, SettingsUi.dp(activity, 4));
-        addView(leagues);
+        bodyContainer.addView(leagues);
 
-        autoRow = toggleRow("Auto-battle", () -> {
+        autoRow = toggleRow(bodyContainer, "Auto-battle", () -> {
             GblActionBridge.setAutoBattle(!GblActionBridge.running());
             refreshState();
         });
         autoValue = (TextView) autoRow.getChildAt(1);
-        shieldRow = toggleRow("Shield policy", () -> {
+        shieldRow = toggleRow(bodyContainer, "Shield policy", () -> {
             GblActionBridge.setShieldPolicy(!GblActionBridge.shieldPolicy());
             refreshState();
         });
         shieldValue = (TextView) shieldRow.getChildAt(1);
-        tankRow = toggleRow("Tanking", () -> {
+        tankRow = toggleRow(bodyContainer, "Tanking", () -> {
             GblActionBridge.setTanking(!GblActionBridge.tanking());
             refreshState();
         });
         tankValue = (TextView) tankRow.getChildAt(1);
-        pauseRow = toggleRow("Pause", () -> {
+        pauseRow = toggleRow(bodyContainer, "Pause", () -> {
             GblActionBridge.setPaused(!GblActionBridge.paused());
             refreshState();
         });
         pauseValue = (TextView) pauseRow.getChildAt(1);
+        matchupRow = toggleRow(bodyContainer, "Matchup card", () -> {
+            GblActionBridge.setMatchupCardEnabled(!GblActionBridge.matchupCardEnabled());
+            refreshState();
+        });
+        matchupValue = (TextView) matchupRow.getChildAt(1);
 
-        applyTheme();
+        matchupCard = new MatchupCardView(activity);
+        matchupCard.setVisibility(View.GONE);
+        bodyContainer.addView(matchupCard, new LayoutParams(-1, SettingsUi.dp(activity, 98)));
+        addView(bodyContainer, new LayoutParams(-1, -2));
+
+        collapsedChip = SettingsUi.text(activity, "W 0  ·  L 0", (int) Theme.TYPE_MICRO, Theme.ink());
+        collapsedChip.setTypeface(Theme.mono());
+        collapsedChip.setGravity(Gravity.CENTER);
+        collapsedChip.setContentDescription("Expand GBL overlay");
+        collapsedChip.setClickable(true);
+        collapsedChip.setFocusable(true);
+        collapsedChip.setPadding(SettingsUi.dp(activity, 10), SettingsUi.dp(activity, 4),
+            SettingsUi.dp(activity, 10), SettingsUi.dp(activity, 4));
+        collapsedChip.setOnClickListener(v -> setCollapsedState(false, true));
+        collapsedChip.setVisibility(View.GONE);
+        addView(collapsedChip, new LayoutParams(-2, -2));
+
+        applyCollapsedState();
     }
 
-    private LinearLayout toggleRow(String label, Runnable action) {
+    private LinearLayout toggleRow(LinearLayout parent, String label, Runnable action) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(SettingsUi.dp(activity, 36));
@@ -99,14 +213,45 @@ final class GblOverlay extends LinearLayout {
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(v -> action.run());
-        addView(row);
+        parent.addView(row);
         return row;
+    }
+
+    private void setCollapsedState(boolean want, boolean manual) {
+        if (manual) {
+            GblActionBridge.setOverlayCollapsed(want);
+            if (!want && battleWasActive) manualExpandThisBattle = true;
+            if (want) manualExpandThisBattle = false;
+        }
+        collapsed = want;
+        lastMatchupPollMs = 0;
+        applyCollapsedState();
+    }
+
+    /** Applies the collapsed/expanded layout, tight root width and themed chrome. */
+    private void applyCollapsedState() {
+        title.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        bodyContainer.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        collapsedChip.setVisibility(collapsed ? View.VISIBLE : View.GONE);
+        collapseToggle.setText(collapsed ? "v" : "-");
+        collapseToggle.setContentDescription(collapsed ? "Expand GBL overlay" : "Collapse GBL overlay");
+        android.view.ViewGroup.LayoutParams lp = getLayoutParams();
+        if (lp instanceof android.widget.FrameLayout.LayoutParams) {
+            int wantWidth = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
+            if (lp.width != wantWidth) {
+                lp.width = wantWidth;
+                setLayoutParams(lp);
+            }
+        }
+        applyTheme();
     }
 
     private void refreshState() {
         int[] winsLosses = GblActionBridge.winsLosses();
         String scoreText = String.format(Locale.US, "W %d  ·  L %d", winsLosses[0], winsLosses[1]);
         if (!scoreText.contentEquals(score.getText())) score.setText(scoreText);
+        String chipText = String.format(Locale.US, "W %d · L %d", winsLosses[0], winsLosses[1]);
+        if (!chipText.contentEquals(collapsedChip.getText())) collapsedChip.setText(chipText);
         String leagueText = GblActionBridge.leagueSummary();
         String tabText = GblActionBridge.leagueTabLabel();
         if (!tabText.isEmpty()) {
@@ -118,12 +263,15 @@ final class GblOverlay extends LinearLayout {
         boolean paused = GblActionBridge.paused();
         boolean shield = GblActionBridge.shieldPolicy();
         boolean tank = GblActionBridge.tanking();
+        boolean card = GblActionBridge.matchupCardEnabled();
         setPill(autoValue, running && !paused ? "ON" : "OFF", running && !paused);
         setPill(shieldValue, shield ? "ON" : "OFF", shield);
         setPill(tankValue, tank ? "ON" : "OFF", tank);
         setPill(pauseValue, paused ? "PAUSED" : "RUNNING", paused);
+        setPill(matchupValue, card ? "ON" : "OFF", card);
         title.setContentDescription("GBL overlay. Session wins " + winsLosses[0]
             + ", losses " + winsLosses[1] + ".");
+        refreshMatchupCard();
     }
 
     private void setPill(TextView value, String text, boolean active) {
@@ -138,20 +286,300 @@ final class GblOverlay extends LinearLayout {
         boolean show = gate && GblActionBridge.overlayEnabled() && GblActionBridge.running();
         int wanted = show ? View.VISIBLE : View.GONE;
         if (getVisibility() != wanted) setVisibility(wanted);
-        if (show) refreshState();
+        if (!show) {
+            battleWasActive = false;
+            manualExpandThisBattle = false;
+            return;
+        }
+        // Auto-collapse once when entering a live battle gate; a manual expand during the
+        // same battle is never overridden until the battle ends.
+        boolean battle = GblActionBridge.inBattle();
+        if (battle && !battleWasActive && !manualExpandThisBattle && !collapsed) {
+            setCollapsedState(true, false);
+        }
+        if (!battle) manualExpandThisBattle = false;
+        battleWasActive = battle;
+        refreshState();
+    }
+
+    private void refreshMatchupCard() {
+        boolean showCard = !collapsed && GblActionBridge.matchupCardEnabled();
+        if (!showCard) {
+            if (matchupCard.getVisibility() != View.GONE) matchupCard.setVisibility(View.GONE);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastMatchupPollMs < 250 && matchupCard.hasData()) {
+            if (matchupCard.getVisibility() != View.VISIBLE) matchupCard.setVisibility(View.VISIBLE);
+            return;
+        }
+        lastMatchupPollMs = now;
+        boolean shown = matchupCard.update(GblActionBridge.matchupJson());
+        matchupCard.setVisibility(shown ? View.VISIBLE : View.GONE);
+    }
+
+    Bitmap icon(String name) {
+        if (name == null || name.isEmpty() || activity == null) return null;
+        String path = "pgrazor/map-icons/" + name;
+        Bitmap cached = iconCache.get(path);
+        if (cached != null) return cached == MISSING ? null : cached;
+        Bitmap bitmap = null;
+        try (InputStream in = PgAssets.open(activity, path)) {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inScaled = false;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            bitmap = BitmapFactory.decodeStream(in, null, opts);
+        } catch (Throwable ignored) {
+            bitmap = null;
+        }
+        iconCache.put(path, bitmap != null ? bitmap : MISSING);
+        return bitmap;
     }
 
     void applyTheme() {
         setBackground(SettingsUi.shape(activity, Theme.surface(), 12, Theme.border()));
+        int padH = SettingsUi.dp(activity, collapsed ? 7 : 9);
+        int padTop = SettingsUi.dp(activity, collapsed ? 4 : 7);
+        int padBottom = SettingsUi.dp(activity, collapsed ? 5 : 9);
+        setPadding(padH, padTop, padH, padBottom);
         title.setTextColor(Theme.accent());
         close.setTextColor(Theme.muted());
         close.setBackground(SettingsUi.pressable(activity));
+        collapseToggle.setTextColor(collapsed ? Theme.accent() : Theme.muted());
+        collapseToggle.setBackground(SettingsUi.pressable(activity));
         score.setTextColor(Theme.ink());
         leagues.setTextColor(Theme.muted());
+        collapsedChip.setTextColor(Theme.ink());
+        collapsedChip.setBackground(SettingsUi.ripple(
+            SettingsUi.shape(activity, Theme.accentSoft(), 8, Theme.accent())));
         for (TextView label : bodyLabels) label.setTextColor(Theme.ink());
-        for (LinearLayout row : new LinearLayout[]{autoRow, shieldRow, tankRow, pauseRow}) {
+        for (LinearLayout row : new LinearLayout[]{autoRow, shieldRow, tankRow, pauseRow, matchupRow}) {
             row.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, Theme.raised(), 8)));
         }
+        matchupCard.invalidate();
         refreshState();
+    }
+
+    /**
+     * Compact translucent PokeBattle-style matchup card drawn from the read-only telemetry JSON.
+     * It is non-clickable so combat taps pass through to the game.
+     */
+    private final class MatchupCardView extends View {
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final RectF rect = new RectF();
+        private final Rect src = new Rect();
+        private final TextPaint measurePaint = new TextPaint();
+        private boolean valid;
+        private String activeName = "", foeName = "";
+        private int activeType0, activeType1, foeType0, foeType1;
+        private int activeHp, activeMaxHp, foeHp, foeMaxHp;
+        private final int[][] activeMoves = new int[3][3];
+        private final int[][] foeMoves = new int[3][3];
+        private int moveCount, headroom, catchState;
+        private String lastLoggedKey = "";
+        private long lastLogMs;
+
+        MatchupCardView(Activity context) {
+            super(context);
+            textPaint.setTypeface(Theme.medium());
+            textPaint.setTextSize(SettingsUi.dp(context, 10));
+            subPaint.setTypeface(Theme.mono());
+            subPaint.setTextSize(SettingsUi.dp(context, 8.5f));
+            measurePaint.set(textPaint);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(Math.max(1, SettingsUi.dp(context, 1)));
+            barPaint.setStyle(Paint.Style.FILL);
+            setClickable(false);
+            setFocusable(false);
+        }
+
+        boolean hasData() { return valid; }
+
+        boolean update(String json) {
+            boolean ok = false;
+            try {
+                JSONObject o = new JSONObject(json == null ? "{}" : json);
+                ok = o.optInt("valid", 0) != 0 && o.optInt("inBattle", 0) != 0;
+                JSONObject a = o.optJSONObject("active");
+                JSONObject f = o.optJSONObject("foe");
+                if (ok && a != null && f != null) {
+                    activeName = a.optString("name", "");
+                    foeName = f.optString("name", "");
+                    int[] at = typesOf(a.optJSONArray("types"));
+                    int[] ft = typesOf(f.optJSONArray("types"));
+                    activeType0 = at[0]; activeType1 = at[1];
+                    foeType0 = ft[0]; foeType1 = ft[1];
+                    activeHp = a.optInt("hp", 0); activeMaxHp = a.optInt("maxHp", 0);
+                    foeHp = f.optInt("hp", 0); foeMaxHp = f.optInt("maxHp", 0);
+                    readMoves(a, activeMoves);
+                    readMoves(f, foeMoves);
+                    moveCount = o.optInt("moveCount", 0);
+                    headroom = o.optInt("headroom", 0);
+                    catchState = o.optInt("catchState", 0);
+                }
+            } catch (Throwable ignored) {
+                ok = false;
+            }
+            valid = ok;
+            if (valid) {
+                setContentDescription("Matchup card. " + activeName + " against " + foeName + ".");
+                String key = activeName + "|" + foeName + "|" + moveCount + "|" + catchState;
+                long now = System.currentTimeMillis();
+                if (!key.equals(lastLoggedKey) && now - lastLogMs >= 1000) {
+                    lastLoggedKey = key;
+                    lastLogMs = now;
+                    android.util.Log.i("PGRazorGBL", "op=MatchupCard active=" + activeName
+                        + " foe=" + foeName + " moves=" + moveCount + " catchState=" + catchState);
+                }
+                invalidate();
+            } else {
+                setContentDescription("Matchup card unavailable");
+            }
+            return valid;
+        }
+
+        private int[] typesOf(JSONArray array) {
+            int[] out = {0, 0};
+            if (array == null) return out;
+            out[0] = array.optInt(0, 0);
+            out[1] = array.optInt(1, 0);
+            return out;
+        }
+
+        private void readMoves(JSONObject side, int[][] out) {
+            for (int i = 0; i < 3; ++i) out[i] = new int[]{0, 0, 0};
+            JSONObject fast = side.optJSONObject("fast");
+            if (fast != null) out[0] = new int[]{fast.optInt("type", 0), fast.optInt("power", 0), fast.optInt("energy", 0)};
+            JSONArray charged = side.optJSONArray("charged");
+            if (charged != null) {
+                for (int i = 0; i < 2 && i < charged.length(); ++i) {
+                    JSONObject m = charged.optJSONObject(i);
+                    if (m == null) continue;
+                    out[i + 1] = new int[]{m.optInt("type", 0), m.optInt("power", 0), m.optInt("energy", 0)};
+                }
+            }
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = MeasureSpec.getSize(widthSpec);
+            if (w <= 0) w = SettingsUi.dp(activity, EXPANDED_WIDTH_DP - 18);
+            setMeasuredDimension(w, SettingsUi.dp(activity, 98));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!valid) return;
+            float w = getWidth(), h = getHeight();
+            float pad = SettingsUi.dp(activity, 8);
+            float radius = SettingsUi.dp(activity, 10);
+            // Translucent rounded background in the PokeBattle card style.
+            int surface = Theme.surface();
+            fillPaint.setColor((surface & 0x00ffffff) | 0xB8000000);
+            rect.set(0, 0, w, h);
+            canvas.drawRoundRect(rect, radius, radius, fillPaint);
+            strokePaint.setColor(Theme.border());
+            canvas.drawRoundRect(rect, radius, radius, strokePaint);
+
+            textPaint.setColor(Theme.ink());
+            subPaint.setColor(Theme.muted());
+            float y = pad;
+            y = drawSide(canvas, "FOE", foeName, foeType0, foeType1, foeHp, foeMaxHp, y, w, pad);
+            drawMoveSegments(canvas, foeMoves, y, pad, w - pad, SettingsUi.dp(activity, 7));
+            y += SettingsUi.dp(activity, 7) + SettingsUi.dp(activity, 8);
+            y = drawSide(canvas, "YOU", activeName, activeType0, activeType1, activeHp, activeMaxHp, y, w, pad);
+            drawMoveSegments(canvas, activeMoves, y, pad, w - pad, SettingsUi.dp(activity, 7));
+            y += SettingsUi.dp(activity, 7) + SettingsUi.dp(activity, 6);
+
+            String hint = "mv " + moveCount + "  +" + headroom;
+            if (catchState == 3) hint += "  foe charge ready";
+            else if (catchState == 2) hint += "  catch swap next fast";
+            else if (catchState == 1) hint += "  foe charging";
+            CharSequence clipped = TextUtils.ellipsize(hint, measurePaint, Math.max(0, w - 2 * pad), TextUtils.TruncateAt.END);
+            canvas.drawText(clipped, 0, clipped.length(), pad, y + SettingsUi.dp(activity, 8), subPaint);
+        }
+
+        private float drawSide(Canvas canvas, String tag, String name, int type0, int type1,
+                               int hp, int maxHp, float y, float w, float pad) {
+            float baseline = y + SettingsUi.dp(activity, 10);
+            float x = pad;
+            String label = tag + " ";
+            canvas.drawText(label, x, baseline, subPaint);
+            x += subPaint.measureText(label);
+            float right = w - pad;
+            String hpText = maxHp > 0 ? hp + "/" + maxHp : "?";
+            float hpWidth = subPaint.measureText(hpText);
+            float badgesWidth = SettingsUi.dp(activity, 12) + SettingsUi.dp(activity, 2);
+            int badgeCount = (PogoType.of(type0).known() ? 1 : 0) + (PogoType.of(type1).known() ? 1 : 0);
+            float maxName = right - x - hpWidth - SettingsUi.dp(activity, 4) - badgesWidth * badgeCount;
+            CharSequence shown = maxName > 0
+                ? TextUtils.ellipsize(name == null ? "" : name, measurePaint, maxName, TextUtils.TruncateAt.END)
+                : "";
+            canvas.drawText(shown, 0, shown.length(), x, baseline, textPaint);
+            x += measurePaint.measureText(shown, 0, shown.length()) + SettingsUi.dp(activity, 2);
+            x = drawBadge(canvas, type0, x, y);
+            drawBadge(canvas, type1, x, y);
+            canvas.drawText(hpText, right - hpWidth, baseline, subPaint);
+            float barTop = y + SettingsUi.dp(activity, 13);
+            drawHpBar(canvas, hp, maxHp, pad, w - pad, barTop, SettingsUi.dp(activity, 4));
+            return barTop + SettingsUi.dp(activity, 4) + SettingsUi.dp(activity, 5);
+        }
+
+        private float drawBadge(Canvas canvas, int typeId, float x, float y) {
+            PogoType type = PogoType.of(typeId);
+            if (!type.known()) return x;
+            float size = SettingsUi.dp(activity, 11);
+            Bitmap badge = icon(type.badgeAsset());
+            if (badge != null) {
+                src.set(0, 0, badge.getWidth(), badge.getHeight());
+                rect.set(x, y, x + size, y + size);
+                canvas.drawBitmap(badge, src, rect, badgePaint);
+            } else {
+                fillPaint.setColor(type.color);
+                rect.set(x, y + SettingsUi.dp(activity, 1), x + size, y + size - SettingsUi.dp(activity, 1));
+                canvas.drawRoundRect(rect, SettingsUi.dp(activity, 2), SettingsUi.dp(activity, 2), fillPaint);
+            }
+            return x + size + SettingsUi.dp(activity, 2);
+        }
+
+        private void drawHpBar(Canvas canvas, int hp, int maxHp, float left, float right, float top, float height) {
+            float radius = height / 2f;
+            fillPaint.setColor(Theme.raised());
+            rect.set(left, top, right, top + height);
+            canvas.drawRoundRect(rect, radius, radius, fillPaint);
+            float ratio = maxHp > 0 ? Math.max(0f, Math.min(1f, (float) hp / (float) maxHp)) : 0f;
+            if (ratio <= 0f) return;
+            fillPaint.setColor(ratio > 0.5f ? Theme.success() : ratio > 0.25f ? Theme.warn() : Theme.danger());
+            rect.set(left, top, left + (right - left) * ratio, top + height);
+            canvas.drawRoundRect(rect, radius, radius, fillPaint);
+        }
+
+        private void drawMoveSegments(Canvas canvas, int[][] moves, float top, float left, float right, float height) {
+            int count = 3;
+            float gap = SettingsUi.dp(activity, 3);
+            float width = (right - left - gap * (count - 1)) / count;
+            for (int i = 0; i < count; ++i) {
+                PogoType type = PogoType.of(moves[i][0]);
+                float l = left + i * (width + gap);
+                rect.set(l, top, l + width, top + height);
+                Bitmap segment = icon("bar_seg_" + (i + 1) + ".png");
+                if (segment != null) {
+                    src.set(0, 0, segment.getWidth(), segment.getHeight());
+                    barPaint.setColorFilter(type.filter);
+                    barPaint.setAlpha(type.known() ? 235 : 90);
+                    canvas.drawBitmap(segment, src, rect, barPaint);
+                    barPaint.setColorFilter(null);
+                    barPaint.setAlpha(255);
+                } else {
+                    // Safe fallback when the bar segment asset is missing.
+                    fillPaint.setColor(type.known() ? type.color : 0xff3A444E);
+                    canvas.drawRoundRect(rect, height / 2f, height / 2f, fillPaint);
+                }
+            }
+        }
     }
 }

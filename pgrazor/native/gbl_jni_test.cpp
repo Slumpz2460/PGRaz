@@ -89,6 +89,7 @@ bool token_current(uint64_t token) { return stub_mode_on && token == stub_token;
 void set_mode(Mode, uint64_t) noexcept {}
 void set_shield_policy(bool) {}
 void set_action_callback(ActionCallback, void *) {}
+const char *matchup_json() { return "{}"; }
 }  // namespace pgr_gbl
 
 bool pgr_gbl_start(const std::string &, const std::string &, const std::string &, int, int, int, uint64_t,

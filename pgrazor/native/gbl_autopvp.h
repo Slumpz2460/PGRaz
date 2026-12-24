@@ -94,6 +94,12 @@ struct Telemetry {
     int bench_charge_power[5] = {};
     int bench_charge_energy[5] = {};
     int bench_charge_ms[5] = {};
+    // Offline matchup-card / hint fields (read-only, never used to change combat actions).
+    int active_dex = 0, foe_dex = 0;
+    int foe_fast_count = 0;
+    int overfarm_headroom = 0;
+    int catch_state = 0;  // 0 none, 1 building, 2 catch_swap_next_fast, 3 charge_ready
+    int catch_fast_to_charge = -1;
 };
 
 Telemetry last_telemetry();
@@ -103,6 +109,8 @@ void reset_for_test();
 // Detected active leagues and rules from the live league panel, for GBL status/HUD JSON.
 const char *league_summary();
 const char *league_json();
+// Read-only compact matchup snapshot for the overlay card (offline names/types, never an action).
+const char *matchup_json();
 
 }  // namespace pgr_gbl
 

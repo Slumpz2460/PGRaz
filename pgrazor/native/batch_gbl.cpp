@@ -502,7 +502,7 @@ void pgr_gbl_stop_impl() {
         save_locked();
         g_session_active.store(false, std::memory_order_release);
     }
-    pgr_gbl::set_mode(pgr_gbl::Mode::OFF, token);
+    pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
 }
 
 void pgr_gbl_stop() noexcept {

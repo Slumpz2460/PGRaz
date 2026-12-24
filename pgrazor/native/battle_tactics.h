@@ -5,6 +5,7 @@
 // smart_battle.cpp reads the battle and the loops (battles.cpp, rocket_combat.cpp, dailies.cpp) act.
 // Every answer can be "unknown", and then the loop keeps its old behaviour.
 #include "battle_counter.h"
+#include <initializer_list>
 
 namespace pgr_tactics {
 using pgr_counter::Move;
@@ -64,6 +65,35 @@ inline bool in_danger(const Side &me, const Side &foe) {
     return me.max_hp > 0 && me.hp * 5 <= me.max_hp;  // unknown fast attack: under a fifth of HP
 }
 
+// True when this move hits the foe's types for more than neutral damage.
+inline bool super_effective(const Move &m, const Side &me, const Side &foe) {
+    if (!m.known || !me.known || !foe.known || foe.defense <= 0) return false;
+    return pgr_counter::effectiveness(m.type, foe.type) > 1.0;
+}
+
+// Energy above the cheapest known charged-move cost: headroom kept for a back-to-back
+// charged attack (overfarm). 0 when no cost is known.
+inline int overfarm_headroom_energy(int energy, const int *costs, int count) {
+    if (energy < 0 || !costs) return 0;
+    int cheapest = 0;
+    for (int i = 0; i < count && i < 8; ++i) {
+        const int c = costs[i];
+        if (c > 0 && (!cheapest || c < cheapest)) cheapest = c;
+    }
+    if (!cheapest || energy <= cheapest) return 0;
+    return energy - cheapest;
+}
+inline int overfarm_headroom(const Side &me, const Option *options, int count) {
+    int costs[8] = {};
+    int n = 0;
+    if (options) {
+        for (int i = 0; i < count && i < 8; ++i)
+            if (options[i].move.known && options[i].move.energy > 0)
+                costs[n++] = int(options[i].move.energy + 0.5);
+    }
+    return overfarm_headroom_energy(me.energy, costs, n);
+}
+
 // Which charged attack to use now.
 inline Choice choose_charge(Kind kind, const Option *options, int count, const Side &me, const Side &foe) {
     Choice out;
@@ -92,16 +122,44 @@ inline Choice choose_charge(Kind kind, const Option *options, int count, const S
         if (fast > 0 && foe.hp > 0 && (foe.hp <= fast || (!danger && foe.hp <= kFinishHits * fast))) {
             out.index = -1; out.why = "fast attacks finish it"; return out;
         }
-        // The opponent still has shields: bait with the cheapest.
+        // The opponent still has shields: bait with the cheapest, unless energy is overfarmed
+        // enough for a back-to-back charge: then apply pressure with the hardest ready move
+        // that still leaves enough energy for the cheapest follow-up.
         if (foe.shields > 0) {
-            int best = -1;
+            int cheapest_ready = -1;
+            int cheapest_cost = 0;
             for (int i = 0; i < n; ++i) {
-                if (!options[i].ready) continue;
-                if (best < 0 || options[i].move.energy < options[best].move.energy ||
-                    (options[i].move.energy == options[best].move.energy && dmg[i] > dmg[best]))
-                    best = i;
+                if (!options[i].ready || !options[i].move.known) continue;
+                const int cost = int(options[i].move.energy + 0.5);
+                if (cheapest_ready < 0 || cost < cheapest_cost ||
+                    (cost == cheapest_cost && dmg[i] > dmg[cheapest_ready])) {
+                    cheapest_ready = i;
+                    cheapest_cost = cost;
+                }
             }
-            out.index = best; out.why = "bait a shield"; return out;
+            int any_cheapest = 0;
+            for (int i = 0; i < n; ++i) {
+                if (!options[i].move.known || options[i].move.energy <= 0) continue;
+                const int c = int(options[i].move.energy + 0.5);
+                if (!any_cheapest || c < any_cheapest) any_cheapest = c;
+            }
+            if (cheapest_ready >= 0 && any_cheapest > 0 && me.energy >= any_cheapest &&
+                me.energy - (cheapest_cost > 0 ? cheapest_cost : any_cheapest) >= any_cheapest) {
+                // Overfarm window: keep a follow-up charged move ready.
+                int pressure = -1;
+                for (int i = 0; i < n; ++i) {
+                    if (!options[i].ready || !options[i].move.known) continue;
+                    const int cost = int(options[i].move.energy + 0.5);
+                    if (cost <= 0 || me.energy - cost < any_cheapest) continue;
+                    if (pressure < 0 || dmg[i] > dmg[pressure] ||
+                        (dmg[i] == dmg[pressure] && cost < int(options[pressure].move.energy + 0.5)))
+                        pressure = i;
+                }
+                if (pressure >= 0 && pressure != cheapest_ready && dmg[pressure] > dmg[cheapest_ready]) {
+                    out.index = pressure; out.why = "overfarm pressure"; return out;
+                }
+            }
+            out.index = cheapest_ready; out.why = "bait a shield"; return out;
         }
     }
     // One that knocks the foe out: the cheapest of them.
@@ -117,9 +175,15 @@ inline Choice choose_charge(Kind kind, const Option *options, int count, const S
         if (best_all < 0 || dpe[i] > dpe[best_all]) best_all = i;
         if (options[i].ready && (best_ready < 0 || dpe[i] > dpe[best_ready])) best_ready = i;
     }
-    // Save up for a clearly better one, unless the energy is full or this Pokemon may faint first.
+    // Save up for a clearly better one, unless the energy is full, this Pokemon may faint
+    // first, or it is overfarmed during a type-advantage window (fire now and still have a
+    // back-to-back charge ready).
     const bool full = me.energy >= 100;
-    if (best_all != best_ready && dpe[best_all] >= kSaveRatio * dpe[best_ready] && !danger && !full) {
+    const bool overfarm_window = kind == kPvp && best_ready >= 0 &&
+                                 overfarm_headroom(me, options, n) >= int(options[best_ready].move.energy + 0.5) &&
+                                 super_effective(options[best_ready].move, me, foe);
+    if (best_all != best_ready && dpe[best_all] >= kSaveRatio * dpe[best_ready] && !danger && !full &&
+        !overfarm_window) {
         out.index = -1; out.why = "saving for the stronger one"; return out;
     }
     // About to faint: the energy is lost with it, so the hardest-hitting ready one.
@@ -135,6 +199,11 @@ inline Choice choose_charge(Kind kind, const Option *options, int count, const S
 
 // The Protect Shield prompt (Rocket, Team Leader): 1 use one, 0 keep it, -1 unknown.
 struct ShieldChoice { int use = -1; const char *why = ""; };
+// A low-energy charged move that cannot faint or halve the active is an early bait threat:
+// its energy cost is at most this threshold.
+constexpr double kBaitEnergyMax = 40.0;
+// With one shield left, a sweeper (energy at or above this) is protected from big hits.
+constexpr int kSweeperEnergy = 50;
 inline ShieldChoice choose_shield(const Side &me, const Side &foe, const Move &incoming, int shields_left) {
     ShieldChoice out;
     if (!incoming.known || !me.known || !foe.known || me.hp <= 0 || shields_left <= 0) return out;
@@ -142,8 +211,69 @@ inline ShieldChoice choose_shield(const Side &me, const Side &foe, const Move &i
     if (hit <= 0) return out;
     if (fast > 0 && me.hp <= kDangerHits * fast) { out.use = 0; out.why = "fainting anyway"; return out; }
     if (hit >= me.hp) { out.use = 1; out.why = "would faint"; return out; }
-    if (shields_left >= 2 && hit * 2 >= me.hp) { out.use = 1; out.why = "big hit"; return out; }
+    // Discount early low-energy bait: do not spend a shield on a cheap move that cannot
+    // take half the active's HP unless the active is already in fast-attack danger.
+    if (incoming.energy > 0 && incoming.energy <= kBaitEnergyMax && hit * 2 < me.hp) {
+        out.use = 0; out.why = "bait move"; return out;
+    }
+    // Protect a closer/sweeper (charged energy charged and ready to return pressure) when
+    // shields are scarce; the last shield is still kept for a fainting hit otherwise.
+    const bool sweeper = me.energy >= kSweeperEnergy;
+    if ((shields_left >= 2 || sweeper) && hit * 2 >= me.hp) {
+        out.use = 1; out.why = shields_left >= 2 ? "big hit" : "protect sweeper"; return out;
+    }
     out.use = 0; out.why = "can take it";
+    return out;
+}
+
+// Opponent fast-move counting against offline move energy costs. Read-only telemetry:
+// the caller feeds the foe's energy each tick and never uses this to change combat actions.
+struct MoveTracker {
+    int last_energy = -1;
+    int fast_count = 0;
+    void observe(int energy, int fast_gain) {
+        if (energy < 0) return;
+        if (last_energy >= 0) {
+            const int delta = energy - last_energy;
+            if (delta > 0 && fast_gain > 0) {
+                fast_count += std::max(1, delta / fast_gain);
+                if (fast_count > 200) fast_count = 200;
+            } else if (delta < 0) {
+                fast_count = 0;  // the foe spent energy on a charged move
+            }
+        }
+        last_energy = energy;
+    }
+    void reset() { last_energy = -1; fast_count = 0; }
+};
+
+struct CatchHint {
+    int fast_count = 0;
+    int next_cost = 0;
+    int fast_moves_to_charge = -1;  // -1 unknown
+    bool catch_swap = false;        // the foe's next fast move reaches a charged move
+    const char *why = "none";
+};
+
+inline CatchHint catch_hint(const MoveTracker &tracker, int foe_energy, int fast_gain,
+                            int charge_cost0, int charge_cost1) {
+    CatchHint out;
+    out.fast_count = tracker.fast_count;
+    int next_cost = 0;
+    for (int cost : {charge_cost0, charge_cost1}) {
+        if (cost > 0 && (!next_cost || cost < next_cost)) next_cost = cost;
+    }
+    out.next_cost = next_cost;
+    if (!next_cost) { out.why = "cost_unknown"; return out; }
+    if (foe_energy < 0 || fast_gain <= 0) { out.why = "energy_unknown"; return out; }
+    if (foe_energy >= next_cost) {
+        out.fast_moves_to_charge = 0;
+        out.why = "charge_ready";
+        return out;
+    }
+    out.fast_moves_to_charge = (next_cost - foe_energy + fast_gain - 1) / fast_gain;
+    out.catch_swap = out.fast_moves_to_charge == 1;
+    out.why = out.catch_swap ? "catch_swap_next_fast" : "building";
     return out;
 }
 
