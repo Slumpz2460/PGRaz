@@ -69,6 +69,8 @@ constexpr uint64_t kDecisionLogMs = 800;
 constexpr uint64_t kSwapOpenGiveUpMs = 4500;
 constexpr uint64_t kSwapRetryMs = 350;
 constexpr uint64_t kSwapFailBackoffMs = 4000;
+// Short gate after a scene-changing click while Unity loads the black screen.
+constexpr uint64_t kSceneTransitionCooldownMs = 900;
 
 uint64_t clock_ms() {
     timespec t{};
@@ -449,6 +451,7 @@ PgrBootBinding g_boot{};
 bool g_boot_ready = false;
 std::mutex g_ui_mu;
 uint64_t g_ui_last_action = 0;
+std::atomic<uint64_t> g_scene_transition_until{0};
 std::string g_ui_stage = "idle";
 uint64_t g_ui_league_clicked = 0;
 int g_ui_league_clicks = 0;
@@ -460,6 +463,7 @@ void clear_ui_stage_locked() {
     std::lock_guard<std::mutex> ui_lock(g_ui_mu);
     g_ui_stage = "idle";
     g_ui_last_action = 0;
+    g_scene_transition_until.store(0, std::memory_order_release);
     g_ui_league_clicks = 0;
     g_ui_league_clicked = 0;
     g_ui_party_clicks = 0;
@@ -480,6 +484,21 @@ std::string ui_set_stage(const std::string &stage) {
     std::lock_guard<std::mutex> lock(g_ui_mu);
     g_ui_stage = stage;
     return stage;
+}
+
+void ui_mark_scene_transition(uint64_t now, uint64_t hold_ms = kSceneTransitionCooldownMs) {
+    if (!now || !hold_ms) return;
+    const uint64_t until = now + hold_ms;
+    uint64_t prev = g_scene_transition_until.load(std::memory_order_relaxed);
+    while (prev < until &&
+           !g_scene_transition_until.compare_exchange_weak(prev, until, std::memory_order_release,
+                                                           std::memory_order_relaxed)) {
+    }
+}
+
+bool ui_scene_transition_active(uint64_t now) {
+    const uint64_t until = g_scene_transition_until.load(std::memory_order_acquire);
+    return now && until && now < until;
 }
 
 void ui_ensure_boot() {
@@ -582,16 +601,21 @@ std::string ui_typename(void *type);
 std::string ui_object_type_name(void *o) {
     if (!o) return "null";
     try {
-        return ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(ui_klass(o)));
+        if (!g_boot_ready || !g_boot.runtime.object_get_class) return "unknown";
+        void *k = ui_klass(o);
+        if (!k) return "unknown";
+        return ui_typename(ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(k));
     } catch (...) {
         return "unknown";
     }
 }
 
 std::string ui_typename(void *type) {
+    ui_require(type != nullptr, "null type");
     char *raw = ui_fn<char *(*)(void *)>(g_boot.meta.type_get_name)(type);
     ui_require(raw != nullptr, "type name");
-    std::string out(raw);
+    const size_t len = pgr_text::length_capped(raw, 256);
+    std::string out(raw, len);
     ui_fn<void (*)(void *)>(g_boot.meta.mem_free)(raw);
     return out;
 }
@@ -652,18 +676,37 @@ T ui_unbox(void *o) {
 
 std::string ui_text(void *s) {
     if (!s) return {};
-    const auto length_fn = ui_fn<int (*)(void *)>(ui_exp("string_length"));
-    const auto chars_fn = ui_fn<const uint16_t *(*)(void *)>(g_boot.runtime.string_chars);
-    // Bounds-checked: null chars, bad length (> 256) or oversize data return empty.
-    return pgr_text::managed_string(s, length_fn, chars_fn, 256);
+    if (ui_scene_transition_active(clock_ms())) return {};
+    try {
+        ui_ensure_boot();
+        if (!g_boot.runtime.object_get_class || !g_boot.runtime.string_chars) return {};
+        void *k = ui_klass(s);
+        if (!k) return {};
+        static void *string_class = nullptr;
+        if (!string_class) string_class = ui_cls_or_null("System", "String");
+        if (!string_class || k != string_class) return {};
+        const auto length_fn = ui_fn<int (*)(void *)>(ui_exp("string_length"));
+        const auto chars_fn = ui_fn<const uint16_t *(*)(void *)>(g_boot.runtime.string_chars);
+        // Bounds-checked: null chars, bad length (> 256) or oversize data return empty.
+        return pgr_text::managed_string(s, length_fn, chars_fn, 256);
+    } catch (const UiFailure &) {
+        return {};
+    } catch (...) {
+        return {};
+    }
 }
 
 bool ui_alive(void *o) {
-    if (!o) return false;
-    static void *m = nullptr;
-    if (!m) m = ui_method(ui_cls("UnityEngine", "Object"), "op_Implicit", 1);
-    void *args[] = {o};
-    return ui_unbox<bool>(ui_invoke(m, nullptr, args));
+    if (!o || !g_boot_ready) return false;
+    try {
+        static void *m = nullptr;
+        if (!m) m = ui_method(ui_cls("UnityEngine", "Object"), "op_Implicit", 1);
+        if (!m) return false;
+        void *args[] = {o};
+        return ui_unbox<bool>(ui_invoke(m, nullptr, args));
+    } catch (...) {
+        return false;
+    }
 }
 
 void *ui_type_object(void *k) {
@@ -672,7 +715,7 @@ void *ui_type_object(void *k) {
 }
 
 UiRoot ui_find_active(void *k) {
-    if (!k) return UiRoot();
+    if (!k || !g_boot_ready) return UiRoot();
     static void *find = nullptr;
     if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfType", 1);
     void *args[] = {ui_type_object(k)};
@@ -694,7 +737,7 @@ int32_t ui_gui_state(void *gui) {
 }
 
 UiRoot ui_screen(void *k, bool opening_too = false) {
-    if (!k) return UiRoot();
+    if (!k || !g_boot_ready) return UiRoot();
     static void *find = nullptr;
     if (!find) find = ui_method(ui_cls("UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1);
     void *args[] = {ui_type_object(k)};
@@ -840,6 +883,7 @@ void ui_click_panel(void *panel) {
 
 std::string ui_text_component_value(void *component) {
     if (!component || !ui_alive(component)) return {};
+    if (ui_scene_transition_active(clock_ms())) return {};
     try {
         return ui_text(ui_call(component, "get_text"));
     } catch (const UiFailure &) {
@@ -964,8 +1008,13 @@ bool ui_panel_future(void *panel) {
 
 bool ui_battle_present() {
     try {
+        const uint64_t now = clock_ms();
+        if (ui_scene_transition_active(now)) return false;
         ui_ensure_boot();
-        return bool(ui_live(ui_cls("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController")));
+        if (!g_boot.runtime.object_get_class) return false;
+        void *cls = ui_cls_or_null("Niantic.Holoholo.Combat.UI", "CombatVNextGuiController");
+        if (!cls) return false;
+        return bool(ui_live(cls));
     } catch (const UiFailure &) {
         return false;
     } catch (...) {
@@ -979,16 +1028,23 @@ bool ui_manual_leave_prompt() {
     static uint64_t checked_at = 0;
     static bool cached = false;
     const uint64_t now = clock_ms();
+    if (ui_scene_transition_active(now)) {
+        checked_at = now;
+        cached = false;
+        return false;
+    }
     if (checked_at && now >= checked_at && now - checked_at < 400) return cached;
     checked_at = now;
     cached = false;
     try {
         ui_ensure_boot();
+        if (!g_boot.runtime.object_get_class) return false;
         static void *gui = nullptr;
-        if (!gui) gui = ui_cls("Niantic.Holoholo.NUI", "GuiController");
+        if (!gui) gui = ui_cls_or_null("Niantic.Holoholo.NUI", "GuiController");
         if (!gui) return false;
         static void *find = nullptr;
-        if (!find) find = ui_method(ui_cls("UnityEngine", "Object"), "FindObjectsOfTypeAll", 1);
+        if (!find) find = ui_method_or_null(ui_cls_or_null("UnityEngine", "Object"), "FindObjectsOfTypeAll", 1);
+        if (!find) return false;
         void *args[] = {ui_type_object(gui)};
         UiRoot arr(ui_invoke(find, nullptr, args));
         if (!arr) return false;
@@ -1003,8 +1059,8 @@ bool ui_manual_leave_prompt() {
                 continue;
             }
             if (state != 2) continue;
-            std::string name = ui_typename(
-                ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(ui_klass(o)));
+            std::string name = ui_object_type_name(o);
+            if (name == "unknown" || name == "null") continue;
             for (char &c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
             if (name.find("quit") != std::string::npos || name.find("leave") != std::string::npos ||
                 name.find("surrender") != std::string::npos || name.find("abandon") != std::string::npos ||
@@ -1361,7 +1417,9 @@ bool ui_scroll_leagues() {
 }
 
 std::string ui_setup_league(uint64_t now) {
-    UiRoot widget = ui_live(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget"));
+    if (ui_scene_transition_active(now)) return {};
+    void *widget_cls = ui_cls_or_null("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget");
+    UiRoot widget = widget_cls ? ui_live(widget_cls) : UiRoot();
     if (!widget) {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         g_ui_league_clicks = 0;
@@ -1378,7 +1436,8 @@ std::string ui_setup_league(uint64_t now) {
         }
     }
 
-    UiRoot panels = ui_find_active(ui_cls("Niantic.Holoholo.Combat.LeagueState", "CombatLeaguePanel"));
+    void *panel_cls = ui_cls_or_null("Niantic.Holoholo.Combat.LeagueState", "CombatLeaguePanel");
+    UiRoot panels = panel_cls ? ui_find_active(panel_cls) : UiRoot();
     pgr_gbl_league::LeagueInfo leagues[16];
     void *panel_ptrs[16] = {nullptr};
     int count = 0;
@@ -1555,6 +1614,7 @@ std::string ui_setup_league(uint64_t now) {
         g_league_pause_reason.clear();
     }
     ui_click_panel(chosen);
+    ui_mark_scene_transition(now);
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         ++g_ui_league_clicks;
@@ -2195,17 +2255,25 @@ void set_pressed_charge(void *object) {
 // IsCharged. still=false with true means the energy was spent (press accepted).
 bool pressed_charge_still(bool &still) {
     still = false;
+    const uint64_t now = clock_ms();
+    if (ui_scene_transition_active(now)) return false;
     std::lock_guard<std::mutex> lock(g_pressed_mu);
     void *object = g_pressed_charge.get();
-    if (!object || !ui_alive(object)) return false;
-    void *charged_m = native_handle(H_RK_VN_CHARGED_M);
-    if (!charged_m) return false;
+    if (!object) return false;
     try {
+        ui_ensure_boot();
+        if (!g_boot.runtime.object_get_class) return false;
+        void *k = ui_klass(object);
+        if (!k || !ui_alive(object)) return false;
+        void *charged_m = native_handle(H_RK_VN_CHARGED_M);
+        if (!charged_m) return false;
         still = ui_unbox<bool>(ui_invoke(charged_m, object));
         return true;
     } catch (const UiFailure &) {
+        still = false;
         return false;
     } catch (...) {
+        still = false;
         return false;
     }
 }
@@ -2660,6 +2728,7 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
     }
     try {
         ui_ensure_boot();
+        if (ui_scene_transition_active(now)) return g_ui_stage;
         if (ui_battle_present()) return ui_set_stage("battle");
 
         // Out-of-passes / no-raid-passes modals: dismiss once, then pause without runaway clicks.
@@ -2701,7 +2770,11 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
 
         {
             std::string league = ui_setup_league(now);
-            if (!league.empty()) return ui_set_stage(league);
+            if (!league.empty()) {
+                if (league == "league_selected" || league == "league_fallback_selected")
+                    ui_mark_scene_transition(now);
+                return ui_set_stage(league);
+            }
         }
 
         // League already chosen: the battle party is submitted through its own button.
@@ -2853,35 +2926,44 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
 
         // Go Battle League entry screen/card from the Battle hub.
         {
-            void *entry_cls = ui_cls("Niantic.Holoholo.Combat.VsSeeker", "GoBattleLeagueEntryGuiController");
-            UiRoot entry = ui_screen(entry_cls, true);
-            if (!entry) entry = ui_live(entry_cls);
-            if (entry) {
-                ui_call(entry.get(), "OnClick");
-                return ui_set_stage("gbl_entry_click");
+            void *entry_cls = ui_cls_or_null("Niantic.Holoholo.Combat.VsSeeker", "GoBattleLeagueEntryGuiController");
+            if (entry_cls) {
+                UiRoot entry = ui_screen(entry_cls, true);
+                if (!entry) entry = ui_live(entry_cls);
+                if (entry) {
+                    ui_call(entry.get(), "OnClick");
+                    ui_mark_scene_transition(now);
+                    return ui_set_stage("gbl_entry_click");
+                }
             }
         }
 
         // Battle hub opened but the GBL entry was not there yet: show its entry sequence.
-        if (UiRoot hub = ui_screen(ui_cls("Niantic.Holoholo.Combat.HubState", "CombatHubGuiController"), true)) {
-            int attempts = 0;
-            {
-                std::lock_guard<std::mutex> lock(g_ui_mu);
-                attempts = ++g_ui_hub_attempts;
+        {
+            void *hub_cls = ui_cls_or_null("Niantic.Holoholo.Combat.HubState", "CombatHubGuiController");
+            UiRoot hub = hub_cls ? ui_screen(hub_cls, true) : UiRoot();
+            if (hub) {
+                int attempts = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g_ui_mu);
+                    attempts = ++g_ui_hub_attempts;
+                }
+                if (attempts <= 2) {
+                    int32_t show = 1;
+                    void *args[] = {&show};
+                    ui_call(hub.get(), "ShowEntrySequence", 1, args);
+                    ui_mark_scene_transition(now);
+                    return ui_set_stage("hub_entry_sequence");
+                }
+                if (attempts <= 4) {
+                    int32_t open = 1;
+                    void *args[] = {&open};
+                    ui_call(hub.get(), "OpenBattleNowGui", 1, args);
+                    ui_mark_scene_transition(now);
+                    return ui_set_stage("hub_battle_now");
+                }
+                return ui_set_stage("hub_wait");
             }
-            if (attempts <= 2) {
-                int32_t show = 1;
-                void *args[] = {&show};
-                ui_call(hub.get(), "ShowEntrySequence", 1, args);
-                return ui_set_stage("hub_entry_sequence");
-            }
-            if (attempts <= 4) {
-                int32_t open = 1;
-                void *args[] = {&open};
-                ui_call(hub.get(), "OpenBattleNowGui", 1, args);
-                return ui_set_stage("hub_battle_now");
-            }
-            return ui_set_stage("hub_wait");
         }
         {
             std::lock_guard<std::mutex> lock(g_ui_mu);
@@ -2889,17 +2971,23 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
         }
 
         // Map main menu: open it, then press the game's Battle hub button.
-        if (UiRoot menu = ui_screen(ui_cls("Niantic.Holoholo.Map.UI", "MainMenuGuiController"), true)) {
-            bool open = false;
-            if (void *m = ui_method_or_null(ui_klass(menu.get()), "get_MenuOpen", 0)) {
-                open = ui_unbox<bool>(ui_invoke(m, menu.get()));
+        {
+            void *menu_cls = ui_cls_or_null("Niantic.Holoholo.Map.UI", "MainMenuGuiController");
+            UiRoot menu = menu_cls ? ui_screen(menu_cls, true) : UiRoot();
+            if (menu) {
+                bool open = false;
+                if (void *m = ui_method_or_null(ui_klass(menu.get()), "get_MenuOpen", 0)) {
+                    open = ui_unbox<bool>(ui_invoke(m, menu.get()));
+                }
+                if (!open) {
+                    ui_call(menu.get(), "OpenMenu");
+                    ui_mark_scene_transition(now);
+                    return ui_set_stage("open_menu");
+                }
+                ui_call(menu.get(), "ClickCombatHub");
+                ui_mark_scene_transition(now);
+                return ui_set_stage("click_combat_hub");
             }
-            if (!open) {
-                ui_call(menu.get(), "OpenMenu");
-                return ui_set_stage("open_menu");
-            }
-            ui_call(menu.get(), "ClickCombatHub");
-            return ui_set_stage("click_combat_hub");
         }
         return ui_set_stage("waiting_for_battle_ui");
     } catch (const UiFailure &failure) {

@@ -197,37 +197,49 @@ T unbox_val(void* boxed) {
 
 std::string read_managed_string(void* str_obj) {
     if (!str_obj) return {};
-    require(obj_klass(str_obj) == resolve_class("System", "String"), "expected System.String");
-    int len = fn<int (*)(void*)>(exp_sym("string_length"))(str_obj);
-    require(len >= 0 && len <= 1024, "string length out of bounds");
-    const uint16_t* chars = fn<const uint16_t* (*)(void*)>(boot.runtime.string_chars)(str_obj);
-    std::string out;
-    out.reserve(static_cast<size_t>(len));
-    for (int i = 0; i < len; ++i) {
-        uint32_t c = chars[i];
-        if (c >= 0xd800 && c < 0xdc00 && i + 1 < len && chars[i + 1] >= 0xdc00 && chars[i + 1] < 0xe000) {
-            c = 0x10000 + ((c - 0xd800) << 10) + (chars[i + 1] - 0xdc00);
-            ++i;
-        } else if (c >= 0xd800 && c < 0xe000) {
-            c = 0xfffd;
+    if (!boot.runtime.object_get_class || !boot.runtime.string_chars) return {};
+    try {
+        void* str_klass = fn<void* (*)(void*)>(boot.runtime.object_get_class)(str_obj);
+        if (!str_klass) return {};
+        void* string_class = resolve_class_optional("System", "String");
+        if (!string_class || str_klass != string_class) return {};
+        int len = fn<int (*)(void*)>(exp_sym("string_length"))(str_obj);
+        if (len < 0 || len > 1024) return {};
+        if (len == 0) return {};
+        const uint16_t* chars = fn<const uint16_t* (*)(void*)>(boot.runtime.string_chars)(str_obj);
+        if (!chars) return {};
+        std::string out;
+        out.reserve(static_cast<size_t>(len));
+        for (int i = 0; i < len; ++i) {
+            uint32_t c = chars[i];
+            if (c >= 0xd800 && c < 0xdc00 && i + 1 < len && chars[i + 1] >= 0xdc00 && chars[i + 1] < 0xe000) {
+                c = 0x10000 + ((c - 0xd800) << 10) + (chars[i + 1] - 0xdc00);
+                ++i;
+            } else if (c >= 0xd800 && c < 0xe000) {
+                c = 0xfffd;
+            }
+            if (c < 0x80) {
+                out += static_cast<char>(c);
+            } else if (c < 0x800) {
+                out += static_cast<char>(0xc0 | (c >> 6));
+                out += static_cast<char>(0x80 | (c & 63));
+            } else if (c < 0x10000) {
+                out += static_cast<char>(0xe0 | (c >> 12));
+                out += static_cast<char>(0x80 | ((c >> 6) & 63));
+                out += static_cast<char>(0x80 | (c & 63));
+            } else {
+                out += static_cast<char>(0xf0 | (c >> 18));
+                out += static_cast<char>(0x80 | ((c >> 12) & 63));
+                out += static_cast<char>(0x80 | ((c >> 6) & 63));
+                out += static_cast<char>(0x80 | (c & 63));
+            }
         }
-        if (c < 0x80) {
-            out += static_cast<char>(c);
-        } else if (c < 0x800) {
-            out += static_cast<char>(0xc0 | (c >> 6));
-            out += static_cast<char>(0x80 | (c & 63));
-        } else if (c < 0x10000) {
-            out += static_cast<char>(0xe0 | (c >> 12));
-            out += static_cast<char>(0x80 | ((c >> 6) & 63));
-            out += static_cast<char>(0x80 | (c & 63));
-        } else {
-            out += static_cast<char>(0xf0 | (c >> 18));
-            out += static_cast<char>(0x80 | ((c >> 12) & 63));
-            out += static_cast<char>(0x80 | ((c >> 6) & 63));
-            out += static_cast<char>(0x80 | (c & 63));
-        }
+        return out;
+    } catch (const Failure&) {
+        return {};
+    } catch (...) {
+        return {};
     }
-    return out;
 }
 
 [[maybe_unused]] void* find_field_by_type_and_offset(void* k, const char* expected_type, size_t expected_offset = 0) {
@@ -371,7 +383,15 @@ std::string real_read_account_id() {
     require(bool(player), "PlayerService unavailable");
     void* m = require_map_method(obj_klass(player.get()), "get_PlayerId", 0, "System.String");
     Root id_str(invoke_method(m, player.get(), nullptr));
-    std::string id = read_managed_string(id_str.get());
+    if (!id_str) throw Failure{"Player account ID unavailable"};
+    std::string id;
+    try {
+        id = read_managed_string(id_str.get());
+    } catch (const Failure&) {
+        id.clear();
+    } catch (...) {
+        id.clear();
+    }
     require(!id.empty(), "Player account ID unavailable");
     return id;
 }

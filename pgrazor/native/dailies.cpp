@@ -79,18 +79,23 @@ template<class T>T unbox(void *o){require(o,"boxed value");T v{};auto p=fn<void*
 template<class T>T get(void *o,const char *getter){return unbox<T>(call(o,getter));}
 // A managed string as UTF-8.
 std::string text(void *s){
- if(!s)return {};const int n=fn<int(*)(void*)>(exp("string_length"))(s);if(n<=0||n>256)return {};
- const uint16_t *p=fn<const uint16_t*(*)(void*)>(boot.runtime.string_chars)(s);std::string out;
- for(int i=0;i<n;++i){
-  uint32_t c=p[i];
-  if(c>=0xD800&&c<0xDC00&&i+1<n&&p[i+1]>=0xDC00&&p[i+1]<0xE000){c=0x10000+((c-0xD800)<<10)+(p[i+1]-0xDC00);++i;}
-  else if(c>=0xD800&&c<0xE000)c='?';
-  if(c<0x80)out+=char(c);
-  else if(c<0x800){out+=char(0xC0|(c>>6));out+=char(0x80|(c&0x3F));}
-  else if(c<0x10000){out+=char(0xE0|(c>>12));out+=char(0x80|((c>>6)&0x3F));out+=char(0x80|(c&0x3F));}
-  else{out+=char(0xF0|(c>>18));out+=char(0x80|((c>>12)&0x3F));out+=char(0x80|((c>>6)&0x3F));out+=char(0x80|(c&0x3F));}
- }
- return out;
+ if(!s||!boot.runtime.object_get_class||!boot.runtime.string_chars)return {};
+ try{
+  if(klass(s)!=cls("System","String"))return {};
+  const int n=fn<int(*)(void*)>(exp("string_length"))(s);if(n<=0||n>256)return {};
+  const uint16_t *p=fn<const uint16_t*(*)(void*)>(boot.runtime.string_chars)(s);if(!p)return {};
+  std::string out;
+  for(int i=0;i<n;++i){
+   uint32_t c=p[i];
+   if(c>=0xD800&&c<0xDC00&&i+1<n&&p[i+1]>=0xDC00&&p[i+1]<0xE000){c=0x10000+((c-0xD800)<<10)+(p[i+1]-0xDC00);++i;}
+   else if(c>=0xD800&&c<0xE000)c='?';
+   if(c<0x80)out+=char(c);
+   else if(c<0x800){out+=char(0xC0|(c>>6));out+=char(0x80|(c&0x3F));}
+   else if(c<0x10000){out+=char(0xE0|(c>>12));out+=char(0x80|((c>>6)&0x3F));out+=char(0x80|(c&0x3F));}
+   else{out+=char(0xF0|(c>>18));out+=char(0x80|((c>>12)&0x3F));out+=char(0x80|((c>>6)&0x3F));out+=char(0x80|(c&0x3F));}
+  }
+  return out;
+ }catch(const Failure&){return {};}catch(...){return {};}
 }
 Root managed_string(const std::string &s){return Root(fn<void*(*)(const char*)>(boot.runtime.string_new)(s.c_str()));}
 void *h(unsigned id){return const_cast<void*>(md->opt_handles[id]);}
@@ -179,6 +184,10 @@ struct Session {
  Root charge_display;void *shield_modal_seen=nullptr;int shields=0;std::string leader,league,last_league,seen;std::vector<std::string> tried_leagues;
 };
 Session session;
+constexpr uint64_t kSceneTransitionCooldownMs=900;
+std::atomic<uint64_t> g_scene_transition_until{0};
+bool scene_transition_active(uint64_t now){const uint64_t until=g_scene_transition_until.load(std::memory_order_acquire);return now&&until&&now<until;}
+void mark_scene_transition(uint64_t now){if(!now)return;const uint64_t until=now+kSceneTransitionCooldownMs;uint64_t prev=g_scene_transition_until.load(std::memory_order_relaxed);while(prev<until&&!g_scene_transition_until.compare_exchange_weak(prev,until,std::memory_order_release,std::memory_order_relaxed)){}}
 
 std::string quote(const std::string &s){std::string out="\"";for(unsigned char c:s){if(c=='"'||c=='\\')out+='\\';if(c>=32)out+=char(c);}return out+'"';}
 void emit(const std::string &json){
@@ -754,17 +763,23 @@ void stamp_result(int state,Root &value){
 // .ChargeAttackButtonTapped); CombatResolveGuiController.CloseButtonPressed ends it, and the hub's own
 // back-button response closes the hub. The daily reward is the game's; any unknown dialog stops here.
 bool alive(void *o){
- if(!o)return false;void *args[]={o};
- static void *m=nullptr;if(!m)m=method(cls("UnityEngine","Object"),"op_Implicit",1);
- return unbox<bool>(invoke(m,nullptr,args));
+ if(!o||!boot.runtime.object_get_class)return false;
+ try{void *args[]={o};
+  static void *m=nullptr;if(!m)m=method(cls("UnityEngine","Object"),"op_Implicit",1);if(!m)return false;
+  return unbox<bool>(invoke(m,nullptr,args));
+ }catch(...){return false;}
 }
 bool active_in_hierarchy(void *component){
  if(!alive(component))return false;Root go(call(component,"get_gameObject"));
  return go&&unbox<bool>(call(go.get(),"get_activeInHierarchy"));
 }
+void *cls_or_null(const char *ns,const char *name){try{return cls(ns,name);}catch(...){return nullptr;}}
 Root objects_of(void *k){
- static void *find=nullptr;if(!find)find=method(cls("UnityEngine","Object"),"FindObjectsOfType",1);
- Root type=type_object(k);void *args[]={type.get()};return Root(invoke(find,nullptr,args));
+ if(!k)return {};
+ try{
+  static void *find=nullptr;if(!find)find=method(cls("UnityEngine","Object"),"FindObjectsOfType",1);
+  Root type=type_object(k);void *args[]={type.get()};return Root(invoke(find,nullptr,args));
+ }catch(...){return {};}
 }
 // The first live, active object of a component class.
 Root live(void *k){
@@ -775,11 +790,32 @@ Root live(void *k){
 int32_t gui_state(void *gui){static void *f=nullptr;if(!f)f=find_field(cls("Niantic.Holoholo.NUI","GuiController"),"currentState");int32_t v=0;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(gui,f,&v);return v;}
 // An open GuiController screen of this class (state 2, or 1 while opening).
 Root screen(void *k,bool opening_too=false){
- static void *find=nullptr;if(!find)find=method(cls("UnityEngine","Resources"),"FindObjectsOfTypeAll",1);
- Root type=type_object(k);void *args[]={type.get()};Root arr(invoke(find,nullptr,args));
- const size_t n=array_length(arr.get());
- for(size_t i=0;i<n&&i<16;++i){void *o=element(arr.get(),i);if(!o||!alive(o))continue;const int32_t s=gui_state(o);if(s==2||(opening_too&&s==1))return Root(o);}
- return Root();
+ if(!k)return {};
+ try{
+  static void *find=nullptr;if(!find)find=method(cls("UnityEngine","Resources"),"FindObjectsOfTypeAll",1);
+  Root type=type_object(k);if(!type)return {};void *args[]={type.get()};Root arr(invoke(find,nullptr,args));
+  if(!arr)return {};
+  const size_t n=array_length(arr.get());
+  for(size_t i=0;i<n&&i<16;++i){void *o=element(arr.get(),i);if(!o||!alive(o))continue;const int32_t s=gui_state(o);if(s==2||(opening_too&&s==1))return Root(o);}
+ }catch(...){}
+ return {};
+}
+// Safe class lookup and scene probe for the Team Leader flow during scene loads.
+Root probe_screen(const char *ns,const char *name,bool opening_too=false){
+ void *k=cls_or_null(ns,name);return k?screen(k,opening_too):Root();
+}
+Root hub_screen(uint64_t now,bool opening_too=false){
+ if(scene_transition_active(now))return {};
+ return probe_screen("Niantic.Holoholo.Combat.HubState","CombatHubGuiController",opening_too);
+}
+bool training_hub_ready(uint64_t now,bool opening_too=false){
+ if(scene_transition_active(now))return false;
+ if(hub_screen(now,opening_too))return true;
+ void *k=cls_or_null("Niantic.Holoholo.Combat.HubState.Training","NpcTrainerWidget");
+ return k&&live(k);
+}
+Root live_named(const char *ns,const char *name){
+ void *k=cls_or_null(ns,name);return k?live(k):Root();
 }
 // The battle runs this step every frame and one scene search costs about 10 ms, which held the battle
 // near 11 fps when four ran per frame. The found list is kept instead: its objects are re-read every
@@ -818,7 +854,7 @@ std::string component_text(void *component){
 bool press_conversation(){
  const char *names[][2]={{"NpcDialogueGuiController","ClickedToContinue"},{"ConversationLayoutGui","ConvoTap"}};
  for(auto &pair:names){
-  try{Root s=screen(cls("Niantic.Holoholo.UI.Conversations",pair[0]));if(s){call(s.get(),pair[1]);return true;}}catch(const Failure&){}
+  try{Root s=probe_screen("Niantic.Holoholo.UI.Conversations",pair[0]);if(s){call(s.get(),pair[1]);return true;}}catch(const Failure&){}
  }
  return false;
 }
@@ -959,7 +995,7 @@ std::string open_screens(){
 bool close_info_cards(){
  const char *cards[][2]={{"Niantic.Holoholo.Combat.VsSeeker","GoBattleLeagueTutorialGuiController"},{"Niantic.Holoholo.Combat.PokemonPartyState","LeagueRuleTutorialGuiController"}};
  for(auto &c:cards){
-  try{Root s=screen(cls(c[0],c[1]));if(s){call(s.get(),"TriggerBackButtonResponse");diag(std::string("closed ")+c[1]);return true;}}catch(const Failure&){}
+  try{Root s=probe_screen(c[0],c[1]);if(s){call(s.get(),"TriggerBackButtonResponse");diag(std::string("closed ")+c[1]);return true;}}catch(const Failure&){}
  }
  return false;
 }
@@ -968,14 +1004,16 @@ void leader_stage(int stage,uint64_t now){session.lstage=stage;session.lstage_ms
 void leader_step(){
  const uint64_t now=clock_ms();
  if(session.lstage==L_HUB){
+  if(scene_transition_active(now))return;
   // A battle or its results already up (a run started mid-battle): carry on from there.
-  if(screen(cls("Niantic.Holoholo.Combat.UI","CombatVNextGuiController"))){session.leader="the Team Leader";leader_stage(L_BATTLE,now);return;}
-  if(screen(cls("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController"),true)){session.leader="the Team Leader";leader_stage(L_RESOLVE,now);return;}
-  if(screen(cls("Niantic.Holoholo.Combat.HubState","CombatHubGuiController"),true)||live(cls("Niantic.Holoholo.Combat.HubState.Training","NpcTrainerWidget"))){leader_stage(L_PICK,now);return;}
+  if(probe_screen("Niantic.Holoholo.Combat.UI","CombatVNextGuiController")){session.leader="the Team Leader";leader_stage(L_BATTLE,now);return;}
+  if(probe_screen("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController",true)){session.leader="the Team Leader";leader_stage(L_RESOLVE,now);return;}
+  if(training_hub_ready(now,true)){leader_stage(L_PICK,now);return;}
   if(session.last_tap&&now-session.last_tap<8000)return;
   if(session.hub_tries>=2){finish("error","The Battle screen did not open");return;}
   Root spawner=resolve("Niantic.Holoholo.Combat.HubState","ICombatHubSpawner");require(bool(spawner),"Battle hub unavailable");
   check_permission();void *args[]={nullptr};const bool opened=unbox<bool>(call(spawner.get(),"SpawnCombatHub",1,args));
+  mark_scene_transition(now);
   ++session.hub_tries;session.last_tap=now;diag("SpawnCombatHub "+std::to_string(opened));status("running","Opening the Battle screen");
   return;
  }
@@ -984,52 +1022,54 @@ void leader_step(){
  // against 6-7 s by hand). The next poll therefore waits at least four times as long as this one
  // took, which keeps the searches under a fifth of the main thread whatever the phone.
  struct FlowPace{bool on;uint64_t t;~FlowPace(){if(!on)return;const uint64_t end=clock_ms(),cost=end>t?end-t:0;++session.flow_polls;if(cost>session.flow_cost)session.flow_cost=cost;session.flow_ms=end+(cost*4>250?(cost*4<3000?cost*4:3000):250);}};
- if(session.lstage==L_FLOW&&now<session.flow_ms)return;
+ if(session.lstage==L_FLOW&&(now<session.flow_ms||scene_transition_active(now)))return;
+ if(session.lstage==L_PICK&&scene_transition_active(now))return;
  FlowPace pace{session.lstage==L_FLOW,now};
  std::string heading;
  if(session.lstage!=L_BATTLE&&blocking_dialog(heading)){diag("dialog closed: "+heading);finish("error","Stopped: "+(heading.empty()?std::string("the game showed a dialog"):heading));return;}
  if(session.lstage==L_PICK){
   if(now-session.lstage_ms>20000){finish("error","No Team Leaders on the Battle screen");return;}
   // Just reopened the Battle screen: wait for it, not the leftover list.
-  if(session.last_tap&&now-session.last_tap<8000&&!screen(cls("Niantic.Holoholo.Combat.HubState","CombatHubGuiController"),true))return;
-  Root widgets=objects_of(cls("Niantic.Holoholo.Combat.HubState.Training","NpcTrainerWidget"));const size_t n=array_length(widgets.get());
+  if(session.last_tap&&now-session.last_tap<8000&&!hub_screen(now,true))return;
+  Root widgets=objects_of(cls_or_null("Niantic.Holoholo.Combat.HubState.Training","NpcTrainerWidget"));const size_t n=array_length(widgets.get());
   for(size_t i=0;i<n&&i<8;++i){
    void *w=element(widgets.get(),i);if(!w||!active_in_hierarchy(w))continue;
    Root keep(w);session.leader=component_text(w);if(session.leader.empty())session.leader="a Team Leader";
-   check_permission();call(keep.get(),"OnClick");status("running","Challenging "+session.leader);leader_stage(L_FLOW,now);return;
+   check_permission();call(keep.get(),"OnClick");mark_scene_transition(now);status("running","Challenging "+session.leader);leader_stage(L_FLOW,now);return;
   }
   return;
  }
  if(session.lstage==L_FLOW){
-  if(screen(cls("Niantic.Holoholo.Combat.UI","CombatVNextGuiController"))){diag("battle started after "+std::to_string(now-session.lstage_ms)+" ms; "+std::to_string(session.flow_polls)+" polls, slowest "+std::to_string(session.flow_cost)+" ms");status("running","Battling "+session.leader);leader_stage(L_BATTLE,now);return;}
+  if(probe_screen("Niantic.Holoholo.Combat.UI","CombatVNextGuiController")){diag("battle started after "+std::to_string(now-session.lstage_ms)+" ms; "+std::to_string(session.flow_polls)+" polls, slowest "+std::to_string(session.flow_cost)+" ms");status("running","Battling "+session.leader);leader_stage(L_BATTLE,now);return;}
   if(now-session.lstage_ms>90000){diag("stuck; open screens: "+open_screens());finish("error","The training battle did not start ("+session.seen+")");return;}
   if(!session.stuck_logged&&now-session.lstage_ms>20000){session.stuck_logged=true;diag("still starting ("+session.seen+"); open screens: "+open_screens());}
   if(press_conversation()){if(session.seen.size()<200)session.seen+="talk ";return;}
   // A Team Leader list left loaded by an earlier battle (the Battle screen itself closed) takes the
   // tap and does nothing. Nothing came up and no Battle screen is open: open it and pick again.
   if(session.seen.empty()&&now-session.lstage_ms>10000&&session.hub_tries<2&&
-     !screen(cls("Niantic.Holoholo.Combat.HubState","CombatHubGuiController"),true)){
+     !hub_screen(now,true)){
    diag("challenge did nothing; opening the Battle screen");session.stuck_logged=false;session.last_tap=0;
    Root spawner=resolve("Niantic.Holoholo.Combat.HubState","ICombatHubSpawner");require(bool(spawner),"Battle hub unavailable");
    check_permission();void *args[]={nullptr};const bool opened=unbox<bool>(call(spawner.get(),"SpawnCombatHub",1,args));
+   mark_scene_transition(now);
    ++session.hub_tries;diag("SpawnCombatHub "+std::to_string(opened));status("running","Opening the Battle screen");
    leader_stage(L_PICK,now);session.last_tap=now;return;
   }
   if(session.last_tap&&now-session.last_tap<2000)return;
   if(close_info_cards()){session.last_tap=now;if(session.seen.size()<200)session.seen+="info ";return;}
-  if(Root s=screen(cls("Niantic.Holoholo.Combat.NpcTrainers","NpcTrainerInterstitialGui"))){
-   check_permission();call(s.get(),"PressChallenge");session.last_tap=now;session.seen+="challenge ";return;
+  if(Root s=probe_screen("Niantic.Holoholo.Combat.NpcTrainers","NpcTrainerInterstitialGui")){
+   check_permission();call(s.get(),"PressChallenge");mark_scene_transition(now);session.last_tap=now;session.seen+="challenge ";return;
   }
-  if(Root w=live(cls("Niantic.Holoholo.Combat.PokemonPartyState","CombatPokemonPartyWidget"))){
+  if(Root w=live_named("Niantic.Holoholo.Combat.PokemonPartyState","CombatPokemonPartyWidget")){
    // A slow phone keeps the party screen up while the battle loads (24 s seen on a Galaxy A04s), so wait well past that.
    if(session.submits>=3){if(now-session.last_tap>45000)finish("error","The battle party could not start; heal or revive your Pokémon");return;}
-   check_permission();call(w.get(),"SubmitButtonPressed");++session.submits;session.last_tap=now;session.seen+="party ";return;
+   check_permission();call(w.get(),"SubmitButtonPressed");mark_scene_transition(now);++session.submits;session.last_tap=now;session.seen+="party ";return;
   }
-  if((!session.league_ms||now-session.league_ms>3500)&&live(cls("Niantic.Holoholo.Combat.LeagueState","CombatLeagueWidget"))){
+  if((!session.league_ms||now-session.league_ms>3500)&&live_named("Niantic.Holoholo.Combat.LeagueState","CombatLeagueWidget")){
    if(session.league_ms&&!session.last_league.empty())session.tried_leagues.push_back(session.last_league);
    std::string name;int visible_panels=0;Root b=league_button(name,visible_panels);
    if(b){
-    check_permission();call(b.get(),"Press");
+    check_permission();call(b.get(),"Press");mark_scene_transition(now);
     session.last_tap=session.league_ms=now;session.last_league=name;session.league=name;
     if(session.seen.size()<200)session.seen+="league ";
     diag("trying league: "+name);
@@ -1041,31 +1081,34 @@ void leader_step(){
  }
  if(session.lstage==L_BATTLE){
   session.searched=false;
-  if(found_screen(session.found_resolve,cls("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController"),true,now,1000,1000)){
+  void *resolve_cls=cls_or_null("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController");
+  if(resolve_cls&&found_screen(session.found_resolve,resolve_cls,true,now,1000,1000)){
    diag("battle over: "+std::to_string(session.taps)+" fast taps, "+std::to_string(session.charged)+" charged attacks, "+std::to_string(session.shields)+" shields");
    status("running","Battle over");leader_stage(L_RESOLVE,now);return;
   }
   if(now-session.lstage_ms>420000){finish("error","The training battle took too long");return;}
-  Root gui=found_screen(session.found_gui,cls("Niantic.Holoholo.Combat.UI","CombatVNextGuiController"),false,now,250,3000);
+  void *gui_cls=cls_or_null("Niantic.Holoholo.Combat.UI","CombatVNextGuiController");
+  Root gui=gui_cls?found_screen(session.found_gui,gui_cls,false,now,250,3000):Root();
   if(gui)fight(gui.get(),now);
   if(now-session.status_ms>=20000){session.status_ms=now;status("running","Battling "+session.leader);}
   return;
  }
  if(session.lstage==L_RESOLVE){
-  Root r=screen(cls("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController"),true);
+  Root r=probe_screen("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController",true);
   if(!r){leader_stage(L_LEAVE,now);return;}
   if(now-session.lstage_ms<4000||(session.last_tap&&now-session.last_tap<4000))return;
   if(now-session.lstage_ms>60000){finish("error","The battle results did not close");return;}
-  call(r.get(),"CloseButtonPressed");session.last_tap=now;return;
+  call(r.get(),"CloseButtonPressed");mark_scene_transition(now);session.last_tap=now;return;
  }
  if(session.lstage==L_LEAVE){
+  if(scene_transition_active(now))return;
   if(press_conversation())return;
-  Root hub=screen(cls("Niantic.Holoholo.Combat.HubState","CombatHubGuiController"));
+  Root hub=hub_screen(now);
   if(!hub||now-session.lstage_ms>30000){
    finish("done","Trained with "+session.leader+(session.league.empty()?"":" in "+session.league)+(hub?"; close the Battle screen":""));return;
   }
   if(session.last_tap&&now-session.last_tap<3000)return;
-  call(hub.get(),"TriggerBackButtonResponse");session.last_tap=now;
+  call(hub.get(),"TriggerBackButtonResponse");mark_scene_transition(now);session.last_tap=now;
  }
 }
 
