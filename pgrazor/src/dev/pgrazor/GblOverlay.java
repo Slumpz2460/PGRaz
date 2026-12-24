@@ -92,7 +92,7 @@ final class GblOverlay extends LinearLayout {
     private final LinearLayout autoRow, shieldRow, tankRow, pauseRow, matchupRow;
     private final List<TextView> bodyLabels = new ArrayList<>();
     private final MatchupCardView matchupCard;
-    private final LruCache<String, Bitmap> iconCache = new LruCache<>(2 * 1024 * 1024) {
+    private final LruCache<String, Bitmap> iconCache = new LruCache<String, Bitmap>(2 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap value) {
             return value == MISSING ? 1 : value.getAllocationByteCount();
         }
