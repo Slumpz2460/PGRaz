@@ -137,8 +137,8 @@ final class SettingsPanel {
     private final java.util.List<TextView> groupHeads=new java.util.ArrayList<>();
     private final java.util.List<TextView> captions=new java.util.ArrayList<>();
     private final java.util.List<CheckBox> languageChoices=new java.util.ArrayList<>();
-    private static final String[] LANGUAGE_TAGS={I18n.AUTO,"en","pt-BR","ru","zh"};
-    private static final String[] LANGUAGE_KEYS={"language_auto","language_en","language_pt","language_ru","language_zh"};
+    private static final String[] LANGUAGE_TAGS={I18n.AUTO,"en","es","fr","ar","pt-BR","ru","zh","ja","de","ko","it","tr","id","nl","sv","nb","da","el","th","vi","fa","pl","uk","he","ms"};
+    private static final String[] LANGUAGE_KEYS={"language_auto","language_en","language_es","language_fr","language_ar","language_pt","language_ru","language_zh","language_ja","language_de","language_ko","language_it","language_tr","language_id","language_nl","language_sv","language_nb","language_da","language_el","language_th","language_vi","language_fa","language_pl","language_uk","language_he","language_ms"};
     private String appliedLocale="", appliedSetting="";
     private boolean rebuildingLanguage;
 
@@ -503,7 +503,18 @@ final class SettingsPanel {
 
         // Closing the full-screen settings panel simply returns to the game (or the quick menu on the next tap).
         closeIcon.setOnClickListener(v -> { hideKeyboard(); hide(); });
+        applyLayoutDirection();
         updateContentWidth();
+    }
+
+    /** Applies left-to-right or right-to-left layout and text direction for the active locale. */
+    private void applyLayoutDirection(){
+        boolean rtl=I18n.isRtl(I18n.activeTag());
+        int dir=rtl?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR;
+        int textDir=rtl?View.TEXT_DIRECTION_RTL:View.TEXT_DIRECTION_LTR;
+        panel.setLayoutDirection(dir);
+        panel.setTextDirection(textDir);
+        if(content!=null){content.setLayoutDirection(dir);content.setTextDirection(textDir);}
     }
 
     /** Rebuilds the settings body right away when the language setting or resolved locale changes. */

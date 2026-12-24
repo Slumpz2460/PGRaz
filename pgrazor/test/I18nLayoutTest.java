@@ -19,7 +19,7 @@ public final class I18nLayoutTest {
         check(UiViewportPolicy.menuExtent(196, 216, 1f) == 196, "menu extent inside compact bounds");
 
         int checked = 0;
-        for (Map.Entry<String, String> entry : I18n.RU.entrySet()) {
+        for (Map.Entry<String, String> entry : I18n.tableFor("ru").entrySet()) {
             String value = entry.getValue();
             int normal = UiViewportPolicy.wrappedLines(value, textWidth, glyph15);
             int enlarged = UiViewportPolicy.wrappedLines(value, textWidth, glyph15 * 3f);

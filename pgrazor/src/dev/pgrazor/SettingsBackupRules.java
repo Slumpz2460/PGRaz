@@ -55,7 +55,7 @@ public final class SettingsBackupRules {
     private static void setting(String key,Object raw)throws JSONException{
         require(ALLOWED.contains(key),I18n.format("backup_err_unknown_setting",key));require(raw instanceof String,I18n.format("backup_err_invalid_setting",key));String value=(String)raw;
         if(BOOLEANS.contains(key)){require(value.equals("true")||value.equals("false"),I18n.format("backup_err_invalid_value",key));return;}
-        if(key.equals("ui_language")){require(Arrays.asList("auto","en","pt-BR","ru","zh").contains(value),I18n.t("backup_err_language"));return;}
+        if(key.equals("ui_language")){require(Arrays.asList(I18n.UI_LANGUAGE_VALUES).contains(value),I18n.t("backup_err_language"));return;}
         if(key.equals("buddyEmotionBerries")){require(BuddyEmotionPreferences.validBerries(value),I18n.t("backup_err_buddy_berry_priority"));return;}
         if(key.equals("itemRules")||key.equals("itemLimits")){itemRules(value);return;}
         if(key.equals("transferKeepSpecies")||key.equals("evolveTransferSpecies")){keepSpecies(value);return;}

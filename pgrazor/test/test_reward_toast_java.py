@@ -31,7 +31,7 @@ class RewardToastTests(unittest.TestCase):
                 (src / name).write_text(body, encoding='utf-8')
             out = Path(work) / 'classes'
             subprocess.run([javac, '-encoding', 'UTF-8', '-d', str(out), *[str(src / n) for n in STUBS],
-                            str(ROOT / 'src/dev/pgrazor/I18n.java'), str(ROOT / 'src/dev/pgrazor/RewardToast.java'), str(ROOT / 'test/RewardToastTest.java')],
+                            *[str(p) for p in sorted((ROOT / 'src/dev/pgrazor').glob('I18n*.java'))], str(ROOT / 'src/dev/pgrazor/RewardToast.java'), str(ROOT / 'test/RewardToastTest.java')],
                            check=True, timeout=60)
             result = subprocess.run([java, '-cp', str(out), 'dev.pgrazor.RewardToastTest'], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

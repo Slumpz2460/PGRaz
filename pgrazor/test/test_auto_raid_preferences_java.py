@@ -9,7 +9,7 @@ class AutoRaidPreferencesJavaTests(unittest.TestCase):
     def test_configuration_contract(self):
         compiler, runtime = java_tools()
         with tempfile.TemporaryDirectory(prefix="pgrazor-auto-raid-") as work:
-            sources = [ROOT / "src/dev/pgrazor/I18n.java", ROOT / "src/dev/pgrazor/AutoRaidPreferences.java", ROOT / "test/AutoRaidPreferencesTest.java"]
+            sources = [*sorted((ROOT / 'src/dev/pgrazor').glob('I18n*.java')), ROOT / "src/dev/pgrazor/AutoRaidPreferences.java", ROOT / "test/AutoRaidPreferencesTest.java"]
             result = subprocess.run([str(compiler), "-encoding", "UTF-8", "-d", work, *map(str, sources)], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(runtime), "-cp", work, "dev.pgrazor.AutoRaidPreferencesTest"], capture_output=True, text=True, timeout=30)

@@ -29,7 +29,7 @@ class GpxJavaTests(unittest.TestCase):
         compiler, runtime = java_tools()
         with tempfile.TemporaryDirectory(prefix='pgrazor-gpx-codec-') as directory:
             work = Path(directory)
-            sources = [ROOT / 'src/dev/pgrazor/I18n.java', ROOT / 'src/dev/pgrazor/GpxRoute.java', ROOT / 'src/dev/pgrazor/GpxCodec.java',
+            sources = [*sorted((ROOT / 'src/dev/pgrazor').glob('I18n*.java')), ROOT / 'src/dev/pgrazor/GpxRoute.java', ROOT / 'src/dev/pgrazor/GpxCodec.java',
                        ROOT / 'test/GpxRouteTest.java', ROOT / 'test/GpxCodecTest.java']
             compiled = subprocess.run([str(compiler), '-encoding', 'UTF-8', '-d', str(work), *map(str, sources)],
                                       capture_output=True, text=True, timeout=30)
@@ -64,7 +64,7 @@ final class AccountProfiles {
             data = work / 'data'
             data.mkdir()
             classes = work / 'classes'
-            sources = [stub, profiles, ROOT / 'src/dev/pgrazor/I18n.java', ROOT / 'src/dev/pgrazor/GpxRoute.java', ROOT / 'src/dev/pgrazor/GpxCodec.java',
+            sources = [stub, profiles, *sorted((ROOT / 'src/dev/pgrazor').glob('I18n*.java')), ROOT / 'src/dev/pgrazor/GpxRoute.java', ROOT / 'src/dev/pgrazor/GpxCodec.java',
                        ROOT / 'src/dev/pgrazor/GpxStore.java', ROOT / 'test/GpxStoreTest.java']
             compiled = subprocess.run([str(compiler), '-encoding', 'UTF-8', '-d', str(classes), *map(str, sources)],
                                       capture_output=True, text=True, timeout=30)

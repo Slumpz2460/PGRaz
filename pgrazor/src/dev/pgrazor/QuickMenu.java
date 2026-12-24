@@ -284,12 +284,13 @@ public final class QuickMenu {
         for(int i=0;i<rows.size();i++)rows.get(i).setVisibility((hidden&visibilityBits.get(i))==0?View.VISIBLE:View.GONE);
         if(isShowing())card.post(this::position);
     }
-    public void onRefresh() { updateIconMode(); if (isShowing()) {updateVisibility();updateWalk();updateControls();} }
+    public void onRefresh() { applyLayoutDirection(); updateIconMode(); if (isShowing()) {updateVisibility();updateWalk();updateControls();} }
     public void applyScale(float scale){viewport.setPivotX(0);viewport.setPivotY(0);viewport.setScaleX(scale);viewport.setScaleY(scale);if(isShowing())card.post(this::position);}
     public boolean isShowing() { return popup.isShowing(); }
     public void toggle() { if (isShowing()) hide(); else show(); }
     public void hide() { if(popup.isShowing())popup.dismiss(); }
     public void show() {
+        applyLayoutDirection();
         updateIconMode();
         updateVisibility();
         updateWalk();
@@ -407,7 +408,17 @@ public final class QuickMenu {
         parent.removeOnLayoutChangeListener(parentLayoutListener);
     }
 
+    /** Applies left-to-right or right-to-left direction so the popup rows align with the active locale. */
+    private void applyLayoutDirection() {
+        boolean rtl = I18n.isRtl(I18n.activeTag());
+        int dir = rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR;
+        int textDir = rtl ? View.TEXT_DIRECTION_RTL : View.TEXT_DIRECTION_LTR;
+        root.setLayoutDirection(dir); root.setTextDirection(textDir);
+        card.setLayoutDirection(dir); card.setTextDirection(textDir);
+    }
+
     public void applyTheme() {
+        applyLayoutDirection();
         Window window=popup.getWindow();
         if(window!=null)window.setBackgroundDrawable(SettingsUi.rounded(activity,android.graphics.Color.TRANSPARENT,Theme.RADIUS_CARD));
         tint.setBackground(SettingsUi.rounded(activity,Theme.surface(),Theme.RADIUS_CARD));
