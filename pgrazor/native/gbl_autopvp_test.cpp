@@ -70,6 +70,42 @@ extern "C" __attribute__((weak)) void pgr_gbl_report_match_end(int result) {
 #include "gbl_autopvp.cpp"
 #pragma GCC diagnostic pop
 
+namespace {
+// Minimal metadata/runtime fakes for the field-size guard tests. field_get_value writes the
+// field's declared size, matching il2cpp; an unguarded 16-byte value type would smash the stack.
+struct FakeFieldType {
+    bool value = true;
+    int size = 4;
+};
+int field_get_value_calls = 0;
+void *fake_field_get_type(void *field) { return field; }
+void *fake_class_from_type(void *type) { return type; }
+bool fake_class_is_valuetype(void *klass) { return static_cast<FakeFieldType *>(klass)->value; }
+int fake_class_value_size(void *klass, int *align) {
+    if (align) *align = 1;
+    return static_cast<FakeFieldType *>(klass)->size;
+}
+char *fake_type_get_name(void *) {
+    static char name[] = "System.Int32";
+    return name;
+}
+void fake_mem_free(void *) {}
+void fake_field_get_value(void *, void *field, void *out) {
+    ++field_get_value_calls;
+    const int size = static_cast<FakeFieldType *>(field)->size;
+    if (size == 1) {
+        static const unsigned char one = 1;
+        std::memcpy(out, &one, 1);
+        return;
+    }
+    static const unsigned char bytes[16] = {0x78, 0x56, 0x34, 0x12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    std::memcpy(out, bytes, size_t(size));
+}
+void *fake_object_get_class(void *object) { return object; }
+void *fake_class_get_type(void *klass) { return klass; }
+void *fake_object_unbox(void *object) { return object; }
+}  // namespace
+
 int main() {
     pgr_gbl::set_action_callback(&on_action, nullptr);
     pgr_gbl::reset_for_test();
@@ -194,6 +230,88 @@ int main() {
     assert(pgr_gbl::mode() == pgr_gbl::Mode::OFF);
     assert(!pgr_gbl::deliver_action(pgr_gbl::Action::CLAIM_REWARD, 103));
     assert(pgr_gbl::last_telemetry().valid);
+
+    // --- Null/unloaded managed object guards --------------------------------------------
+    {
+        bool still = true;
+        assert(!pgr_gbl::pressed_charge_still(still) && !still);
+        assert(pgr_gbl::ui_text(nullptr).empty());
+        assert(!pgr_gbl::ui_battle_present());
+        assert(!pgr_gbl::ui_manual_leave_prompt());
+    }
+
+    // --- Scene transition cooldown gate ------------------------------------------------
+    {
+        pgr_gbl::clear_ui_stage_locked();
+        assert(!pgr_gbl::ui_scene_transition_active(0));
+        pgr_gbl::ui_mark_scene_transition(5000);
+        assert(pgr_gbl::ui_scene_transition_active(5000));
+        assert(pgr_gbl::ui_scene_transition_active(5899));
+        assert(!pgr_gbl::ui_scene_transition_active(5900));
+        // A later click extends the hold; an ignored zero timestamp never arms it.
+        pgr_gbl::ui_mark_scene_transition(5100);
+        assert(pgr_gbl::ui_scene_transition_active(5950));
+        pgr_gbl::ui_mark_scene_transition(0);
+        assert(pgr_gbl::ui_scene_transition_active(5950));
+        assert(!pgr_gbl::ui_scene_transition_active(6000));
+        pgr_gbl::clear_ui_stage_locked();
+    }
+
+    // --- Field-size guards: stale/oversized value types cannot overwrite stack slots ---
+    {
+        const PgrBootBinding saved_boot = pgr_gbl::g_boot;
+        const bool saved_ready = pgr_gbl::g_boot_ready;
+        pgr_gbl::g_boot = PgrBootBinding{};
+        pgr_gbl::g_boot_ready = true;
+        pgr_gbl::g_boot.meta.field_get_type = reinterpret_cast<void *>(&fake_field_get_type);
+        pgr_gbl::g_boot.meta.class_from_type = reinterpret_cast<void *>(&fake_class_from_type);
+        pgr_gbl::g_boot.meta.class_is_valuetype = reinterpret_cast<void *>(&fake_class_is_valuetype);
+        pgr_gbl::g_boot.meta.class_value_size = reinterpret_cast<void *>(&fake_class_value_size);
+        pgr_gbl::g_boot.meta.type_get_name = reinterpret_cast<void *>(&fake_type_get_name);
+        pgr_gbl::g_boot.meta.mem_free = reinterpret_cast<void *>(&fake_mem_free);
+        pgr_gbl::g_boot.meta.class_get_type = reinterpret_cast<void *>(&fake_class_get_type);
+        pgr_gbl::g_boot.runtime.field_get_value = reinterpret_cast<void *>(&fake_field_get_value);
+        pgr_gbl::g_boot.runtime.object_get_class = reinterpret_cast<void *>(&fake_object_get_class);
+        pgr_gbl::g_boot.runtime.object_unbox = reinterpret_cast<void *>(&fake_object_unbox);
+        unsigned char payload[16] = {0};
+        FakeFieldType int32_type{true, 4};
+        FakeFieldType bool_type{true, 1};
+        FakeFieldType oversized_type{true, 16};
+        FakeFieldType reference_type{false, 8};
+
+        field_get_value_calls = 0;
+        int64_t number = 0;
+        assert(pgr_gbl::ui_field_number(payload, &int32_type, number));
+        assert(number == 0x12345678 && field_get_value_calls == 1);
+        assert(pgr_gbl::ui_read<int32_t>(payload, &int32_type) == 0x12345678);
+        assert(pgr_gbl::ui_read<bool>(payload, &bool_type));
+
+        // Oversized value types are refused before field_get_value can write past the slot.
+        field_get_value_calls = 0;
+        number = 777;
+        assert(!pgr_gbl::ui_field_number(payload, &oversized_type, number));
+        assert(number == 777 && field_get_value_calls == 0);
+        bool threw = false;
+        try {
+            (void)pgr_gbl::ui_read<uint32_t>(payload, &oversized_type);
+        } catch (const pgr_gbl::UiFailure &) {
+            threw = true;
+        }
+        assert(threw && field_get_value_calls == 0);
+        // A 4-byte field is never copied into a 1-byte stack variable.
+        threw = false;
+        try {
+            (void)pgr_gbl::ui_read<bool>(payload, &int32_type);
+        } catch (const pgr_gbl::UiFailure &) {
+            threw = true;
+        }
+        assert(threw);
+        // Reference fields stay pointer-width and read normally.
+        assert(pgr_gbl::ui_read<void *>(payload, &reference_type) != nullptr);
+
+        pgr_gbl::g_boot = saved_boot;
+        pgr_gbl::g_boot_ready = saved_ready;
+    }
 
     std::puts("PASS gbl_autopvp stale token, actions, shield, tank and watchdog gates");
     return 0;

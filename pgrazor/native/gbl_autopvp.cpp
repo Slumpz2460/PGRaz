@@ -24,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <time.h>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -632,10 +633,40 @@ void *ui_field_info(void *k, const char *name) {
     return f;
 }
 
+// il2cpp_field_get_value writes the field's full value size. Check the runtime
+// size first so a stale or mismatched field type cannot overwrite a stack slot.
+bool ui_field_size(void *f, size_t &size, bool &is_value) {
+    if (!f) return false;
+    void *type = ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(f);
+    if (!type) return false;
+    void *klass = ui_fn<void *(*)(void *)>(g_boot.meta.class_from_type)(type);
+    if (!klass) return false;
+    is_value = ui_fn<bool (*)(void *)>(g_boot.meta.class_is_valuetype)(klass);
+    if (!is_value) {
+        size = sizeof(void *);
+        return true;
+    }
+    int align = 0;
+    const int n = ui_fn<int (*)(void *, int *)>(g_boot.meta.class_value_size)(klass, &align);
+    if (n <= 0 || n > 8) return false;
+    size = static_cast<size_t>(n);
+    return true;
+}
+
 template <class T>
 T ui_read(void *o, void *f) {
+    ui_require(o != nullptr && f != nullptr, "field read");
+    size_t size = 0;
+    bool is_value = true;
+    ui_require(ui_field_size(f, size, is_value) && size <= sizeof(T), "field size");
+    unsigned char raw[sizeof(T)]{};
+    ui_fn<void (*)(void *, void *, void *)>(g_boot.runtime.field_get_value)(o, f, raw);
     T value{};
-    ui_fn<void (*)(void *, void *, void *)>(g_boot.runtime.field_get_value)(o, f, &value);
+    if constexpr (std::is_same<T, bool>::value) {
+        value = raw[0] != 0;
+    } else {
+        std::memcpy(&value, raw, size);
+    }
     return value;
 }
 
@@ -669,8 +700,26 @@ T ui_unbox(void *o) {
     ui_require(o != nullptr, "boxed value");
     void *p = ui_fn<void *(*)(void *)>(g_boot.runtime.object_unbox)(o);
     ui_require(p != nullptr, "boxed value");
+    size_t size = sizeof(T);
+    if (g_boot.runtime.object_get_class && g_boot.meta.class_get_type &&
+        g_boot.meta.class_from_type && g_boot.meta.class_is_valuetype &&
+        g_boot.meta.class_value_size) {
+        void *k = ui_fn<void *(*)(void *)>(g_boot.runtime.object_get_class)(o);
+        void *type = k ? ui_fn<void *(*)(void *)>(g_boot.meta.class_get_type)(k) : nullptr;
+        void *boxed = type ? ui_fn<void *(*)(void *)>(g_boot.meta.class_from_type)(type) : nullptr;
+        if (boxed && ui_fn<bool (*)(void *)>(g_boot.meta.class_is_valuetype)(boxed)) {
+            int align = 0;
+            const int n = ui_fn<int (*)(void *, int *)>(g_boot.meta.class_value_size)(boxed, &align);
+            if (n <= 0 || n > 8) return T{};
+            size = static_cast<size_t>(n);
+        }
+    }
     T value{};
-    std::memcpy(&value, p, sizeof(value));
+    if constexpr (std::is_same<T, bool>::value) {
+        value = p != nullptr && *static_cast<const unsigned char *>(p) != 0 && size > 0;
+    } else {
+        std::memcpy(&value, p, size < sizeof(T) ? size : sizeof(T));
+    }
     return value;
 }
 
@@ -723,10 +772,15 @@ UiRoot ui_find_active(void *k) {
 }
 
 size_t ui_array_length(void *a) {
-    return a ? ui_fn<size_t (*)(void *)>(ui_exp("array_length"))(a) : 0;
+    if (!a) return 0;
+    static size_t (*length_fn)(void *) = nullptr;
+    if (!length_fn) length_fn = ui_fn<size_t (*)(void *)>(ui_exp("array_length"));
+    const size_t n = length_fn(a);
+    return n > 65536 ? 0 : n;
 }
 
 void *ui_element(void *a, size_t i) {
+    if (!a || i >= ui_array_length(a)) return nullptr;
     return reinterpret_cast<void **>(static_cast<char *>(a) + 32)[i];
 }
 
@@ -796,7 +850,10 @@ bool ui_field_number(void *o, void *field, int64_t &out) {
         return false;
     }
     int align = 0;
-    int size = ui_fn<int (*)(void *, int *)>(g_boot.meta.class_value_size)(klass, &align);
+    const int size = ui_fn<int (*)(void *, int *)>(g_boot.meta.class_value_size)(klass, &align);
+    // Only fixed-width scalar fields fit the 8-byte staging slot; larger value types
+    // would overwrite the caller's stack if passed straight to field_get_value.
+    if (size <= 0 || size > 8) return false;
     uint64_t raw = 0;
     ui_fn<void (*)(void *, void *, void *)>(g_boot.runtime.field_get_value)(o, field, &raw);
     if (size <= 4) out = static_cast<int64_t>(raw & 0xFFFFFFFFu);
