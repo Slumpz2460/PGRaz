@@ -489,6 +489,7 @@ public final class Theme {
             View found = decor.findViewById(id);
             if (found instanceof Button && found.getVisibility() == View.VISIBLE) shown.add((Button) found);
         }
+        int gap = dp(c, 4);
         int single = Math.round(c.getResources().getDisplayMetrics().widthPixels * 0.62f);
         for (Button b : shown) {
             b.setAllCaps(false); b.setLetterSpacing(0.01f); b.setTypeface(medium()); b.setTextSize(14); b.setStateListAnimator(null);
@@ -500,28 +501,68 @@ public final class Theme {
             else { b.setBackground(secondaryPill(c)); b.setTextColor(states(faint(), accent())); b.setElevation(0); }
             int min = shown.size() == 1 ? single : 0;
             b.setMinWidth(min); b.setMinimumWidth(min);
-            ViewGroup.LayoutParams lp = b.getLayoutParams();
-            if (lp instanceof LinearLayout.LayoutParams) {
-                LinearLayout.LayoutParams m = (LinearLayout.LayoutParams) lp;
-                m.gravity = Gravity.CENTER_VERTICAL; m.topMargin = m.bottomMargin = dp(c, 4); m.leftMargin = m.rightMargin = dp(c, 4);
-                if (shown.size() > 1) { m.width = 0; m.weight = 1; }
+        }
+        if (!shown.isEmpty()) {
+            // The platform ButtonBarLayout remembers that it stacked the buttons before styling, and
+            // keeps stacking them even after the wider labels are restyled; equal-width buttons in a
+            // vertical bar then collapse to zero width. Move the pills into a plain horizontal bar.
+            ViewGroup oldBar = shown.get(0).getParent() instanceof ViewGroup ? (ViewGroup) shown.get(0).getParent() : null;
+            LinearLayout bar = new LinearLayout(c);
+            bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.CENTER);
+            if (oldBar != null) {
+                for (Button b : shown) {
+                    if (b.getParent() instanceof ViewGroup) ((ViewGroup) b.getParent()).removeView(b);
+                    bar.addView(b);
+                }
+                if (oldBar.getParent() instanceof ViewGroup) {
+                    ViewGroup parent = (ViewGroup) oldBar.getParent();
+                    int index = parent.indexOfChild(oldBar);
+                    ViewGroup.LayoutParams oldLp = oldBar.getLayoutParams();
+                    parent.removeViewAt(index);
+                    parent.addView(bar, index, oldLp);
+                }
+            } else {
+                for (Button b : shown) {
+                    if (b.getParent() instanceof ViewGroup) ((ViewGroup) b.getParent()).removeView(b);
+                    bar.addView(b);
+                }
+            }
+            int barWidth = c.getResources().getDisplayMetrics().widthPixels - 2 * dp(c, 24) - 2 * dp(c, 12);
+            int perButton = shown.size() > 1 ? (barWidth - shown.size() * 2 * gap) / shown.size() : barWidth;
+            boolean equal = shown.size() > 1, stacked = false;
+            if (equal) {
+                int wrapTotal = 2 * dp(c, 12) + shown.size() * 2 * gap;
+                boolean fitsEqual = true;
+                for (Button b : shown) {
+                    CharSequence text = b.getText();
+                    int need = (int) Math.ceil(b.getPaint().measureText(text == null ? "" : text.toString())) + 2 * dp(c, 12);
+                    wrapTotal += need;
+                    if (need + dp(c, 8) > perButton) fitsEqual = false;
+                }
+                if (!fitsEqual) {
+                    if (wrapTotal + dp(c, 8) <= barWidth) equal = false;
+                    else stacked = true;
+                }
+            }
+            for (Button b : shown) {
+                LinearLayout.LayoutParams m = new LinearLayout.LayoutParams(
+                    stacked ? ViewGroup.LayoutParams.MATCH_PARENT : equal ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                m.gravity = stacked ? Gravity.CENTER : Gravity.CENTER_VERTICAL;
+                m.topMargin = m.bottomMargin = gap; m.leftMargin = m.rightMargin = gap;
+                if (equal && !stacked) m.weight = 1;
                 b.setLayoutParams(m);
             }
-        }
-        if (!shown.isEmpty() && shown.get(0).getParent() instanceof LinearLayout) {
-            LinearLayout bar = (LinearLayout) shown.get(0).getParent();
-            bar.setOrientation(LinearLayout.HORIZONTAL); bar.setGravity(Gravity.CENTER);
-            int spacerId = c.getResources().getIdentifier("spacer", "id", "android");
-            View spacer = spacerId == 0 ? null : bar.findViewById(spacerId);
-            if (spacer != null) spacer.setVisibility(View.GONE);
-            bar.setPadding(dp(c, 12), bar.getPaddingTop(), dp(c, 12), bar.getPaddingBottom());
+            if (stacked) { bar.setOrientation(LinearLayout.VERTICAL); bar.setPadding(dp(c, 12), dp(c, 2), dp(c, 12), 0); }
+            else bar.setPadding(dp(c, 12), 0, dp(c, 12), 0);
             if (bar.getParent() instanceof View) {
                 View host = (View) bar.getParent();
                 host.setPadding(host.getPaddingLeft(), dp(c, 6), host.getPaddingRight(), dp(c, 12));
                 // The platform dialog layout gives the button area only its minimum height when the
                 // content is tall; make that minimum the full pill row so it is never clipped.
                 int need = dp(c, Size.PILL_HEIGHT_DP + 8) + dp(c, 6) + dp(c, 12) + bar.getPaddingTop() + bar.getPaddingBottom();
-                host.setMinimumHeight(need); bar.setMinimumHeight(dp(c, Size.PILL_HEIGHT_DP + 8));
+                host.setMinimumHeight(stacked ? Math.max(need, shown.size() * (dp(c, Size.PILL_HEIGHT_DP + 8) + 2 * gap) + dp(c, 2) + dp(c, 6) + dp(c, 12)) : need);
+                bar.setMinimumHeight(dp(c, Size.PILL_HEIGHT_DP + 8));
             }
         }
         if (!full && w != null) capHeight(decor, w, c);
