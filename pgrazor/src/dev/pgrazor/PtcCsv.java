@@ -23,16 +23,18 @@ final class PtcCsv {
         int badNames;
         /** Why nothing could be read, or null. Short; shown to the user. */
         String error;
+        /** I18n key for {@link #error}, for localized display. */
+        String errorKey;
     }
 
     static Result parse(String text) {
         Result out = new Result();
-        if (text == null) { out.error = "Empty file"; return out; }
+        if (text == null) { out.error = "Empty file"; out.errorKey = "ptc_err_empty"; return out; }
         if (text.startsWith("﻿")) text = text.substring(1);
         List<List<String>> rows = rows(text);
         int head = 0;
         while (head < rows.size() && blank(rows.get(head))) head++;
-        if (head == rows.size()) { out.error = "Empty file"; return out; }
+        if (head == rows.size()) { out.error = "Empty file"; out.errorKey = "ptc_err_empty"; return out; }
         int user = -1, pass = -1, trainer = -1;
         List<String> header = rows.get(head);
         for (int i = 0; i < header.size(); i++) {
@@ -41,7 +43,7 @@ final class PtcCsv {
             else if (name.equals("password") && pass < 0) pass = i;
             else if (name.equals("trainername") && trainer < 0) trainer = i;
         }
-        if (user < 0 || pass < 0) { out.error = "Header must be username,password"; return out; }
+        if (user < 0 || pass < 0) { out.error = "Header must be username,password"; out.errorKey = "ptc_err_header"; return out; }
         java.util.HashSet<String> seen = new java.util.HashSet<>();
         for (int r = head + 1; r < rows.size(); r++) {
             List<String> row = rows.get(r);
@@ -54,7 +56,7 @@ final class PtcCsv {
             if (!t.isEmpty() && !validTrainer(t)) { out.badNames++; t = ""; }
             out.accounts.add(new String[]{u, p, t});
         }
-        if (out.accounts.isEmpty()) out.error = "No accounts found";
+        if (out.accounts.isEmpty()) { out.error = "No accounts found"; out.errorKey = "ptc_err_no_accounts"; }
         return out;
     }
 

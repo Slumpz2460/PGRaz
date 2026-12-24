@@ -118,8 +118,9 @@ final class SettingsSearch {
             String localized = I18n.t(key);
             return localized.equals(key) ? text : localized;
         }
-        if ("quick menu entries".equals(normalize(group))) return "Show " + name + " in the quick menu.";
-        if (group != null && !group.isEmpty()) return group + " option.";
+        String englishGroup = group == null ? "" : I18n.englishEquivalent(group);
+        if ("quick menu entries".equals(normalize(englishGroup))) return I18n.format("search_quick_menu_desc", name);
+        if (group != null && !group.isEmpty()) return I18n.format("search_group_option", group);
         return category;
     }
 

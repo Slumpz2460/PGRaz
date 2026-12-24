@@ -17,11 +17,11 @@ final class GymItinerary {
         double metersFrom(double a,double b){return 1000*CooldownState.distance(a,b,lat,lon);}
     }
     static GymItinerary parse(String text,double originLat,double originLon,int radius){
-        if(text.length()>MAX_CHARS)throw new IllegalArgumentException("List too long.");
+        if(text.length()>MAX_CHARS)throw new IllegalArgumentException(I18n.t("gymit_list_too_long"));
         if(radius!=0&&(!CooldownState.valid(originLat,originLon)||!AutoGymPreferences.validRadius(radius)))
-            throw new IllegalArgumentException("A known location and Auto Gym area are required.");
+            throw new IllegalArgumentException(I18n.t("gymit_need_location"));
         String[] lines=text.split("\\r?\\n");
-        if(lines.length>MAX_LINES)throw new IllegalArgumentException("Paste at most "+MAX_LINES+" lines.");
+        if(lines.length>MAX_LINES)throw new IllegalArgumentException(I18n.format("gymit_max_lines",MAX_LINES));
         GymItinerary list=new GymItinerary();
         for(int i=0;i<lines.length;i++){
             if(lines[i].trim().isEmpty())continue;
@@ -33,14 +33,14 @@ final class GymItinerary {
                 if(!CooldownState.valid(lat,lon))throw new NumberFormatException();
                 Entry entry=new Entry(lat,lon,cols.length==3?cols[2].trim():"");
                 if(entry.name.length()>120||entry.name.indexOf('\r')>=0||entry.name.indexOf('\0')>=0){
-                    list.rejected.add("Line "+(i+1)+": invalid gym name (120 characters max)");continue;
+                    list.rejected.add(I18n.format("gymit_invalid_name",i+1));continue;
                 }
                 if(radius==0){list.entries.add(entry);continue;}
                 double meters=entry.metersFrom(originLat,originLon);
                 if(meters<=radius){list.entries.add(entry);continue;}
-                reason=entry.label()+" is "+Math.round(meters)+" m from the list origin (radius "+radius+" m)";
-            }catch(NumberFormatException e){reason="expected latitude −90…90 and longitude −180…180";}
-            list.rejected.add("Line "+(i+1)+": "+reason);
+                reason=I18n.format("gymit_outside_radius",entry.label(),Math.round(meters),radius);
+            }catch(NumberFormatException e){reason=I18n.t("gymit_bad_coords");}
+            list.rejected.add(I18n.format("gymit_bad_line",i+1,reason));
         }
         return list;
     }
@@ -52,7 +52,7 @@ final class GymItinerary {
     static GymItinerary saved(String text){
         text=stored(text);
         GymItinerary list=parse(text,0,0,0);
-        if(!list.rejected.isEmpty()||!list.encode().equals(text))throw new IllegalArgumentException("Invalid gym list");
+        if(!list.rejected.isEmpty()||!list.encode().equals(text))throw new IllegalArgumentException(I18n.t("gymit_invalid_list"));
         return list;
     }
     String encode(){

@@ -51,6 +51,18 @@ public final class LiveFeedDialog {
     private static final String[] CATEGORIES = {"All", "Pokémon", "Stops", "Gyms", "Raids", "Power Spots"};
     private static final double[] RADII = {1, 3, 5, LiveFeedClient.GLOBAL};
     private static final String[] RADIUS_LABELS = {"1 km", "3 km", "5 km", "Global"};
+    private static String categoryLabel(int index) {
+        switch (index) {
+            case 0: return I18n.t("livefeed_cat_all");
+            case 1: return I18n.t("feed_pokemon");
+            case 2: return I18n.t("livefeed_cat_stops");
+            case 3: return I18n.t("livefeed_cat_gyms");
+            case 4: return I18n.t("pogo_mode_raids");
+            case 5: return I18n.t("pogo_mode_power_spots");
+            default: return CATEGORIES[Math.max(0, Math.min(CATEGORIES.length - 1, index))];
+        }
+    }
+    private static String radiusLabel(int index) { return index == RADII.length - 1 ? I18n.t("feedx_global") : RADIUS_LABELS[Math.max(0, Math.min(RADIUS_LABELS.length - 1, index))]; }
     private static final int DEFAULT_REFRESH_SECONDS = 15;
     /** A 429 always backs off at least this long regardless of a shorter server Retry-After. */
     private static final long MIN_BACKOFF_MS = 30_000L;
@@ -64,7 +76,7 @@ public final class LiveFeedDialog {
         AlertDialog dialog = Theme.builder(ui)
             .setTitle("LivePokeMap")
             .setView(root)
-            .setNegativeButton("Close", null)
+            .setNegativeButton(I18n.t("close"), null)
             .create();
         Controller controller = new Controller(activity, ui, dialog, root);
         DialogLifecycle.bind(activity, dialog, controller::close, ()->controller.showingLogin,
@@ -174,11 +186,11 @@ public final class LiveFeedDialog {
             form.setFocusableInTouchMode(true);
             scroll.addView(form, new android.widget.ScrollView.LayoutParams(-1, -2));
             root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-            TextView intro = label("Sign in with your LivePokeMap account.", 14);
+            TextView intro = label(I18n.t("livefeed_dlg_signin_intro"), 14);
             intro.setPadding(0, 0, 0, dp(20));
             form.addView(intro);
             final EditText username = new EditText(ui);
-            username.setHint("Username");
+            username.setHint(I18n.t("livefeed_dlg_username"));
             username.setSingleLine(true);
             username.setInputType(InputType.TYPE_CLASS_TEXT);
             username.setId(View.generateViewId());
@@ -187,7 +199,7 @@ public final class LiveFeedDialog {
             username.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
             addLoginField(form, username);
             final EditText password = new EditText(ui);
-            password.setHint("Password");
+            password.setHint(I18n.t("livefeed_dlg_password"));
             password.setSingleLine(true);
             // Let the user's password manager fill credentials; the app stores only its session.
             password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -197,7 +209,7 @@ public final class LiveFeedDialog {
             password.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
             password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
             addLoginField(form, password);
-            final Button login = button("Log in");
+            final Button login = button(I18n.t("livefeed_dlg_log_in"));
             login.setPadding(0, 0, 0, 0);
             form.addView(login, new LinearLayout.LayoutParams(-1, dp(48)));
             final TextView status = label("", 13);
@@ -215,11 +227,11 @@ public final class LiveFeedDialog {
                 // Clear the password field immediately; it stays only in the local that is handed to
                 // the worker, never logged or saved by PGRazor.
                 password.setText("");
-                if (u.isEmpty() || p.isEmpty()) { status.setText("Enter your username and password."); return; }
+                if (u.isEmpty() || p.isEmpty()) { status.setText(I18n.t("livefeed_err_credentials")); return; }
                 if (loginInFlight) return;
                 loginInFlight = true;
                 login.setEnabled(false);
-                status.setText("Signing in…");
+                status.setText(I18n.t("livefeed_dlg_signing_in"));
                 submitLogin(u, p, login, username, status);
             });
         }
@@ -268,7 +280,7 @@ public final class LiveFeedDialog {
                         loginInFlight = false;
                         if (closed || g != generation) { return; }
                         login.setEnabled(true);
-                        status.setText("Couldn't reach LivePokeMap. Check your connection and try again.");
+                        status.setText(I18n.t("livefeed_dlg_reach_failed"));
                     });
                 }
             });
@@ -280,7 +292,7 @@ public final class LiveFeedDialog {
 
             LinearLayout toolbar = new LinearLayout(ui);
             toolbar.setOrientation(LinearLayout.HORIZONTAL);
-            Button logout = button("Log out"), refresh = button("Refresh"), filterBtn = button("Filters");
+            Button logout = button(I18n.t("feedx_log_out")), refresh = button(I18n.t("livefeed_dlg_refresh")), filterBtn = button(I18n.t("feedx_filters"));
             toolbar.addView(logout, new LinearLayout.LayoutParams(0, dp(44), 1));
             toolbar.addView(refresh, new LinearLayout.LayoutParams(0, dp(44), 1));
             toolbar.addView(filterBtn, new LinearLayout.LayoutParams(0, dp(44), 1));
@@ -290,7 +302,7 @@ public final class LiveFeedDialog {
             filterBtn.setOnClickListener(v -> openFilters());
 
             {
-                TextView around = label("Around current location", 13);
+                TextView around = label(I18n.t("livefeed_dlg_around_here"), 13);
                 around.setPadding(0, dp(6), 0, dp(2));
                 root.addView(around);
 
@@ -302,7 +314,7 @@ public final class LiveFeedDialog {
                 catButtons = new Button[CATEGORIES.length];
                 for (int i = 0; i < CATEGORIES.length; i++) {
                     final int index = i;
-                    Button b = segButton(CATEGORIES[i]);
+                    Button b = segButton(categoryLabel(i));
                     b.setOnClickListener(v -> selectCategory(index));
                     catRow.addView(b, new LinearLayout.LayoutParams(-2, dp(40)));
                     catButtons[i] = b;
@@ -313,11 +325,11 @@ public final class LiveFeedDialog {
                 LinearLayout radiusRow = new LinearLayout(ui);
                 radiusRow.setOrientation(LinearLayout.HORIZONTAL);
                 radiusRow.setGravity(Gravity.CENTER_VERTICAL);
-                radiusRow.addView(label("Radius", 13), new LinearLayout.LayoutParams(dp(58), -2));
+                radiusRow.addView(label(I18n.t("feedx_radius"), 13), new LinearLayout.LayoutParams(dp(58), -2));
                 radiusButtons = new Button[RADII.length];
                 for (int i = 0; i < RADII.length; i++) {
                     final int index = i;
-                    Button b = segButton(RADIUS_LABELS[i]);
+                    Button b = segButton(radiusLabel(i));
                     b.setOnClickListener(v -> selectRadius(index));
                     radiusRow.addView(b, new LinearLayout.LayoutParams(0, dp(40), 1));
                     radiusButtons[i] = b;
@@ -335,7 +347,7 @@ public final class LiveFeedDialog {
             list.setOnItemClickListener((parent, view, pos, id) -> {
                 if (pos >= 0 && pos < visible.size()) openDetails(visible.get(pos));
             });
-            TextView empty = label("No live results in range.", 14);
+            TextView empty = label(I18n.t("feedx_empty_results"), 14);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(0, dp(24), 0, 0);
             listHolder.addView(list, new FrameLayout.LayoutParams(-1, -1));
@@ -373,7 +385,7 @@ public final class LiveFeedDialog {
             org.json.JSONObject working;
             try {
                 working = filters.toStoredJson(); // a fresh, mutable copy the modal edits in place
-            } catch (org.json.JSONException e) { toast("Couldn't open the filters."); return; }
+            } catch (org.json.JSONException e) { toast(I18n.t("feedx_filters_open_failed")); return; }
             LiveFeedFilterDialog.show(activity, ui, working, speciesNames, prefs,
                 this::trackOwn, this::applyFilters);
         }
@@ -467,10 +479,10 @@ public final class LiveFeedDialog {
                     main.post(() -> onSnapshot(g, snap));
                 } catch (LiveFeedClient.FeedException fe) {
                     final int status = fe.status; final long retry = fe.retryAfterMs;
-                    final String msg = safeMessage(fe, "Couldn't load live results right now.");
+                    final String msg = safeMessage(fe, I18n.t("livefeed_dlg_load_failed"));
                     main.post(() -> onFetchError(g, status, retry, msg));
                 } catch (Exception e) {
-                    main.post(() -> onFetchError(g, 0, 0, "Couldn't reach LivePokeMap. Check your connection."));
+                    main.post(() -> onFetchError(g, 0, 0, I18n.t("livefeed_dlg_reach_failed_short")));
                 }
             });
         }
@@ -485,7 +497,7 @@ public final class LiveFeedDialog {
             effectiveKm = snap.effectiveKm;
             note = snap.note;
             if (snap.requestedKm == 5 && !filters.requestsPerfectOnly() && (effectiveKm < 5 || snap.restricted()))
-                note = "Searching " + snap.radiusLabel() + (note.isEmpty() ? "" : "\n" + note);
+                note = I18n.format("livefeed_dlg_searching", snap.radiusLabel()) + (note.isEmpty() ? "" : "\n" + note);
             lastUpdated = snap.fetchedAt;
             lastError = null;
             rebuildVisible(); adapter.notifyDataSetChanged(); updateStatus();
@@ -505,7 +517,7 @@ public final class LiveFeedDialog {
                 // The client clears the session on a 401; drop back to the login form.
                 showingLogin = true; lastError = null; entries.clear(); visible.clear();
                 render();
-                toast("Your LivePokeMap session ended. Please sign in again.");
+                toast(I18n.t("livefeed_dlg_session_ended"));
                 return;
             }
             lastError = message;
@@ -539,21 +551,21 @@ public final class LiveFeedDialog {
             long nowE = SystemClock.elapsedRealtime();
             if (nowE < backoffUntilElapsed) {
                 long s = (backoffUntilElapsed - nowE + 999) / 1000;
-                feedStatus.setText("Rate limited by LivePokeMap. " + (isGlobalRadius() ? "Try again in " : "Retrying in ") + s + "s.");
+                feedStatus.setText(I18n.format(isGlobalRadius() ? "livefeed_dlg_rate_limited_global" : "livefeed_dlg_rate_limited_retry", s));
                 return;
             }
             StringBuilder sb = new StringBuilder();
             if (lastError != null) sb.append(lastError).append('\n');
             if (lastUpdated == 0) {
-                sb.append(fetchInFlight ? "Loading live results…" : "No results loaded yet.");
+                sb.append(fetchInFlight ? I18n.t("feedx_loading_results") : I18n.t("feedx_no_results_loaded"));
             } else {
                 long age = Math.max(0, (System.currentTimeMillis() - lastUpdated) / 1000);
-                sb.append(visible.size()).append(visible.size() == 1 ? " result" : " results")
-                  .append(" · updated ").append(age).append("s ago");
-                if (fetchInFlight) sb.append(" · refreshing…");
-                else if (isGlobalRadius()) sb.append(" · auto-refresh paused on Global");
+                sb.append(I18n.format(visible.size() == 1 ? "feedx_result_one" : "feedx_result_many", visible.size()))
+                  .append(I18n.format("feedx_updated_ago", age));
+                if (fetchInFlight) sb.append(I18n.t("feedx_refreshing"));
+                else if (isGlobalRadius()) sb.append(I18n.t("livefeed_dlg_auto_paused_global"));
             }
-            if (refreshDeferred) sb.append(" · refreshing in ").append((client.localWaitMs() + 999) / 1000).append("s");
+            if (refreshDeferred) sb.append(I18n.format("livefeed_dlg_refreshing_in", (client.localWaitMs() + 999) / 1000));
             if (note != null && !note.isEmpty()) sb.append('\n').append(note);
             feedStatus.setText(sb.toString());
         }
@@ -703,7 +715,7 @@ public final class LiveFeedDialog {
             AlertDialog detail = Theme.builder(ui)
                 .setTitle(displayName(e))
                 .setView(body)
-                .setNegativeButton("Close", null)
+                .setNegativeButton(I18n.t("close"), null)
                 .create();
             trackOwn(detail);
             detail.setOnShowListener(d -> {
@@ -740,13 +752,13 @@ public final class LiveFeedDialog {
         }
 
         private void openMap(LiveFeedData.Entry e, AlertDialog detail) {
-            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast("That result has no valid location."); return; }
+            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast(I18n.t("feed_no_location")); return; }
             try {
                 // Centred on the selected result, with both Teleport and Walk callbacks. We never push
                 // this live data into Control.mapPoiSnapshot; the map loads its own game POIs.
                 AlertDialog map = WorldMapDialog.show(activity, e.lat, e.lon,
-                    (lat, lon) -> { if (!Control.canEnable()) { toast("Location adapter is not ready."); return false; } Control.teleport(lat, lon); return true; },
-                    (lat, lon) -> { if (!Control.canEnable()) { toast("Location adapter is not ready."); return false; } Control.walkTo(lat, lon); return true; });
+                    (lat, lon) -> { if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return false; } Control.teleport(lat, lon); return true; },
+                    (lat, lon) -> { if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return false; } Control.walkTo(lat, lon); return true; });
                 if (map != null) children.add(map); // dismissed with this dialog on close()
             } catch (RuntimeException ex) {
                 toast(I18n.t("feed_map_failed"));

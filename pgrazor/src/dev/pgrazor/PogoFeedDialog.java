@@ -62,7 +62,9 @@ public final class PogoFeedDialog {
     private static final int[] REFRESH_INTERVALS_SEC = {30, 60, 300, 900, 1800, 0};
     private static final String[] REFRESH_LABELS = {"30s", "1m", "5m", "15m", "30m", "Off"};
     /** PGRazorX: the same choices, spelled out for the Auto refresh picker. */
-    private static final String[] REFRESH_NAMES = {"30 seconds", "1 minute", "5 minutes", "15 minutes", "30 minutes", "Off (manual)"};
+    private static final String[] REFRESH_NAME_KEYS = {"pogo_dlg_refresh_30s", "pogo_dlg_refresh_1m", "pogo_dlg_refresh_5m", "pogo_dlg_refresh_15m", "pogo_dlg_refresh_30m", "pogo_dlg_refresh_off_manual"};
+    private static String refreshLabel(int index) { return I18n.t(REFRESH_NAME_KEYS[index]); }
+    private static String refreshValue(int index) { return index == REFRESH_LABELS.length - 1 ? I18n.t("off") : REFRESH_LABELS[index]; }
     private static final int DEFAULT_REFRESH_SECONDS = 300;
     /** A 429 always backs off at least this long regardless of a shorter server Retry-After. */
     private static final long MIN_BACKOFF_MS = 30_000L;
@@ -84,7 +86,7 @@ public final class PogoFeedDialog {
         AlertDialog dialog = Theme.builder(ui)
             .setTitle("PoGoCoordinates")
             .setView(root)
-            .setNegativeButton("Close", null)
+            .setNegativeButton(I18n.t("close"), null)
             .create();
         Controller controller = new Controller(activity, ui, dialog, root);
         bindLifecycle(activity, dialog, controller);
@@ -227,9 +229,9 @@ public final class PogoFeedDialog {
             topBar.setOrientation(LinearLayout.HORIZONTAL);
             topBar.setPadding(dp(12), dp(8), dp(12), dp(8));
             topBar.setGravity(Gravity.CENTER_VERTICAL);
-            TextView prompt = label("Sign in with Discord on PoGoCoordinates:", 13);
+            TextView prompt = label(I18n.t("pogo_dlg_signin_prompt"), 13);
             loginPrompt = prompt;
-            Button doneBtn = button("Continue to Feed");
+            Button doneBtn = button(I18n.t("pogo_dlg_continue_feed"));
             topBar.addView(prompt, new LinearLayout.LayoutParams(0, -2, 1f));
             // "Continue to Feed" sits centred in the space beside the prompt.
             FrameLayout doneSlot = new FrameLayout(ui);
@@ -271,7 +273,7 @@ public final class PogoFeedDialog {
                         // intent://) can't complete the sign-in here, so ignore them instead of
                         // showing ERR_UNKNOWN_URL_SCHEME; the web login on the page still works.
                         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) return false;
-                        showLoginNote("Use the email/password login on the page (opening the Discord app is not supported here).");
+                        showLoginNote(I18n.t("pogo_dlg_login_use_email"));
                         return true;
                     }
 
@@ -279,7 +281,7 @@ public final class PogoFeedDialog {
                     public void onReceivedError(android.webkit.WebView view, android.webkit.WebResourceRequest request, android.webkit.WebResourceError error) {
                         super.onReceivedError(view, request, error);
                         if (request.isForMainFrame()) {
-                            showLoginNote("Couldn't load " + request.getUrl().getHost() + " (" + error.getDescription() + "). Check the connection, then long-press 'Continue to Feed' to reload.");
+                            showLoginNote(I18n.format("pogo_dlg_login_load_failed", request.getUrl().getHost(), error.getDescription()));
                             Control.event("feed-login-error", request.getUrl().getHost() + ": " + error.getDescription());
                         }
                     }
@@ -330,12 +332,12 @@ public final class PogoFeedDialog {
             // Continue with the JWT if present; otherwise as a guest (the API allows anonymous search
             // with a lower result cap).
             doneBtn.setOnClickListener(v -> captureJwt(found -> {
-                if (!found) toast("Not signed in — continuing as guest (fewer results).");
+                if (!found) toast(I18n.t("pogo_dlg_guest_toast"));
                 enterFeed();
             }));
             // Long-press "Continue" reloads the sign-in page (e.g. after a network error).
             doneBtn.setOnLongClickListener(v -> {
-                if (feedWebView != null) { showLoginNote(null); feedWebView.loadUrl(client.getDiscordLoginUrl()); toast("Reloading sign-in page…"); }
+                if (feedWebView != null) { showLoginNote(null); feedWebView.loadUrl(client.getDiscordLoginUrl()); toast(I18n.t("pogo_dlg_reloading")); }
                 return true;
             });
         }
@@ -372,7 +374,7 @@ public final class PogoFeedDialog {
             if (now - lastAuthorizeResume < 4000) return false; // never loop
             lastAuthorizeResume = now;
             String target = lastAuthorizeUrl != null ? lastAuthorizeUrl : DISCORD_AUTHORIZE;
-            showLoginNote("Signed in to Discord — now tap Authorize to finish.");
+            showLoginNote(I18n.t("pogo_dlg_authorize_note"));
             Control.event("feed-login", "Discord landed on " + path + "; returning to authorize");
             view.stopLoading();
             view.loadUrl(target);
@@ -394,7 +396,7 @@ public final class PogoFeedDialog {
         /** Shows a sign-in hint/error above the WebView (null restores the default prompt). */
         private void showLoginNote(String note) {
             if (loginPrompt == null || closed) return;
-            loginPrompt.setText(note == null ? "Sign in with Discord on PoGoCoordinates:" : note);
+            loginPrompt.setText(note == null ? I18n.t("pogo_dlg_signin_prompt") : note);
         }
 
         /** Checks for the site's JWT a few times after /callback (the token is saved asynchronously). */
@@ -417,10 +419,7 @@ public final class PogoFeedDialog {
             box.setOrientation(LinearLayout.VERTICAL);
             int pad = dp(18);
             box.setPadding(pad, dp(8), pad, 0);
-            TextView help = label("1. In Chrome (PC or phone) sign in at pogocoordinates.com with Discord.\n"
-                + "2. PC: press F12 → Console and run:  copy(localStorage.jwt)\n"
-                + "   Phone: in the address bar type  javascript:prompt('token',localStorage.jwt)  and copy the text.\n"
-                + "3. Paste it below.", 12);
+            TextView help = label(I18n.t("pogo_dlg_token_help"), 12);
             box.addView(help);
             EditText input = new EditText(ui);
             input.setHint("eyJ…");
@@ -429,26 +428,26 @@ public final class PogoFeedDialog {
             noAutofill(input);
             box.addView(input);
             AlertDialog ask = Theme.builder(ui)
-                .setTitle("Sign in with a token")
+                .setTitle(I18n.t("pogo_dlg_token_title"))
                 .setView(box)
-                .setPositiveButton("Use token", null)
-                .setNegativeButton("Cancel", null)
+                .setPositiveButton(I18n.t("pogo_dlg_use_token"), null)
+                .setNegativeButton(I18n.t("cancel"), null)
                 .create();
             trackOwn(ask);
             ask.setOnShowListener(d -> {
                 Theme.style(box); Theme.buttons(box); Theme.chrome(ask);
                 ask.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                     String token = input.getText().toString().trim().replaceAll("^\"|\"$", "");
-                    if (!token.startsWith("eyJ") || token.split("\\.").length != 3) { input.setError("That doesn't look like a token (it starts with eyJ…)."); return; }
+                    if (!token.startsWith("eyJ") || token.split("\\.").length != 3) { input.setError(I18n.t("pogo_dlg_token_invalid")); return; }
                     net.execute(() -> {
                         boolean ok;
                         try { client.saveSession(token); ok = true; } catch (Exception e) { ok = false; }
                         final boolean saved = ok;
                         main.post(() -> {
                             if (closed) return;
-                            if (!saved) { toast("Couldn't save the token."); return; }
+                            if (!saved) { toast(I18n.t("pogo_dlg_token_save_failed")); return; }
                             ask.dismiss(); suppressAutoLogin = false;
-                            toast("Signed in with token.");
+                            toast(I18n.t("pogo_dlg_token_signed_in"));
                             enterFeed();
                         });
                     });
@@ -483,13 +482,13 @@ public final class PogoFeedDialog {
             view.stopLoading();
             if (exchangingCode || closed) return true;
             exchangingCode = true;
-            showLoginNote("Finishing sign-in…");
+            showLoginNote(I18n.t("pogo_dlg_finishing_signin"));
             final int g = generation;
             net.execute(() -> {
                 String error = null;
                 try { client.exchangeDiscordCode(code); }
-                catch (PogoFeedClient.FeedException fe) { error = safeMessage(fe, "Sign-in failed. Try again."); }
-                catch (Exception e) { error = "Couldn't reach PoGoCoordinates to finish signing in."; }
+                catch (PogoFeedClient.FeedException fe) { error = safeMessage(fe, I18n.t("pogo_dlg_signin_failed_try")); }
+                catch (Exception e) { error = I18n.t("pogo_dlg_signin_unreachable"); }
                 final String failure = error;
                 main.post(() -> {
                     exchangingCode = false;
@@ -497,11 +496,11 @@ public final class PogoFeedDialog {
                     if (g != generation) { net.execute(client::logout); return; }
                     Control.event("feed-login", failure == null ? "PoGoCoordinates signed in" : "PoGoCoordinates sign-in failed");
                     if (failure != null) {
-                        showLoginNote(failure + " Long-press 'Continue to Feed' to start again.");
+                        showLoginNote(I18n.format("pogo_dlg_signin_restart", failure));
                         return;
                     }
                     suppressAutoLogin = false;
-                    toast("Signed in to PoGoCoordinates.");
+                    toast(I18n.t("pogo_dlg_signed_in_toast"));
                     if (showingLogin) enterFeed();
                 });
             });
@@ -545,7 +544,7 @@ public final class PogoFeedDialog {
                 row.setPadding(0, r == 0 ? dp(4) : dp(6), 0, 0);
                 for (int i = r * 3; i < Math.min(MODES.length, r * 3 + 3); i++) {
                     final PogoFeedModes.Mode m = MODES[i];
-                    Button b = segButton(m.label);
+                    Button b = segButton(m.label());
                     b.setPadding(dp(4), 0, dp(4), 0); b.setMinWidth(0); b.setMinimumWidth(0); b.setSingleLine(true);
                     FeedUi.fitText(b, 13.5f);
                     b.setOnClickListener(v -> selectMode(m));
@@ -562,19 +561,19 @@ public final class PogoFeedDialog {
             LinearLayout top = new LinearLayout(ui);
             top.setOrientation(LinearLayout.VERTICAL);
             // SEARCH: radius, filters, auto refresh and the account, as game list rows in a white card.
-            top.addView(header("Search", null, null));
+            top.addView(header(I18n.t("pogo_dlg_search_header"), null, null));
             LinearLayout search = card(top);
-            radiusRow = FeedUi.button(ui, "Radius");
+            radiusRow = FeedUi.button(ui, I18n.t("feedx_radius"));
             radiusRow.setOnClickListener(v -> editRadius());
-            filtersRow = FeedUi.button(ui, "Filters");
+            filtersRow = FeedUi.button(ui, I18n.t("feedx_filters"));
             filtersRow.setOnClickListener(v -> openFilters());
-            intervalRow = FeedUi.button(ui, "Auto refresh");
+            intervalRow = FeedUi.button(ui, I18n.t("pogo_dlg_auto_refresh"));
             intervalRow.setOnClickListener(v -> {
                 // PGRazorX: pick the interval from a list; the current one carries a tick.
                 String[] names = new String[REFRESH_LABELS.length];
                 for (int i = 0; i < names.length; i++)
-                    names[i] = REFRESH_NAMES[i] + (i == refreshIntervalIndex ? "   \u2713" : "");
-                AlertDialog dlg = Theme.showListDialog(ui, "Auto refresh", names, (d, which) -> {
+                    names[i] = I18n.t(REFRESH_NAME_KEYS[i]) + (i == refreshIntervalIndex ? "   \u2713" : "");
+                AlertDialog dlg = Theme.showListDialog(ui, I18n.t("pogo_dlg_auto_refresh"), names, (d, which) -> {
                     if (which == refreshIntervalIndex) return;
                     boolean wasManual = manualMode;
                     refreshIntervalIndex = which;
@@ -584,8 +583,8 @@ public final class PogoFeedDialog {
                     if (wasManual && !manualMode) lastFetchStartedElapsed = SystemClock.elapsedRealtime();
                     prefs.edit().putInt("refreshIntervalIndex", refreshIntervalIndex).apply();
                     updateRows();
-                    toast(manualMode ? "Auto refresh off. Use Refresh to search."
-                                     : "Auto refresh every " + REFRESH_LABELS[refreshIntervalIndex]);
+                    toast(manualMode ? I18n.t("pogo_dlg_auto_refresh_off_toast")
+                                     : I18n.format("pogo_dlg_auto_refresh_every", refreshValue(refreshIntervalIndex)));
                     updateStatus();
                 });
                 trackOwn(dlg);
@@ -595,8 +594,8 @@ public final class PogoFeedDialog {
                 });
                 dlg.show();
             });
-            Button account = FeedUi.button(ui, "Account");
-            ((FeedUi.RowButton) account).setValue("Log out");
+            Button account = FeedUi.button(ui, I18n.t("pogo_dlg_account"));
+            ((FeedUi.RowButton) account).setValue(I18n.t("feedx_log_out"));
             account.setOnClickListener(v -> logout());
             for (Button row : new Button[]{radiusRow, filtersRow, intervalRow, account})
                 search.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -606,7 +605,7 @@ public final class PogoFeedDialog {
             updateRows();
 
             // RESULTS: its own header (with Refresh); the rows below form one white card.
-            top.addView(header("Results", "↻ Refresh", this::requestFetch));
+            top.addView(header(I18n.t("pogo_dlg_results_header"), I18n.t("pogo_dlg_refresh_button"), this::requestFetch));
             ListView list = new ListView(ui);
             list.setDivider(null); // rows draw their own inset hairline inside the card
             list.setVerticalScrollBarEnabled(false);
@@ -619,7 +618,7 @@ public final class PogoFeedDialog {
             // Empty state: a small card in place of the rows (an empty view would hide the SEARCH header too).
             FrameLayout emptyHolder = new FrameLayout(ui);
             emptyCard = new TextView(ui);
-            emptyCard.setText("No live results in range.");
+            emptyCard.setText(I18n.t("feedx_empty_results"));
             emptyCard.setGravity(Gravity.CENTER);
             emptyCard.setPadding(dp(16), dp(22), dp(16), dp(22));
             emptyHolder.setClipChildren(false); emptyHolder.setClipToPadding(false);
@@ -722,9 +721,9 @@ public final class PogoFeedDialog {
         /** Current values on the SEARCH rows. */
         private void updateRows() {
             if (radiusRow instanceof FeedUi.RowButton)
-                ((FeedUi.RowButton) radiusRow).setValue(radiusKm > 0 ? formatKm(radiusKm) + " km" : "Global");
+                ((FeedUi.RowButton) radiusRow).setValue(radiusKm > 0 ? I18n.format("pogo_dlg_radius_toast", formatKm(radiusKm)) : I18n.t("pogo_dlg_radius_toast_global"));
             if (intervalRow instanceof FeedUi.RowButton)
-                ((FeedUi.RowButton) intervalRow).setValue(REFRESH_LABELS[refreshIntervalIndex]);
+                ((FeedUi.RowButton) intervalRow).setValue(refreshValue(refreshIntervalIndex));
             if (filtersRow instanceof FeedUi.RowButton) {
                 String v = mode == PogoFeedModes.Mode.POKEMON ? pokemonSummary(filters) : PogoFeedModes.summary(mode, PogoFeedModes.load(prefs, mode));
                 ((FeedUi.RowButton) filtersRow).setValue(v.length() > 28 ? v.substring(0, 27) + "…" : v);
@@ -733,11 +732,11 @@ public final class PogoFeedDialog {
 
         private String pokemonSummary(PogoFeedFilters f) {
             List<String> p = new ArrayList<>();
-            if (f.getMinIv() > 0 || f.getMaxIv() < 100) p.add(f.getMinIv() + (f.getMaxIv() < 100 ? "–" + f.getMaxIv() : "+") + "% IV");
+            if (f.getMinIv() > 0 || f.getMaxIv() < 100) p.add(f.getMaxIv() < 100 ? I18n.format("pogo_dlg_filter_iv_range", f.getMinIv(), f.getMaxIv()) : I18n.format("pogo_dlg_filter_iv_min", f.getMinIv()));
             if (f.isShowPvpGreat() || f.isShowPvpUltra()) p.add((f.isShowPvpGreat() ? "GL" : "") + (f.isShowPvpGreat() && f.isShowPvpUltra() ? "+" : "") + (f.isShowPvpUltra() ? "UL" : ""));
-            if (f.isShinyOnly()) p.add("Shiny");
-            if (PogoFeedFilters.MODE_ALLOWLIST.equals(f.getSpeciesMode())) p.add(f.getSpeciesList().size() + " species");
-            return p.isEmpty() ? "Any" : PogoFeedModes.join(p, " · ");
+            if (f.isShinyOnly()) p.add(I18n.t("pogo_data_shiny"));
+            if (PogoFeedFilters.MODE_ALLOWLIST.equals(f.getSpeciesMode())) p.add(I18n.format("pogo_dlg_filter_species", f.getSpeciesList().size()));
+            return p.isEmpty() ? I18n.t("pogo_dlg_any") : PogoFeedModes.join(p, " · ");
         }
 
         /** Radius editor: type km (Set) or search worldwide (Global). */
@@ -755,15 +754,15 @@ public final class PogoFeedDialog {
             noAutofill(radiusInput);
             if (radiusKm > 0) radiusInput.setText(formatKm(radiusKm));
             body.addView(radiusInput, new LinearLayout.LayoutParams(-1, dp(46)));
-            TextView hint = label("Up to " + formatKm(MAX_RADIUS_KM) + " km around your current location. Global searches worldwide.", 12);
+            TextView hint = label(I18n.format("pogo_dlg_radius_hint", formatKm(MAX_RADIUS_KM)), 12);
             hint.setPadding(0, dp(8), 0, 0);
             body.addView(hint);
             AlertDialog d = Theme.builder(ui)
-                .setTitle("Search radius")
+                .setTitle(I18n.t("pogo_dlg_radius_title"))
                 .setView(body)
-                .setPositiveButton("Set", (x, w) -> applyRadiusInput())
-                .setNeutralButton("Global", (x, w) -> { radiusInput.setText(""); setRadius(0); })
-                .setNegativeButton("Cancel", null)
+                .setPositiveButton(I18n.t("pogo_dlg_set"), (x, w) -> applyRadiusInput())
+                .setNeutralButton(I18n.t("feedx_global"), (x, w) -> { radiusInput.setText(""); setRadius(0); })
+                .setNegativeButton(I18n.t("cancel"), null)
                 .create();
             trackOwn(d);
             radiusInput.setOnEditorActionListener((v, actionId, ev) -> { applyRadiusInput(); d.dismiss(); return true; });
@@ -778,10 +777,10 @@ public final class PogoFeedDialog {
             double km;
             if (raw.isEmpty()) km = 0;
             else {
-                try { km = Double.parseDouble(raw); } catch (NumberFormatException e) { toast("Type a radius in km, e.g. 2.5"); return; }
-                if (!Double.isFinite(km) || km < 0) { toast("Type a radius in km, e.g. 2.5"); return; }
+                try { km = Double.parseDouble(raw); } catch (NumberFormatException e) { toast(I18n.t("pogo_dlg_radius_invalid")); return; }
+                if (!Double.isFinite(km) || km < 0) { toast(I18n.t("pogo_dlg_radius_invalid")); return; }
             }
-            if (km > MAX_RADIUS_KM) toast("The site allows up to " + formatKm(MAX_RADIUS_KM) + " km — searching Global.");
+            if (km > MAX_RADIUS_KM) toast(I18n.format("pogo_dlg_radius_too_big", formatKm(MAX_RADIUS_KM)));
             android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager)
                     activity.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(radiusInput.getWindowToken(), 0);
@@ -794,7 +793,7 @@ public final class PogoFeedDialog {
             if (km == radiusKm) { highlightAll(); return; }
             radiusKm = km; prefs.edit().putFloat("radiusKm", (float) km).apply();
             generation++; highlightAll(); updateRows();
-            toast(km > 0 ? "Radius: " + formatKm(km) + " km" : "Radius: Global");
+            toast(km > 0 ? I18n.format("pogo_dlg_radius_toast", formatKm(km)) : I18n.t("pogo_dlg_radius_toast_global"));
             // The radius only changes what the next searches look for; the list is kept.
             rebuildVisible(); adapter.notifyDataSetChanged();
             requestFetch();
@@ -806,7 +805,7 @@ public final class PogoFeedDialog {
             org.json.JSONObject working;
             try {
                 working = filters.toViewportJson(); // a fresh, mutable copy the modal edits in place
-            } catch (org.json.JSONException e) { toast("Couldn't open the filters."); return; }
+            } catch (org.json.JSONException e) { toast(I18n.t("feedx_filters_open_failed")); return; }
             PogoFeedFilterDialog.show(activity, ui, false, working, speciesNames, prefs,
                 this::trackOwn, this::applyFilters);
         }
@@ -831,7 +830,7 @@ public final class PogoFeedDialog {
         private void openModeFilters(PogoFeedModes.Mode m) {
             final String catalog = PogoFeedModeFilterDialog.catalogPath(m);
             if (catalog != null && !catalogs.containsKey(catalog)) {
-                toast("Loading " + m.label + " options…");
+                toast(I18n.format("pogo_dlg_loading_options", m.label()));
                 net.execute(() -> {
                     org.json.JSONObject data = null;
                     try { data = client.getJson(catalog); } catch (Exception ignored) { }
@@ -912,7 +911,7 @@ public final class PogoFeedDialog {
                 feedWebView.destroy(); feedWebView = null;
             }
             render();
-            toast("Logged out.");
+            toast(I18n.t("pogo_dlg_logged_out"));
         }
 
         // ------------------------------------------------------------------ fetching
@@ -934,7 +933,7 @@ public final class PogoFeedDialog {
             final double radiusKm = this.radiusKm > 0 ? this.radiusKm : Double.POSITIVE_INFINITY; // ∞ → Global
             if (radiusKm <= PogoFeedClient.MAX_SEARCH_RADIUS_KM && !(Double.isFinite(lat) && Double.isFinite(lon))) {
                 fetchInFlight = false;
-                note = "Current location not known yet. Move in the game or choose Global.";
+                note = I18n.t("pogo_dlg_current_location_unknown");
                 updateStatus();
                 return;
             }
@@ -959,10 +958,10 @@ public final class PogoFeedDialog {
                     } catch (InterruptedException ie) {
                         return; // dialog closed
                     } catch (PogoFeedClient.FeedException fe) {
-                        main.post(() -> onFetchError(g, fe.status, fe.retryAfterMs, safeMessage(fe, "Search failed.")));
+                        main.post(() -> onFetchError(g, fe.status, fe.retryAfterMs, safeMessage(fe, I18n.t("pogo_dlg_search_failed"))));
                         return;
                     } catch (Exception e) {
-                        main.post(() -> onFetchError(g, 0, 0, "Could not read the search results."));
+                        main.post(() -> onFetchError(g, 0, 0, I18n.t("pogo_dlg_read_results_failed")));
                         return;
                     }
                 }
@@ -984,9 +983,9 @@ public final class PogoFeedDialog {
                     PogoFeedData.Snapshot snap = client.fetchMode(m, spec, lat, lon, radiusKm);
                     main.post(() -> onModeSnapshot(g, m, spec, snap));
                 } catch (PogoFeedClient.FeedException fe) {
-                    main.post(() -> onFetchError(g, fe.status, fe.retryAfterMs, safeMessage(fe, "Search failed.")));
+                    main.post(() -> onFetchError(g, fe.status, fe.retryAfterMs, safeMessage(fe, I18n.t("pogo_dlg_search_failed"))));
                 } catch (Exception e) {
-                    main.post(() -> onFetchError(g, 0, 0, "Could not read the search results."));
+                    main.post(() -> onFetchError(g, 0, 0, I18n.t("pogo_dlg_read_results_failed")));
                 }
             });
         }
@@ -1052,10 +1051,12 @@ public final class PogoFeedDialog {
             MODE_UPDATED.put(PogoFeedModes.Mode.POKEMON, snap != null && snap.fetchedAt > 0 ? snap.fetchedAt : now);
             if (mode != PogoFeedModes.Mode.POKEMON) return;
             note = snap != null && snap.note != null ? snap.note : "";
-            if (league != null) note = ("iv".equals(league) ? "IV search"
-                    : PogoFeedClient.LEAGUE_ULTRA.equals(league) ? "Ultra League" : "Great League")
-                    + ": +" + added + " new" + (last ? "" : " · next search in 10s")
+            if (league != null) {
+                String leagueName = "iv".equals(league) ? I18n.t("pogo_dlg_iv_search")
+                        : PogoFeedClient.LEAGUE_ULTRA.equals(league) ? I18n.t("pogo_filter_ultra_league") : I18n.t("pogo_filter_great_league");
+                note = I18n.format("pogo_dlg_league_new", leagueName, added) + (last ? "" : I18n.t("pogo_dlg_next_search_10s"))
                     + (note.isEmpty() ? "" : "\n" + note);
+            }
             lastUpdated = snap != null && snap.fetchedAt > 0 ? snap.fetchedAt : now;
             lastError = null;
             rebuildVisible(); adapter.notifyDataSetChanged(); updateStatus();
@@ -1106,7 +1107,7 @@ public final class PogoFeedDialog {
                 showingLogin = true;
                 lastError = null;
                 render();
-                toast("Session expired. Please sign in again.");
+                toast(I18n.t("pogo_dlg_session_expired"));
                 return;
             }
             lastError = message;
@@ -1137,23 +1138,23 @@ public final class PogoFeedDialog {
             long nowE = SystemClock.elapsedRealtime();
             if (nowE < backoffUntilElapsed) {
                 long s = (backoffUntilElapsed - nowE + 999) / 1000;
-                feedStatus.setText("Rate limited by PoGoCoordinates. Retrying in " + s + "s.");
+                feedStatus.setText(I18n.format("pogo_dlg_rate_limited", s));
                 return;
             }
             StringBuilder sb = new StringBuilder();
             if (lastError != null) sb.append(lastError).append('\n');
             if (lastUpdated == 0) {
-                sb.append(fetchInFlight ? "Loading live results…"
-                        : manualMode ? "Auto refresh off: tap Refresh to search." : "No results loaded yet.");
+                sb.append(fetchInFlight ? I18n.t("feedx_loading_results")
+                        : manualMode ? I18n.t("pogo_dlg_auto_refresh_off_hint") : I18n.t("feedx_no_results_loaded"));
             } else {
                 long age = Math.max(0, (System.currentTimeMillis() - lastUpdated) / 1000);
-                sb.append(visible.size()).append(visible.size() == 1 ? " result" : " results")
-                  .append(" · updated ").append(age).append("s ago");
-                if (fetchInFlight) sb.append(" · refreshing…");
-                else if (manualMode) sb.append(" · auto refresh off");
+                sb.append(I18n.format(visible.size() == 1 ? "feedx_result_one" : "feedx_result_many", visible.size()))
+                  .append(I18n.format("feedx_updated_ago", age));
+                if (fetchInFlight) sb.append(I18n.t("feedx_refreshing"));
+                else if (manualMode) sb.append(I18n.t("pogo_dlg_refreshing_auto_off"));
                 else {
                     long next = Math.max(0, refreshSeconds - (SystemClock.elapsedRealtime() - lastFetchStartedElapsed) / 1000);
-                    sb.append(" · next in ").append(next / 60).append(':').append(String.format(Locale.US, "%02d", next % 60));
+                    sb.append(I18n.format("pogo_dlg_next_in", next / 60 + ":" + String.format(Locale.US, "%02d", next % 60)));
                 }
             }
             if (note != null && !note.isEmpty()) sb.append('\n').append(note);
@@ -1196,7 +1197,7 @@ public final class PogoFeedDialog {
                 Collections.sort(fresh, newest); Collections.sort(unseen, newest);
                 Collections.sort(seen, (a, b) -> Double.compare(dist.get(a), dist.get(b)));
                 visible.clear();
-                String[] titles = {"NEWS \u00b7 LAST SEARCH", "UNSEEN", "SEEN \u00b7 BY DISTANCE"};
+                String[] titles = {I18n.t("pogo_dlg_section_news"), I18n.t("pogo_dlg_section_unseen"), I18n.t("pogo_dlg_section_seen")};
                 List<List<PogoFeedData.Entry>> groups = java.util.Arrays.asList(fresh, unseen, seen);
                 for (int k = 0; k < 3; k++) {
                     List<PogoFeedData.Entry> group = groups.get(k);
@@ -1244,7 +1245,7 @@ public final class PogoFeedDialog {
                 title.append(displayName(e));
                 if (entries == STORE && NEW_IDS.contains(e.id)) {
                     title.append("  ");
-                    int from = title.length(); title.append("NEW");
+                    int from = title.length(); title.append(I18n.t("pogo_dlg_new_badge"));
                     title.setSpan(new NewTag(dp(8), dp(7)), from, title.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
                 holder.title.setText(title);
@@ -1256,7 +1257,7 @@ public final class PogoFeedDialog {
                 StringBuilder line = new StringBuilder();
                 if (sub != null && !sub.isEmpty()) line.append(sub);
                 if (d != null && Double.isFinite(d)) { if (line.length() > 0) line.append("  ·  "); line.append(formatDistance(d)); }
-                else if (!e.hasCoords()) { if (line.length() > 0) line.append("  ·  "); line.append("🔒 tap to get coords"); }
+                else if (!e.hasCoords()) { if (line.length() > 0) line.append("  ·  "); line.append(I18n.t("pogo_dlg_coords_locked")); }
                 holder.subtitle.setText(line.toString());
                 return holder.view;
             }
@@ -1349,9 +1350,9 @@ public final class PogoFeedDialog {
 
         /** Meaningful, text-independent accessibility label for a row's leading icon. */
         private String iconDescription(PogoFeedData.Entry e, long now) {
-            if (e == null || e.kind == null) return "Result";
+            if (e == null || e.kind == null) return I18n.t("feed_result");
             if (e.kind == PogoFeedData.Kind.RAID)
-                return e.raidHatchAt > now ? "Raid egg" : "Raid";
+                return e.raidHatchAt > now ? I18n.t("feed_raid_egg") : I18n.t("feed_raid");
             return kindLabel(e.kind) + " " + displayName(e);
         }
 
@@ -1360,7 +1361,7 @@ public final class PogoFeedDialog {
         private void openDetails(PogoFeedData.Entry e) {
             if (closed) return;
             long now = System.currentTimeMillis();
-            if (e.expired(now)) { toast("That result just expired."); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
+            if (e.expired(now)) { toast(I18n.t("feed_expired")); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
             LinearLayout body = new LinearLayout(ui);
             body.setOrientation(LinearLayout.VERTICAL);
             int pad = dp(18);
@@ -1371,7 +1372,7 @@ public final class PogoFeedDialog {
             LinearLayout actions = new LinearLayout(ui);
             actions.setOrientation(LinearLayout.HORIZONTAL);
             actions.setPadding(0, dp(14), 0, 0);
-            Button map = button("Map"), walk = button("Walk here"), teleport = button("Teleport");
+            Button map = button(I18n.t("feed_map")), walk = button(I18n.t("worldmap_walk_here")), teleport = button(I18n.t("worldmap_teleport"));
             actions.addView(map, new LinearLayout.LayoutParams(0, dp(48), 1));
             actions.addView(walk, new LinearLayout.LayoutParams(0, dp(48), 1));
             actions.addView(teleport, new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -1379,7 +1380,7 @@ public final class PogoFeedDialog {
             AlertDialog detail = Theme.builder(ui)
                 .setTitle(displayName(e))
                 .setView(body)
-                .setNegativeButton("Close", null)
+                .setNegativeButton(I18n.t("close"), null)
                 .create();
             trackOwn(detail);
             detail.setOnShowListener(d -> {
@@ -1388,8 +1389,8 @@ public final class PogoFeedDialog {
                 walk.setOnClickListener(v -> applyMove(e, false, detail));
                 teleport.setOnClickListener(v -> {
                     if(closed)return;
-                    if(e.expired(System.currentTimeMillis())){toast("That result just expired.");return;}
-                    if(!CooldownState.valid(e.lat,e.lon)){toast("That result has no valid location.");return;}
+                    if(e.expired(System.currentTimeMillis())){toast(I18n.t("feed_expired"));return;}
+                    if(!CooldownState.valid(e.lat,e.lon)){toast(I18n.t("feed_no_location"));return;}
                     AlertDialog confirmation=TeleportDialog.confirm(activity,e.lat,e.lon,(lat,lon)->{
                         applyMove(e,true,detail);return true;
                     });
@@ -1401,32 +1402,32 @@ public final class PogoFeedDialog {
 
         /** Detail for a row without coordinates: one "Get coords" button that calls /reveal on demand. */
         private void openLockedDetails(PogoFeedData.Entry e, LinearLayout body) {
-            Button get = button("Get coords");
+            Button get = button(I18n.t("pogo_dlg_get_coords"));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
             lp.topMargin = dp(14);
             body.addView(get, lp);
             AlertDialog detail = Theme.builder(ui)
                 .setTitle(displayName(e))
                 .setView(body)
-                .setNegativeButton("Close", null)
+                .setNegativeButton(I18n.t("close"), null)
                 .create();
             trackOwn(detail);
             detail.setOnShowListener(d -> {
                 Theme.style(body); Theme.buttons(body); Theme.chrome(detail);
                 get.setOnClickListener(v -> {
-                    get.setEnabled(false); get.setText("Getting coords…");
+                    get.setEnabled(false); get.setText(I18n.t("pogo_dlg_getting_coords"));
                     final String id = e.id.startsWith("shiny:") ? e.id.substring(6) : e.id.startsWith("pokemon:") ? e.id.substring(8) : e.id;
                     net.execute(() -> {
                         double[] ll = null; String err = null;
                         try { ll = client.revealOne(id, e.revealCode); }
-                        catch (PogoFeedClient.FeedException fe) { err = safeMessage(fe, "Couldn't get the coordinates."); }
-                        catch (Exception ex) { err = "Couldn't get the coordinates."; }
+                        catch (PogoFeedClient.FeedException fe) { err = safeMessage(fe, I18n.t("pogo_dlg_get_coords_failed")); }
+                        catch (Exception ex) { err = I18n.t("pogo_dlg_get_coords_failed"); }
                         final double[] got = ll; final String error = err;
                         main.post(() -> {
                             if (closed) return;
                             if (got == null) {
                                 toast(error);
-                                if (detail.isShowing()) { get.setEnabled(true); get.setText("Get coords"); }
+                                if (detail.isShowing()) { get.setEnabled(true); get.setText(I18n.t("pogo_dlg_get_coords")); }
                                 return;
                             }
                             PogoFeedData.Entry located = e.withCoords(got[0], got[1]);
@@ -1446,29 +1447,29 @@ public final class PogoFeedDialog {
         private void applyMove(PogoFeedData.Entry e, boolean teleport, AlertDialog detail) {
             if (closed) return;
             long now = System.currentTimeMillis();
-            if (e.expired(now)) { toast("That result just expired."); detail.dismiss(); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
-            if (!Control.canEnable()) { toast("Location adapter is not ready."); return; }
+            if (e.expired(now)) { toast(I18n.t("feed_expired")); detail.dismiss(); rebuildVisible(); adapter.notifyDataSetChanged(); return; }
+            if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return; }
             // Avoid hasWindowFocus() here: with this detail child open the game activity does not hold
             // window focus, so rely on it still being a live, non-finishing foreground activity.
             if (activity.isFinishing() || activity.isDestroyed()) return;
-            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast("That result has no valid location."); return; }
+            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast(I18n.t("feed_no_location")); return; }
             if (teleport) Control.teleport(e.lat, e.lon); else Control.walkTo(e.lat, e.lon);
-            toast(teleport ? "Teleported to the selected result." : "Walking to the selected result.");
+            toast(teleport ? I18n.t("feed_teleported") : I18n.t("feed_walking"));
             detail.dismiss();   // child
             dialog.dismiss();   // parent, after a confirmed action
         }
 
         private void openMap(PogoFeedData.Entry e, AlertDialog detail) {
-            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast("That result has no valid location."); return; }
+            if (!Double.isFinite(e.lat) || !Double.isFinite(e.lon)) { toast(I18n.t("feed_no_location")); return; }
             try {
                 // Centred on the selected result, with both Teleport and Walk callbacks. We never push
                 // this live data into Control.mapPoiSnapshot; the map loads its own game POIs.
                 AlertDialog map = WorldMapDialog.show(activity, e.lat, e.lon,
-                    (lat, lon) -> { if (!Control.canEnable()) { toast("Location adapter is not ready."); return false; } Control.teleport(lat, lon); return true; },
-                    (lat, lon) -> { if (!Control.canEnable()) { toast("Location adapter is not ready."); return false; } Control.walkTo(lat, lon); return true; });
+                    (lat, lon) -> { if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return false; } Control.teleport(lat, lon); return true; },
+                    (lat, lon) -> { if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return false; } Control.walkTo(lat, lon); return true; });
                 if (map != null) children.add(map); // dismissed with this dialog on close()
             } catch (RuntimeException ex) {
-                toast("Couldn't open the map for that result.");
+                toast(I18n.t("feed_map_failed"));
                 return;
             }
             detail.dismiss();
@@ -1480,13 +1481,13 @@ public final class PogoFeedDialog {
             String sub = displaySubtitle(e, now);
             if (sub != null && !sub.isEmpty()) sb.append(sub).append('\n');
             Double d = distCache.get(e);
-            if (d != null && Double.isFinite(d)) sb.append("Distance: ").append(formatDistance(d)).append('\n');
-            if (!e.hasCoords()) sb.append("Coordinates locked (lookup limit). Tap Get coords.").append('\n');
+            if (d != null && Double.isFinite(d)) sb.append(I18n.format("feed_distance", formatDistance(d))).append('\n');
+            if (!e.hasCoords()) sb.append(I18n.t("pogo_dlg_coords_locked_detail")).append('\n');
             if (Double.isFinite(e.lat) && Double.isFinite(e.lon))
                 sb.append(String.format(Locale.US, "%.6f, %.6f\n", e.lat, e.lon));
             if (e.expiresAt > 0) {
                 long remaining = e.expiresAt - now;
-                sb.append(remaining > 0 ? "Expires in " + countdown(remaining) : "Expired").append('\n');
+                sb.append(remaining > 0 ? I18n.format("feed_expires_in", countdown(remaining)) : I18n.t("feed_expired_label")).append('\n');
             }
             return sb.toString().trim();
         }
@@ -1625,27 +1626,27 @@ public final class PogoFeedDialog {
     }
 
     private static String kindLabel(PogoFeedData.Kind kind) {
-        if (kind == null) return "Result";
+        if (kind == null) return I18n.t("feed_result");
         switch (kind) {
-            case POKEMON: return "Pokémon";
-            case STOP: return "PokéStop";
-            case GYM: return "Gym";
-            case RAID: return "Raid";
-            case STATION: return "Power Spot";
-            case QUEST: return "Quest";
-            case WEATHER: return "Weather";
-            case ROCKET: return "Team GO Rocket";
-            default: return "Result";
+            case POKEMON: return I18n.t("feed_pokemon");
+            case STOP: return I18n.t("poi_pokestop");
+            case GYM: return I18n.t("pogo_data_gym");
+            case RAID: return I18n.t("feed_raid");
+            case STATION: return I18n.t("feed_power_spot");
+            case QUEST: return I18n.t("pogo_row_quest");
+            case WEATHER: return I18n.t("pogo_mode_weather");
+            case ROCKET: return I18n.t("pogo_row_rocket");
+            default: return I18n.t("feed_result");
         }
     }
 
     private static String loginError(PogoFeedClient.FeedException fe) {
-        if (fe.status == 401) return "Incorrect username or password.";
+        if (fe.status == 401) return I18n.t("feed_auth_invalid");
         if (fe.status == 429) {
             long s = Math.max(fe.retryAfterMs, MIN_BACKOFF_MS) / 1000;
-            return "Too many attempts. Wait " + s + "s and try again.";
+            return I18n.format("feed_auth_throttled", s);
         }
-        return safeMessage(fe, "Sign-in failed. Please try again.");
+        return safeMessage(fe, I18n.t("feed_auth_failed"));
     }
 
     private static String safeMessage(PogoFeedClient.FeedException fe, String fallback) {

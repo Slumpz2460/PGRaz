@@ -29,40 +29,40 @@ public final class GiftBatchDialog {
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
 
         TextView description = new TextView(ui);
-        description.setText("Sends your gifts to friends, then opens the ones you've received. Daily limits still apply.");
+        description.setText(I18n.t("giftb_desc"));
         body.addView(description);
 
         CheckBox stickers = new CheckBox(ui);
-        stickers.setText("Add an owned sticker");
+        stickers.setText(I18n.t("giftb_stickers"));
         stickers.setChecked(Control.giftStickers());
         body.addView(stickers);
         TextView stickerCaption = new TextView(ui);
-        stickerCaption.setText("Shared with Friend gifts and EZ Dailies. Gifts still send if you run out of stickers.");
+        stickerCaption.setText(I18n.t("giftb_sticker_caption"));
         body.addView(stickerCaption);
 
         CheckBox fullBag = new CheckBox(ui);
-        fullBag.setText("Open even when item bag is full");
+        fullBag.setText(I18n.t("giftb_full_bag"));
         fullBag.setChecked(GiftBatchSettings.fullBagDefault());
         body.addView(fullBag);
         TextView fullBagCaption = new TextView(ui);
-        fullBagCaption.setText("May give fewer rewards.");
+        fullBagCaption.setText(I18n.t("giftb_full_bag_caption"));
         body.addView(fullBagCaption);
 
         CheckBox pin = new CheckBox(ui);
-        pin.setText("Pin postcards for Vivillon medal");
+        pin.setText(I18n.t("giftb_pin"));
         pin.setChecked(GiftBatchSettings.pinPostcardsDefault());
         body.addView(pin);
         TextView pinCaption = new TextView(ui);
-        pinCaption.setText("Pins each gift's postcard, then deletes it so your book stays free. Also applies to Mateo's gifts.");
+        pinCaption.setText(I18n.t("giftb_pin_caption"));
         body.addView(pinCaption);
 
         TextView status = new TextView(ui); status.setText(GiftBatchSettings.status()); body.addView(status);
-        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
-        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
+        Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("start")); body.addView(start);
+        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("stop")); body.addView(stop);
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Send & Open Gifts").setView(scroll)
-            .setNegativeButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_send_open_gifts")).setView(scroll)
+            .setNegativeButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable update = () -> {
             boolean busy = GiftBatchSettings.running();
@@ -97,7 +97,7 @@ public final class GiftBatchDialog {
     }
 
     private static void toast(Activity activity, String message) {
-        Toast.makeText(activity, message == null || message.isEmpty() ? "Could not start." : message,
+        Toast.makeText(activity, message == null || message.isEmpty() ? I18n.t("ezd_could_not_start") : message,
             Toast.LENGTH_SHORT).show();
     }
 }

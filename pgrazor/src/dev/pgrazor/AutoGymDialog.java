@@ -33,26 +33,25 @@ public final class AutoGymDialog {
         final AutoGymPreferences draft = AutoGym.preferences();
 
         TextView description = new TextView(ui);
-        description.setText("Battles enemy gyms around where you press Start, then places a defender. "
-            + "Skips gyms with a raid boss. Uses your gym team and healing settings. Places Pokémon with your defender tag.");
+        description.setText(I18n.t("autodlg_gym_desc"));
         body.addView(description);
         TextView status = new TextView(ui); body.addView(status);
 
-        button(body,"Gym list").setOnClickListener(v -> GymItineraryDialog.show(activity));
+        button(body,I18n.t("autodlg_gym_list")).setOnClickListener(v -> GymItineraryDialog.show(activity));
         final TextView area = button(body, "");
         final TextView travel = button(body, "");
         final TextView maxGyms = button(body, "");
         final CheckBox deploy = new CheckBox(ui);
-        deploy.setText("Place defenders (also fills open gyms)"); body.addView(deploy);
+        deploy.setText(I18n.t("autodlg_gym_deploy")); body.addView(deploy);
         final TextView tag = GymAutomationSettings.tagButton(activity, body);
         final CheckBox fallback = new CheckBox(ui);
-        fallback.setText("No tagged Pokémon: place lowest CP"); body.addView(fallback);
+        fallback.setText(I18n.t("autodlg_gym_fallback")); body.addView(fallback);
         final CheckBox feed = new CheckBox(ui);
-        feed.setText("Feed berries to your defenders"); body.addView(feed);
+        feed.setText(I18n.t("autodlg_gym_feed")); body.addView(feed);
 
         final MultiAccountUi multi = MultiAccountUi.add(activity, body, MultiAccount.Kind.GYM);
-        final Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
-        final Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
+        final Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("start")); body.addView(start);
+        final Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("stop")); body.addView(stop);
 
         final boolean[] refreshing = {false};
         final View[] config = {area, travel, maxGyms, deploy, tag, fallback, feed};
@@ -61,9 +60,9 @@ public final class AutoGymDialog {
             boolean running = AutoGym.running() || multi.running();
             status.setText(multi.status(AutoGym.status()));
             multi.refresh(running);
-            area.setText("Area: " + AutoGymPreferences.radiusSummary(draft.radiusM));
-            travel.setText("Travel to gyms: " + (draft.walk ? "Walk" : "Teleport"));
-            maxGyms.setText("Gyms to take down: " + (draft.maxGyms == 0 ? "No limit" : String.valueOf(draft.maxGyms)));
+            area.setText(I18n.format("autodlg_gym_area", radiusLabel(draft.radiusM)));
+            travel.setText(I18n.format("autodlg_gym_travel", I18n.t(draft.walk ? "map_tap_walk" : "map_tap_teleport")));
+            maxGyms.setText(I18n.format("autodlg_gym_max", draft.maxGyms == 0 ? I18n.t("autodlg_no_limit") : String.valueOf(draft.maxGyms)));
             deploy.setChecked(draft.deploy);
             fallback.setChecked(GymAutomationSettings.fallback());
             feed.setChecked(draft.feed);
@@ -78,14 +77,14 @@ public final class AutoGymDialog {
             final int[] choices = AutoGymPreferences.RADIUS_CHOICES_M;
             String[] labels = new String[choices.length];
             for (int i = 0; i < choices.length; i++)
-                labels[i] = AutoGymPreferences.radiusSummary(choices[i]) + "\nGyms within this distance of where you press Start";
-            choose(activity, "Area", labels, i -> { draft.radiusM = choices[i]; apply(activity, draft, update); });
+                labels[i] = I18n.format("autodlg_gym_area_option", radiusLabel(choices[i]));
+            choose(activity, I18n.t("autodlg_gym_area_title"), labels, i -> { draft.radiusM = choices[i]; apply(activity, draft, update); });
         });
-        travel.setOnClickListener(v -> choose(activity, "Travel to gyms", new String[]{
-            "Walk\nMove there at walking speed",
-            "Teleport\nJump to the gym (waits for cooldown before battling)"
+        travel.setOnClickListener(v -> choose(activity, I18n.t("autodlg_gym_travel_title"), new String[]{
+            I18n.t("autodlg_travel_walk_option"),
+            I18n.t("autodlg_gym_teleport_option")
         }, i -> { draft.walk = i == 0; apply(activity, draft, update); }));
-        maxGyms.setOnClickListener(v -> intInput(activity, draft, update, "Gyms to take down (0 = no limit)",
+        maxGyms.setOnClickListener(v -> intInput(activity, draft, update, I18n.t("autodlg_gym_max_title"),
             AutoGymPreferences.MAX_GYMS_MIN, AutoGymPreferences.MAX_GYMS_MAX, draft.maxGyms, n -> draft.maxGyms = n));
         deploy.setOnCheckedChangeListener((v, on) -> { if (!refreshing[0]) { draft.deploy = on; apply(activity, draft, update); } });
         feed.setOnCheckedChangeListener((v, on) -> { if (!refreshing[0]) { draft.feed = on; apply(activity, draft, update); } });
@@ -100,8 +99,8 @@ public final class AutoGymDialog {
 
         update.run();
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Auto Gym").setView(scroll)
-            .setPositiveButton("Done", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_auto_gym")).setView(scroll)
+            .setPositiveButton(I18n.t("autodlg_done"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {
             public void run() { if (dialog.isShowing()) { update.run(); handler.postDelayed(this, 1000); } }
@@ -130,7 +129,7 @@ public final class AutoGymDialog {
 
     private static void choose(Activity a, String title, String[] labels, Chosen chosen) {
         Context ui = Theme.wrap(a);
-        AlertDialog d = Theme.builder(ui).setTitle(title).setNegativeButton("Cancel", null).create();
+        AlertDialog d = Theme.builder(ui).setTitle(title).setNegativeButton(I18n.t("cancel"), null).create();
         ChoiceList.attach(d, labels, chosen::pick);
         DialogLifecycle.bind(a, d, null);
         d.setOnShowListener(x -> { Theme.chrome(d);
@@ -147,7 +146,7 @@ public final class AutoGymDialog {
         EditText edit = new EditText(ui); edit.setSingleLine(true); edit.setText(String.valueOf(current));
         edit.setInputType(InputType.TYPE_CLASS_NUMBER);
         AlertDialog d = Theme.builder(ui).setTitle(title).setView(edit)
-            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
+            .setPositiveButton(I18n.t("save"), null).setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(a, d, null);
         d.setOnShowListener(x -> { Theme.style(edit); Theme.chrome(d);
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w -> {
@@ -155,10 +154,14 @@ public final class AutoGymDialog {
                     int n = Integer.parseInt(edit.getText().toString().trim());
                     if (n < min || n > max) throw new NumberFormatException();
                     save.set(n); apply(a, draft, update); d.dismiss();
-                } catch (NumberFormatException e) { edit.setError("Enter a whole number from " + min + " to " + max + "."); }
+                } catch (NumberFormatException e) { edit.setError(I18n.format("autodlg_number_range_error", min, max)); }
             });
         });
         d.show();
+    }
+
+    private static String radiusLabel(int meters) {
+        return meters >= 1000 ? I18n.format("autodlg_km", meters / 1000) : I18n.format("autodlg_m", meters);
     }
 
     private static TextView button(LinearLayout body, String text) {
@@ -166,7 +169,7 @@ public final class AutoGymDialog {
     }
 
     private static void toast(Activity activity, String message) {
-        Toast.makeText(activity, message == null || message.isEmpty() ? "Could not update Auto Gym." : message,
+        Toast.makeText(activity, message == null || message.isEmpty() ? I18n.t("autodlg_gym_update_failed") : message,
             Toast.LENGTH_SHORT).show();
     }
 }

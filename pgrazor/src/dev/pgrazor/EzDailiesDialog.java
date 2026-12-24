@@ -23,17 +23,11 @@ import android.widget.Toast;
 public final class EzDailiesDialog {
     private EzDailiesDialog() {}
 
-    private static final String[] ABOUT = {
-        "Claims the Shop's free box. Never buys anything that costs coins or money.",
-        "Sends gifts to friends, then opens the ones you've received.",
-        "Treats, play and a snapshot, while today's hearts are open. Takes the Smeargle photobomb if offered. Cycling swaps in each tagged buddy, then your buddy comes back.",
-        "Mega Evolves every rested Mega that's free right now, except those already at Max Level. The last one stays active.",
-        "Collects the daily Raid Pass from the nearest raid, without spinning the gym.",
-        "Claims one completed field research task for today's stamp. Other tasks stay banked.",
-        "Walks the nearest Route once. Takes a while.",
-        "Battles a Team Leader once for the daily training reward.",
-        "Uses today's Daily Adventure Incense and walks while it lasts. Skipped if it's used up.",
+    private static final String[] ABOUT_KEYS = {
+        "ezd_about_box", "ezd_about_gifts", "ezd_about_buddy", "ezd_about_mega", "ezd_about_raid",
+        "ezd_about_stamp", "ezd_about_route", "ezd_about_leader", "ezd_about_incense",
     };
+    private static String about(int ordinal) { return I18n.t(ABOUT_KEYS[Math.max(0, Math.min(ABOUT_KEYS.length - 1, ordinal))]); }
 
     public static void show(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
@@ -42,7 +36,7 @@ public final class EzDailiesDialog {
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
 
         TextView description = new TextView(ui);
-        description.setText("Runs the checked dailies one after another. Ones already done today are skipped, unless only those are checked.");
+        description.setText(I18n.t("ezd_desc_run"));
         body.addView(description);
 
         EzDailies.Step[] steps = EzDailies.Step.values();
@@ -51,7 +45,7 @@ public final class EzDailiesDialog {
         int saved = EzDailies.steps();
         CheckBox cycle = new CheckBox(ui), bird = new CheckBox(ui); Button tag = new Button(ui);
         for (EzDailies.Step step : EzDailies.ORDER) {
-            CheckBox box = new CheckBox(ui); box.setText(step.label); box.setChecked((saved & (1 << step.ordinal())) != 0);
+            CheckBox box = new CheckBox(ui); box.setText(step.title()); box.setChecked((saved & (1 << step.ordinal())) != 0);
             body.addView(box); boxes[step.ordinal()] = box;
             TextView line = new TextView(ui); line.setTextSize(12); line.setPadding(Theme.dp(ui, 32), 0, 0, Theme.dp(ui, 4));
             body.addView(line); lines[step.ordinal()] = line;
@@ -59,10 +53,10 @@ public final class EzDailiesDialog {
                 // Buddy hearts for each tagged Pokémon in turn, swapped in without the swap screen.
                 LinearLayout.LayoutParams indent = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 indent.leftMargin = Theme.dp(ui, 32);
-                cycle.setText("Cycle tagged buddies (max 20 swaps)"); cycle.setChecked(EzDailies.buddyCycle());
+                cycle.setText(I18n.t("ezd_cycle_buddies")); cycle.setChecked(EzDailies.buddyCycle());
                 cycle.setOnCheckedChangeListener((b, on) -> EzDailies.setBuddyCycle(on));
                 body.addView(cycle, indent);
-                tag.setAllCaps(false); tag.setText("Buddy tag: #" + EzDailies.buddyTag());
+                tag.setAllCaps(false); tag.setText(I18n.format("ezd_buddy_tag", EzDailies.buddyTag()));
                 tag.setOnClickListener(v -> editTag(activity, tag));
                 body.addView(tag, new LinearLayout.LayoutParams(indent));
             }
@@ -70,7 +64,7 @@ public final class EzDailiesDialog {
                 // Off: pause for a manual catch, then resume the remaining walk.
                 LinearLayout.LayoutParams indent = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 indent.leftMargin = Theme.dp(ui, 32);
-                bird.setText("Auto-catch Galarian birds with Auto Throw"); bird.setChecked(Control.incenseBirdAuto());
+                bird.setText(I18n.t("ezd_bird_auto")); bird.setChecked(Control.incenseBirdAuto());
                 bird.setOnCheckedChangeListener((b, on) -> Control.setIncenseBirdAuto(on));
                 body.addView(bird, indent);
             }
@@ -78,14 +72,14 @@ public final class EzDailiesDialog {
 
         TextView status = new TextView(ui); status.setPadding(0, Theme.dp(ui, 8), 0, 0); body.addView(status);
         final MultiAccountUi multi = MultiAccountUi.add(activity, body, MultiAccount.Kind.DAILIES);
-        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
-        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
+        Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("start")); body.addView(start);
+        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("stop")); body.addView(stop);
         // Clears only PGRazor's local record of today's dailies; distinct from Stop, and never the game.
-        Button reset = new Button(ui); reset.setAllCaps(false); reset.setText("Reset today's record"); body.addView(reset);
+        Button reset = new Button(ui); reset.setAllCaps(false); reset.setText(I18n.t("ezd_reset_record")); body.addView(reset);
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("EZ Button Dailies").setView(scroll)
-            .setPositiveButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_ez_dailies")).setView(scroll)
+            .setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable update = () -> {
             boolean busy = EzDailies.running() || multi.running();
@@ -93,7 +87,7 @@ public final class EzDailiesDialog {
             for (EzDailies.Step step : steps) {
                 SettingsUi.enabled(boxes[step.ordinal()], !busy);
                 String result = EzDailies.result(step);
-                lines[step.ordinal()].setText(result.isEmpty() ? ABOUT[step.ordinal()] : result);
+                lines[step.ordinal()].setText(result.isEmpty() ? about(step.ordinal()) : result);
             }
             SettingsUi.enabled(cycle, !busy); SettingsUi.enabled(tag, !busy && EzDailies.buddyCycle());
             SettingsUi.enabled(bird, !busy);
@@ -109,7 +103,7 @@ public final class EzDailiesDialog {
             for (EzDailies.Step step : steps) if (boxes[step.ordinal()].isChecked()) mask |= 1 << step.ordinal();
             final int steps0 = mask;
             try {
-                if ((mask & EzDailies.ALL) == 0) throw new IllegalArgumentException("Choose at least one daily.");
+                if ((mask & EzDailies.ALL) == 0) throw new IllegalArgumentException(I18n.t("ezd_choose_one"));
                 multi.start(MultiAccount.dailies(mask), () -> EzDailies.start(steps0));
             }
             catch (IllegalArgumentException | IllegalStateException refused) { toast(activity, refused.getMessage()); }
@@ -130,10 +124,10 @@ public final class EzDailiesDialog {
     private static void confirmReset(Activity activity, Runnable update) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         Context ui = Theme.wrap(activity);
-        AlertDialog d = new AlertDialog.Builder(ui).setTitle("Reset today's record")
-            .setMessage("Clear today's progress for this account in PGRazor? You can run the tasks again. Daily limits and rewards in the game stay the same.")
-            .setPositiveButton("Reset", (x, w) -> { EzDailies.resetProgress(); update.run(); })
-            .setNegativeButton("Cancel", null).create();
+        AlertDialog d = new AlertDialog.Builder(ui).setTitle(I18n.t("ezd_reset_record"))
+            .setMessage(I18n.t("ezd_reset_message"))
+            .setPositiveButton(I18n.t("reset"), (x, w) -> { EzDailies.resetProgress(); update.run(); })
+            .setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(activity, d, null);
         d.setOnShowListener(x -> { Theme.chrome(d); Theme.card(d); });
         d.show();
@@ -144,14 +138,14 @@ public final class EzDailiesDialog {
         Context ui = Theme.wrap(activity);
         EditText edit = new EditText(ui); edit.setSingleLine(true); edit.setText("#" + EzDailies.buddyTag());
         edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); edit.setSelection(edit.length());
-        AlertDialog d = Theme.builder(ui).setTitle("Buddy tag").setView(edit)
-            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
+        AlertDialog d = Theme.builder(ui).setTitle(I18n.t("ezd_buddy_tag_title")).setView(edit)
+            .setPositiveButton(I18n.t("save"), null).setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(activity, d, null);
         d.setOnShowListener(x -> {
             Theme.style(edit); Theme.chrome(d);
             Theme.card(d);
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w -> {
-                try { EzDailies.setBuddyTag(edit.getText().toString()); row.setText("Buddy tag: #" + EzDailies.buddyTag()); d.dismiss(); }
+                try { EzDailies.setBuddyTag(edit.getText().toString()); row.setText(I18n.format("ezd_buddy_tag", EzDailies.buddyTag())); d.dismiss(); }
                 catch (IllegalArgumentException refused) { edit.setError(refused.getMessage()); }
             });
         });
@@ -159,6 +153,6 @@ public final class EzDailiesDialog {
     }
 
     private static void toast(Activity activity, String message) {
-        Toast.makeText(activity, message == null || message.isEmpty() ? "Could not start." : message, Toast.LENGTH_SHORT).show();
+        Toast.makeText(activity, message == null || message.isEmpty() ? I18n.t("ezd_could_not_start") : message, Toast.LENGTH_SHORT).show();
     }
 }

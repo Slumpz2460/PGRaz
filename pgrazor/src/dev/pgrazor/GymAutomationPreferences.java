@@ -16,13 +16,13 @@ public final class GymAutomationPreferences {
     static String normalizedTag(String input){
         String value=input==null?"":input.trim();
         if(value.startsWith("#"))value=value.substring(1).trim();
-        if(value.isEmpty())throw new IllegalArgumentException("Enter a tag name.");
-        if(value.getBytes(StandardCharsets.UTF_8).length>64)throw new IllegalArgumentException("That tag is too long.");
+        if(value.isEmpty())throw new IllegalArgumentException(I18n.t("gymapref_enter_tag"));
+        if(value.getBytes(StandardCharsets.UTF_8).length>64)throw new IllegalArgumentException(I18n.t("gymapref_tag_long"));
         for(int i=0;i<value.length();i++){
             char c=value.charAt(i);
             boolean pair=Character.isHighSurrogate(c)&&i+1<value.length()&&Character.isLowSurrogate(value.charAt(i+1));
             if(c=='|'||Character.isISOControl(c)||(Character.isSurrogate(c)&&!pair))
-                throw new IllegalArgumentException("That tag has a character that cannot be used.");
+                throw new IllegalArgumentException(I18n.t("gymapref_tag_char"));
             if(pair)i++;
         }
         return value;

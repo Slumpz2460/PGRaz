@@ -35,12 +35,12 @@ final class NearbyDetails {
         body.addView(text);
         LinearLayout actions = new LinearLayout(ui);
         actions.setOrientation(LinearLayout.HORIZONTAL); actions.setPadding(0, Theme.dp(ui, 14), 0, 0);
-        Button map = button(ui, "Map"), walk = button(ui, "Walk here"), teleport = button(ui, "Teleport");
+        Button map = button(ui, I18n.t("feed_map")), walk = button(ui, I18n.t("worldmap_walk_here")), teleport = button(ui, I18n.t("worldmap_teleport"));
         actions.addView(map, new LinearLayout.LayoutParams(0, Theme.dp(ui, 48), 1));
         actions.addView(walk, new LinearLayout.LayoutParams(0, Theme.dp(ui, 48), 1));
         actions.addView(teleport, new LinearLayout.LayoutParams(0, Theme.dp(ui, 48), 1));
         body.addView(actions);
-        AlertDialog detail = Theme.builder(ui).setTitle(feeds.title(item, now)).setView(body).setNegativeButton("Close", null).create();
+        AlertDialog detail = Theme.builder(ui).setTitle(feeds.title(item, now)).setView(body).setNegativeButton(I18n.t("close"), null).create();
         track(children, detail);
         detail.setOnShowListener(d -> {
             Theme.style(body); Theme.chrome(detail);
@@ -48,10 +48,10 @@ final class NearbyDetails {
                 if (!current(activity, session, item, detail)) return;
                 try {
                     AlertDialog m = WorldMapDialog.show(activity, item.lat, item.lon,
-                        (lat, lon) -> { if (!Control.canEnable()) { toast(activity, "Location adapter is not ready."); return false; } Control.teleport(lat, lon); return true; },
-                        (lat, lon) -> { if (!Control.canEnable()) { toast(activity, "Location adapter is not ready."); return false; } Control.walkTo(lat, lon); return true; });
+                        (lat, lon) -> { if (!Control.canEnable()) { toast(activity, I18n.t("feed_location_not_ready")); return false; } Control.teleport(lat, lon); return true; },
+                        (lat, lon) -> { if (!Control.canEnable()) { toast(activity, I18n.t("feed_location_not_ready")); return false; } Control.walkTo(lat, lon); return true; });
                     if (m != null) track(children, m);
-                } catch (RuntimeException e) { toast(activity, "Couldn't open the map."); return; }
+                } catch (RuntimeException e) { toast(activity, I18n.t("nearby_map_failed")); return; }
                 detail.dismiss();
             });
             walk.setOnClickListener(v -> move(activity, item, false, session, detail, afterMove));
@@ -73,10 +73,10 @@ final class NearbyDetails {
     /** An action is offered only while the item still stands: a loaded Pokémon from this session, nothing ended. */
     private static boolean current(Activity activity, long session, NearbyItem item, AlertDialog detail) {
         if (activity.isFinishing() || activity.isDestroyed()) return false;
-        if (item.row != null && session != Control.nearby.session()) { toast(activity, "The list has changed. Pick it again."); if (detail != null) detail.dismiss(); return false; }
+        if (item.row != null && session != Control.nearby.session()) { toast(activity, I18n.t("nearby_list_changed")); if (detail != null) detail.dismiss(); return false; }
         long end = item.endsAt(System.currentTimeMillis());
-        if (end > 0 && end <= System.currentTimeMillis()) { toast(activity, item.isPokemon() ? "That Pokémon has left the map." : "That has ended."); if (detail != null) detail.dismiss(); return false; }
-        if (!NearbyData.validPosition(item.lat, item.lon)) { toast(activity, "No valid location."); return false; }
+        if (end > 0 && end <= System.currentTimeMillis()) { toast(activity, item.isPokemon() ? I18n.t("nearby_gone_pokemon") : I18n.t("nearby_gone_other")); if (detail != null) detail.dismiss(); return false; }
+        if (!NearbyData.validPosition(item.lat, item.lon)) { toast(activity, I18n.t("nearby_no_location")); return false; }
         return true;
     }
 
@@ -84,17 +84,17 @@ final class NearbyDetails {
     static void act(Activity activity, NearbyItem item, boolean teleport) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed() || item == null) return;
         if (!current(activity, Control.nearby.session(), item, null)) return;
-        if (!Control.canEnable()) { toast(activity, "Location adapter is not ready."); return; }
+        if (!Control.canEnable()) { toast(activity, I18n.t("feed_location_not_ready")); return; }
         String name = NearbyFeeds.get(activity).title(item, System.currentTimeMillis()), where = NearbyFeeds.distanceTo(item);
         if (teleport) Control.teleport(item.lat, item.lon); else Control.walkTo(item.lat, item.lon);
-        toast(activity, (teleport ? "Teleported to " : "Walking to ") + name + (where.isEmpty() ? "" : " (" + where + ")"));
+        toast(activity, I18n.format(teleport ? "nearby_teleported_to" : "nearby_walking_to", name) + (where.isEmpty() ? "" : " (" + where + ")"));
     }
 
     private static void move(Activity activity, NearbyItem item, boolean teleport, long session, AlertDialog detail, Runnable afterMove) {
         if (!current(activity, session, item, detail)) return;
-        if (!Control.canEnable()) { toast(activity, "Location adapter is not ready."); return; }
+        if (!Control.canEnable()) { toast(activity, I18n.t("feed_location_not_ready")); return; }
         if (teleport) Control.teleport(item.lat, item.lon); else Control.walkTo(item.lat, item.lon);
-        toast(activity, teleport ? "Teleported." : "Walking there.");
+        toast(activity, teleport ? I18n.t("nearby_teleported_short") : I18n.t("nearby_walking_short"));
         detail.dismiss();
         if (afterMove != null) afterMove.run();
     }
@@ -104,66 +104,66 @@ final class NearbyDetails {
         NearbyItem.Fort f = item.fort;
         if (item.row != null) {
             NearbyData.Row r = item.row;
-            sb.append(r.cp == null ? "CP unknown" : "CP " + r.cp + " (" + label(r.cpSource, r) + ")").append('\n');
-            if (r.ivs != null) sb.append("IVs ").append(r.ivs).append(" · ").append(Math.round(r.ivs.percent())).append("% (").append(label(r.ivSource, r)).append(")\n");
-            else if (r.reportedPercent != null) sb.append("IVs unknown · ").append(Math.round(r.reportedPercent)).append("% reported by ").append(r.provider.providerName).append('\n');
-            else sb.append("IVs unknown\n");
-            if (r.level != null) sb.append("Level ").append(r.level).append(" (").append(label(r.levelSource, r)).append(")\n");
-            sb.append(r.shiny == null ? "Shiny: unknown until you open it" : r.shiny ? "Shiny ✨" : "Not shiny").append('\n');
-            if (r.base.costume != null && r.base.costume != 0) sb.append("Wearing a costume\n");
-            sb.append("Loaded on your game's map\n");
-            if (r.match == NearbyData.Match.UNIQUE_POSITION) sb.append("Feed values matched by position only; it may be a different spawn.\n");
-            if (r.match == NearbyData.Match.CONFLICT) sb.append("More than one feed record could match, so none is shown.\n");
+            sb.append(r.cp == null ? I18n.t("nearby_cp_unknown") : I18n.format("nearby_cp_value", r.cp, label(r.cpSource, r))).append('\n');
+            if (r.ivs != null) sb.append(I18n.format("nearby_ivs_value", r.ivs, Math.round(r.ivs.percent()), label(r.ivSource, r))).append('\n');
+            else if (r.reportedPercent != null) sb.append(I18n.format("nearby_ivs_reported", Math.round(r.reportedPercent), r.provider.providerName)).append('\n');
+            else sb.append(I18n.t("nearby_ivs_unknown")).append('\n');
+            if (r.level != null) sb.append(I18n.format("nearby_level_value", r.level, label(r.levelSource, r))).append('\n');
+            sb.append(r.shiny == null ? I18n.t("nearby_shiny_unknown_open") : r.shiny ? I18n.t("nearby_shiny") : I18n.t("nearby_not_shiny")).append('\n');
+            if (r.base.costume != null && r.base.costume != 0) sb.append(I18n.t("nearby_costume")).append('\n');
+            sb.append(I18n.t("nearby_loaded_on_map")).append('\n');
+            if (r.match == NearbyData.Match.UNIQUE_POSITION) sb.append(I18n.t("nearby_match_unique")).append('\n');
+            if (r.match == NearbyData.Match.CONFLICT) sb.append(I18n.t("nearby_match_conflict")).append('\n');
         } else if (item.feed != null) {
             NearbyData.Details d = item.feed.details;
             String by = String.join(", ", item.feedSources);
-            sb.append(d == null || d.cp == null ? "CP unknown" : "CP " + d.cp).append('\n');
-            if (d != null && d.ivs != null) sb.append("IVs ").append(d.ivs).append(" · ").append(Math.round(d.ivs.percent())).append("%\n");
-            else if (d != null && d.reportedPercent != null) sb.append("IVs unknown · ").append(Math.round(d.reportedPercent)).append("% reported\n");
-            else sb.append("IVs unknown\n");
-            if (d != null && d.level != null) sb.append("Level ").append(d.level).append('\n');
-            sb.append("Shiny: unknown\n");
-            sb.append("Reported by ").append(by).append(" (other players' sightings, unverified). Not loaded on your game's map yet: walk closer to see it.\n");
+            sb.append(d == null || d.cp == null ? I18n.t("nearby_cp_unknown") : I18n.format("nearby_cp_value_simple", d.cp)).append('\n');
+            if (d != null && d.ivs != null) sb.append(I18n.format("nearby_ivs_percent", d.ivs, Math.round(d.ivs.percent()))).append('\n');
+            else if (d != null && d.reportedPercent != null) sb.append(I18n.format("nearby_ivs_reported_simple", Math.round(d.reportedPercent))).append('\n');
+            else sb.append(I18n.t("nearby_ivs_unknown")).append('\n');
+            if (d != null && d.level != null) sb.append(I18n.format("nearby_level_simple", d.level)).append('\n');
+            sb.append(I18n.t("nearby_shiny_unknown")).append('\n');
+            sb.append(I18n.format("nearby_reported_by", by)).append('\n');
         } else if (f != null) {
             switch (item.kind) {
                 case RAID: {
                     String tier = f.tierLabel();
                     if (!tier.isEmpty()) sb.append(tier).append('\n');
-                    if (f.egg(now)) sb.append("Egg · hatches in ").append(NearbyFeeds.countdown(f.raidStart - now)).append('\n');
-                    else sb.append("Boss: ").append(f.raidBoss > 0 ? feeds.speciesName(f.raidBoss) : "unknown").append('\n');
-                    sb.append("Ends in ").append(NearbyFeeds.countdown(f.raidEnd - now)).append('\n');
+                    if (f.egg(now)) sb.append(I18n.format("nearby_raid_egg_hatches", NearbyFeeds.countdown(f.raidStart - now))).append('\n');
+                    else sb.append(I18n.format("nearby_boss_value", f.raidBoss > 0 ? feeds.speciesName(f.raidBoss) : I18n.t("nearby_unknown"))).append('\n');
+                    sb.append(I18n.format("nearby_ends_in", NearbyFeeds.countdown(f.raidEnd - now))).append('\n');
                     break;
                 }
-                case ROCKET: sb.append("Team GO Rocket ").append(f.rocket(now)).append(" · ends in ").append(NearbyFeeds.countdown(f.incidentEnd - now)).append('\n'); break;
+                case ROCKET: sb.append(I18n.format("nearby_rocket_ends", f.rocket(now), NearbyFeeds.countdown(f.incidentEnd - now))).append('\n'); break;
                 case MAX_BATTLE:
-                    if (f.battleLevel > 0) sb.append(f.battleLevel).append("★ Max Battle\n");
-                    if (f.stationBoss > 0) sb.append("Boss: ").append(feeds.speciesName(f.stationBoss)).append('\n');
-                    if (f.stationEnd > 0) sb.append("Ends in ").append(NearbyFeeds.countdown(f.stationEnd - now)).append('\n');
+                    if (f.battleLevel > 0) sb.append(I18n.format("nearby_max_battle", f.battleLevel)).append('\n');
+                    if (f.stationBoss > 0) sb.append(I18n.format("nearby_boss_value", feeds.speciesName(f.stationBoss))).append('\n');
+                    if (f.stationEnd > 0) sb.append(I18n.format("nearby_ends_in", NearbyFeeds.countdown(f.stationEnd - now))).append('\n');
                     break;
                 default: break;
             }
             if (f.type == NearbyItem.Fort.Type.GYM) {
-                if (!f.name.isEmpty() && item.kind == NearbyItem.Kind.RAID) sb.append("Gym: ").append(f.name).append('\n');
-                sb.append("Team: ").append(f.team.isEmpty() ? "unknown" : f.team).append('\n');
-                if (f.slots >= 0 && f.slots <= 6) sb.append("Defenders: ").append(6 - f.slots).append("/6 (").append(f.slots).append(" open)\n");
-            } else if (f.type == NearbyItem.Fort.Type.STOP && !f.name.isEmpty() && item.kind == NearbyItem.Kind.ROCKET) sb.append("PokéStop: ").append(f.name).append('\n');
-            sb.append("From ").append(String.join(", ", f.sources)).append(item.inGame() ? "" : " (not loaded on your game's map)").append('\n');
+                if (!f.name.isEmpty() && item.kind == NearbyItem.Kind.RAID) sb.append(I18n.format("nearby_gym_name", f.name)).append('\n');
+                sb.append(I18n.format("nearby_team", f.team.isEmpty() ? I18n.t("nearby_unknown") : f.team)).append('\n');
+                if (f.slots >= 0 && f.slots <= 6) sb.append(I18n.format("nearby_defenders", 6 - f.slots, f.slots)).append('\n');
+            } else if (f.type == NearbyItem.Fort.Type.STOP && !f.name.isEmpty() && item.kind == NearbyItem.Kind.ROCKET) sb.append(I18n.format("nearby_pokestop_name", f.name)).append('\n');
+            sb.append(I18n.format("nearby_from", String.join(", ", f.sources))).append(item.inGame() ? "" : I18n.t("nearby_not_on_map")).append('\n');
         }
         String d = NearbyFeeds.distanceTo(item);
-        if (!d.isEmpty()) sb.append("Distance: ").append(d).append('\n');
+        if (!d.isEmpty()) sb.append(I18n.format("nearby_distance", d)).append('\n');
         sb.append(String.format(Locale.US, "%.6f, %.6f\n", item.lat, item.lon));
         if (item.isPokemon()) {
             long end = item.endsAt(now);
-            sb.append(end > 0 ? "Leaves the map in " + NearbyFeeds.countdown(end - now) : "Despawn time unknown").append('\n');
-            if (item.row != null && item.row.base.encounterId != null) sb.append("Encounter ").append(item.row.base.encounterId);
+            sb.append(end > 0 ? I18n.format("nearby_leaves_map", NearbyFeeds.countdown(end - now)) : I18n.t("nearby_despawn_unknown")).append('\n');
+            if (item.row != null && item.row.base.encounterId != null) sb.append(I18n.format("nearby_encounter", item.row.base.encounterId));
         }
         return sb.toString().trim();
     }
 
     private static String label(NearbyData.Source source, NearbyData.Row r) {
-        if (source == NearbyData.Source.OWN_ENCOUNTER) return "from the game";
-        if (source == NearbyData.Source.PROVIDER) return r.provider.providerName + (r.providerVerified ? "" : " estimate, unverified");
-        return "map";
+        if (source == NearbyData.Source.OWN_ENCOUNTER) return I18n.t("nearby_src_game");
+        if (source == NearbyData.Source.PROVIDER) return r.provider.providerName + (r.providerVerified ? "" : I18n.t("nearby_src_unverified"));
+        return I18n.t("nearby_src_map");
     }
 
     private static Button button(Context ui, String text) { Button b = new Button(ui); b.setText(text); b.setAllCaps(false); b.setTextSize(13.5f); return b; }

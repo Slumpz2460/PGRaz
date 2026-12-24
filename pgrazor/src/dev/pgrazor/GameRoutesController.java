@@ -84,7 +84,8 @@ final class GameRoutesController {
     private boolean planning;
     private boolean running;
     private Phase phase = Phase.IDLE;
-    private String status = "Route automation idle.";
+    private String status = I18n.t("routes_status_idle");
+    private boolean tooFarNotice;
 
     private String rawSnapshot = "";
     private RouteInfo[] routes = new RouteInfo[0];
@@ -114,7 +115,7 @@ final class GameRoutesController {
         this.engine = engine; this.monotonic = monotonic; this.wallClock = wallClock; this.waitForMateo = waitForMateo;
     }
 
-    void setReady(boolean value) { synchronized(lock) { ready=value; if(!value) { halt("Waiting for Route support."); snapshotReceived=false; } } }
+    void setReady(boolean value) { synchronized(lock) { ready=value; if(!value) { halt(I18n.t("routes_status_waiting_support")); snapshotReceived=false; } } }
     boolean ready() { return ready; }
     boolean running() { synchronized (lock) { return running; } }
     String status() { synchronized (lock) { return status; } }
@@ -233,14 +234,14 @@ final class GameRoutesController {
                         mateoDeadline = monotonic.getAsLong() + MATEO_EXCHANGE_LIMIT_MS;
                     }
                     if (!enc.isEmpty() && mateoEncounterId.isEmpty()) mateoEncounterId = enc;
-                    if (phase == Phase.AWAIT_MATEO) status = "Exchanging gifts with Mateo…";
+                    if (phase == Phase.AWAIT_MATEO) status = I18n.t("routes_status_mateo_gifts");
                 } else if ("pinned".equals(p) || "unpinned".equals(p)) {
                     if (!mateoActive) return;
                     if (!enc.isEmpty() && !mateoEncounterId.isEmpty() && !enc.equals(mateoEncounterId)) return;
                     if (phase == Phase.AWAIT_MATEO) {
                         status = "pinned".equals(p)
-                            ? "Pinned Mateo's postcard; finishing exchange…"
-                            : "Finishing Mateo's gift exchange…";
+                            ? I18n.t("routes_status_pinned_mateo")
+                            : I18n.t("routes_status_finishing_mateo");
                     }
                 } else if ("finished".equals(p) || "stopped".equals(p) || "error".equals(p) || "off".equals(p)) {
                     if (!mateoActive && phase != Phase.AWAIT_MATEO) return;
@@ -258,10 +259,10 @@ final class GameRoutesController {
     void start(int max) {
         synchronized (lock) {
             if (running) return;
-            if (!ready) { status = "Route support is not ready yet."; return; }
-            if(!freshSnapshot()) { status="Waiting for a fresh Route list."; return; }
-            if(engine.walking) { status="Stop the current walk first."; return; }
-            if(engine.speedKmh<=0) { status="Choose a walking speed first."; return; }
+            if (!ready) { status = I18n.t("routes_status_not_ready"); return; }
+            if(!freshSnapshot()) { status=I18n.t("routes_status_waiting_list"); return; }
+            if(engine.walking) { status=I18n.t("routes_status_stop_walk"); return; }
+            if(engine.speedKmh<=0) { status=I18n.t("routes_status_choose_speed"); return; }
             if (hasCurrent && !current.acquiredReward) {
                 // Explicit Start can recover a completed walk that still needs its end/reward.
                 if(current.started && current.completedWalk && !current.paused && !current.isCompleting) {
@@ -270,34 +271,34 @@ final class GameRoutesController {
                         pending.clear();completions=0;visited.clear();running=true;selectedId=r.id;selectedReversed=current.reversed;
                         resetMateoState();
                         selectedPoints=current.reversed?reversed(r.points):copy(r.points);
-                        if(!issueWalk(new double[][]{selectedPoints[selectedPoints.length-1]})){halt("Could not reach the Route endpoint.");return;}
-                        phase=Phase.TRAVERSE;status="Returning to the completed Route's endpoint…";return;
+                        if(!issueWalk(new double[][]{selectedPoints[selectedPoints.length-1]})){halt(I18n.t("routes_status_endpoint_failed"));return;}
+                        phase=Phase.TRAVERSE;status=I18n.t("routes_status_returning");return;
                     }
                 }
-                status = "A game Route is already active. Finish or cancel it first."; return;
+                status = I18n.t("routes_status_active_route"); return;
             }
             maxCompletions = max <= 0 ? DEFAULT_MAX_COMPLETIONS : Math.min(max, MAX_COMPLETIONS_CAP);
             pending.clear(); completions = 0; visited.clear(); running = true; selectedId = null; selectedPoints = null;
-            status = "Selecting a route…";
+            status = I18n.t("routes_status_selecting");
             selectNext();
             // Just after a teleport the list may still be the previous place's: ask the game again.
             long now = monotonic.getAsLong();
-            if (!running && planning && status.startsWith("No Route within") && now - discoverAt >= REDISCOVER_MS) {
+            if (!running && planning && tooFarNotice && now - discoverAt >= REDISCOVER_MS) {
                 queue("discover", null, null); discoverAt = now;
             }
         }
     }
 
-    void stop(String reason) { synchronized (lock) { halt(reason == null ? "Automation stopped." : reason); } }
+    void stop(String reason) { synchronized (lock) { halt(reason == null ? I18n.t("routes_status_automation_stopped") : reason); } }
 
     void tick(boolean hostAllowed) {
         synchronized (lock) {
             if (!running) return;
-            if (!ready) { halt("Route support became unavailable."); return; }
-            if (!hostAllowed) { halt("Automation stopped: host or hooks unavailable."); return; }
+            if (!ready) { halt(I18n.t("routes_status_support_unavailable")); return; }
+            if (!hostAllowed) { halt(I18n.t("routes_status_host_unavailable")); return; }
             // A different planned route taking over MotionEngine means a manual/other-route takeover.
-            if(!freshSnapshot()){halt("Stopped: Route state is stale.");return;}
-            if (phase != Phase.IDLE && ownedToken != 0 && engine.routeGeneration() != ownedToken) { halt("Stopped: movement was taken over."); return; }
+            if(!freshSnapshot()){halt(I18n.t("routes_status_stale"));return;}
+            if (phase != Phase.IDLE && ownedToken != 0 && engine.routeGeneration() != ownedToken) { halt(I18n.t("routes_status_taken_over")); return; }
             switch (phase) {
                 case WALK_TO_START: pumpWalkToStart(); break;
                 case AWAIT_START: pumpAwaitStart(); break;
@@ -313,7 +314,7 @@ final class GameRoutesController {
     // --- phases -------------------------------------------------------------
 
     private void selectNext() {
-        if (completions >= maxCompletions) { finish("Done: " + completions + " route(s) completed."); return; }
+        if (completions >= maxCompletions) { finish(I18n.format("routes_status_done", completions)); return; }
         long now = wallClock.getAsLong();
         RouteInfo best = null; boolean bestReversed = false, tooFar = false; double bestDistance = Double.MAX_VALUE, bestWalk = 0, nearest = Double.MAX_VALUE;
         for (RouteInfo r : routes) {
@@ -331,23 +332,24 @@ final class GameRoutesController {
                 else if (walk + routeLength < bestDistance) { best = r; bestReversed = true; bestDistance = walk + routeLength; bestWalk = walk; }
             }
         }
-        if (best == null) { finish(tooFar ? String.format(java.util.Locale.US, "No Route within %d km (nearest %.0f km).", Math.round(MAX_START_M / 1000), nearest / 1000) : "No eligible routes available."); return; }
+        if (best == null) { tooFarNotice = tooFar; finish(tooFar ? I18n.format("routes_status_too_far", Math.round(MAX_START_M / 1000), nearest / 1000) : I18n.t("routes_status_no_eligible")); return; }
+        tooFarNotice = false;
         resetMateoState();
         selectedId = best.id; selectedReversed = bestReversed;
         selectedPoints = bestReversed ? reversed(best.points) : copy(best.points);
-        status = String.format(java.util.Locale.US, "Walking %.1f km to the start of %s…", bestWalk / 1000, label(best));
-        if (!issueWalk(new double[][]{selectedPoints[0]})) { halt("Could not walk to the route start."); return; }
+        status = I18n.format("routes_status_walking_start", bestWalk / 1000, label(best));
+        if (!issueWalk(new double[][]{selectedPoints[0]})) { halt(I18n.t("routes_status_walk_start_failed")); return; }
         phase = Phase.WALK_TO_START;
     }
 
     private void pumpWalkToStart() {
         switch (observeMovement()) {
             case WALKING: return;
-            case LOST: halt("Stopped before reaching the route start."); return;
+            case LOST: halt(I18n.t("routes_status_stopped_before_start")); return;
             case ARRIVED:
                 queue("start", selectedId, selectedReversed);
                 requestDeadline = monotonic.getAsLong() + REQUEST_TIMEOUT_MS;
-                status = "Requesting the game to start the route…";
+                status = I18n.t("routes_status_requesting_start");
                 phase = Phase.AWAIT_START;
         }
     }
@@ -355,19 +357,19 @@ final class GameRoutesController {
     private void pumpAwaitStart() {
         CurrentRoute c = freshCurrent();
         if (c != null && selectedId.equals(c.id) && c.started) {
-            if(c.paused){halt("Route is paused in game.");return;}
-            if (!issueWalk(selectedPoints)) { halt("Could not begin the route walk."); return; }
-            status = "Walking the route…";
+            if(c.paused){halt(I18n.t("routes_status_paused"));return;}
+            if (!issueWalk(selectedPoints)) { halt(I18n.t("routes_status_begin_failed")); return; }
+            status = I18n.t("routes_status_walking");
             phase = Phase.TRAVERSE;
             return;
         }
-        if (timedOut()) halt("The game did not confirm the route start in time.");
+        if (timedOut()) halt(I18n.t("routes_status_start_timeout"));
     }
 
     private void pumpTraverse() {
         CurrentRoute c = freshCurrent();
-        if(c==null||!selectedId.equals(c.id)){halt("Stopped: active game Route changed.");return;}
-        if (c.paused) { halt("Route paused. Finish or cancel it in game before restarting."); return; }
+        if(c==null||!selectedId.equals(c.id)){halt(I18n.t("routes_status_route_changed"));return;}
+        if (c.paused) { halt(I18n.t("routes_status_paused_restart")); return; }
         if (c.started && c.completedWalk && c.inRangeOfEnd && !c.isCompleting) {
             if (!waitForMateo.getAsBoolean() || mateoDoneForRoute) { requestCompletion(); return; }
             if (mateoActive) { beginMateoWait(); return; }
@@ -375,14 +377,14 @@ final class GameRoutesController {
         }
         switch (observeMovement()) {
             case WALKING: return;
-            case LOST: halt("Stopped mid-route before the end."); return;
+            case LOST: halt(I18n.t("routes_status_stopped_mid")); return;
             case ARRIVED:
                 if (c.started && c.completedWalk && c.inRangeOfEnd && !c.isCompleting) {
                     if (waitForMateo.getAsBoolean() && !mateoDoneForRoute) beginMateoWait();
                     else requestCompletion();
                     return;
                 }
-                status = "At the end — waiting for the game to allow completion…";
+                status = I18n.t("routes_status_at_end");
                 requestDeadline = monotonic.getAsLong() + REQUEST_TIMEOUT_MS;
                 phase = Phase.AWAIT_ELIGIBLE;
         }
@@ -392,11 +394,11 @@ final class GameRoutesController {
         CurrentRoute c = freshCurrent();
         boolean holdingForMateo = mateoActive && waitForMateo.getAsBoolean() && !mateoDoneForRoute && monotonic.getAsLong() < mateoDeadline;
         if (c == null || !selectedId.equals(c.id)) {
-            if (holdingForMateo) { requestDeadline = monotonic.getAsLong() + REQUEST_TIMEOUT_MS; status = "Exchanging gifts with Mateo…"; return; }
-            if (timedOut()) halt("Lost the active route before completion.");
+            if (holdingForMateo) { requestDeadline = monotonic.getAsLong() + REQUEST_TIMEOUT_MS; status = I18n.t("routes_status_mateo_gifts"); return; }
+            if (timedOut()) halt(I18n.t("routes_status_lost_before_completion"));
             return;
         }
-        if (c.paused) { halt("Route paused. Finish or cancel it in game before restarting."); return; }
+        if (c.paused) { halt(I18n.t("routes_status_paused_restart")); return; }
         if (c.inRangeOfEnd && c.completedWalk && !c.isCompleting) {
             if (waitForMateo.getAsBoolean() && !mateoDoneForRoute) beginMateoWait();
             else requestCompletion();
@@ -404,10 +406,10 @@ final class GameRoutesController {
         }
         if (holdingForMateo) {
             requestDeadline = monotonic.getAsLong() + REQUEST_TIMEOUT_MS;
-            status = "Exchanging gifts with Mateo…";
+            status = I18n.t("routes_status_mateo_gifts");
             return;
         }
-        if (timedOut()) halt("The route did not become eligible for completion in time.");
+        if (timedOut()) halt(I18n.t("routes_status_not_eligible_timeout"));
     }
 
     private void beginMateoWait() {
@@ -415,26 +417,26 @@ final class GameRoutesController {
         phase = Phase.AWAIT_MATEO;
         if (mateoActive) {
             if (mateoDeadline == 0) mateoDeadline = monotonic.getAsLong() + MATEO_EXCHANGE_LIMIT_MS;
-            status = "Exchanging gifts with Mateo…";
+            status = I18n.t("routes_status_mateo_gifts");
         } else {
             mateoDeadline = monotonic.getAsLong() + MATEO_DISCOVER_WAIT_MS;
-            status = "Checking for Mateo before completing route…";
+            status = I18n.t("routes_status_checking_mateo");
         }
     }
 
     private void pumpAwaitMateo() {
         CurrentRoute c = freshCurrent();
-        if (c == null || !selectedId.equals(c.id)) { halt("Lost the active route while waiting for Mateo."); return; }
+        if (c == null || !selectedId.equals(c.id)) { halt(I18n.t("routes_status_lost_mateo")); return; }
         if (c.acquiredReward) { completeConfirmedRoute(); return; }
-        if (c.paused) { halt("Route paused. Finish or cancel it in game before restarting."); return; }
+        if (c.paused) { halt(I18n.t("routes_status_paused_restart")); return; }
         if (waitForMateo.getAsBoolean() && !mateoDoneForRoute && monotonic.getAsLong() < mateoDeadline) return;
         mateoActive = false; mateoDoneForRoute = true;
         if (c.started && c.completedWalk && c.inRangeOfEnd && !c.isCompleting) {
             requestCompletion();
             return;
         }
-        if (c.isCompleting) { halt("Route is already completing in game."); return; }
-        status = "At the end — waiting for the game to allow completion…";
+        if (c.isCompleting) { halt(I18n.t("routes_status_already_completing")); return; }
+        status = I18n.t("routes_status_at_end");
         requestDeadline = monotonic.getAsLong() + REQUEST_TIMEOUT_MS;
         phase = Phase.AWAIT_ELIGIBLE;
     }
@@ -443,16 +445,16 @@ final class GameRoutesController {
         engine.stop(); ownedToken=engine.routeGeneration(); ownedTotal=0;
         queue("complete",selectedId,null);
         requestDeadline=monotonic.getAsLong()+REQUEST_TIMEOUT_MS;
-        status="Requesting route completion…";phase=Phase.AWAIT_COMPLETE;
+        status=I18n.t("routes_status_requesting_completion");phase=Phase.AWAIT_COMPLETE;
     }
 
     private void completeConfirmedRoute() {
         completions++; visited.add(selectedId);
         RouteInfo rewardedRoute = routeById(selectedId);
-        lastReward = rewardedRoute == null ? "Route" : label(rewardedRoute);
-        pendingReward = "Route rewards received: " + lastReward;
+        lastReward = rewardedRoute == null ? I18n.t("routes_default_name") : label(rewardedRoute);
+        pendingReward = I18n.format("routes_status_rewards", lastReward);
         engine.stop(); ownedToken = 0; ownedTotal = 0;
-        status = "Completed " + completions + " route(s). Selecting the next…";
+        status = I18n.format("routes_status_completed_next", completions);
         phase = Phase.IDLE;
         selectNext();
     }
@@ -464,7 +466,7 @@ final class GameRoutesController {
             completeConfirmedRoute();
             return;
         }
-        if (timedOut()) halt("The game did not confirm the reward in time.");
+        if (timedOut()) halt(I18n.t("routes_status_reward_timeout"));
     }
 
     // --- helpers ------------------------------------------------------------

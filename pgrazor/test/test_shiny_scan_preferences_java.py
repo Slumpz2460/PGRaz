@@ -9,7 +9,7 @@ class ShinyScanPreferencesJavaTests(unittest.TestCase):
     def test_settings_contract(self):
         compiler, runtime = java_tools()
         with tempfile.TemporaryDirectory(prefix="pgrazor-shiny-scan-") as work:
-            sources = [ROOT / "src/dev/pgrazor/AutoRaidPreferences.java", ROOT / "src/dev/pgrazor/ShinyScanPreferences.java",
+            sources = [ROOT / "src/dev/pgrazor/I18n.java", ROOT / "src/dev/pgrazor/AutoRaidPreferences.java", ROOT / "src/dev/pgrazor/ShinyScanPreferences.java",
                        ROOT / "test/ShinyScanPreferencesTest.java"]
             result = subprocess.run([str(compiler), "-encoding", "UTF-8", "-d", work, *map(str, sources)], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

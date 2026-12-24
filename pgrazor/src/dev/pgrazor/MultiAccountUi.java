@@ -37,14 +37,15 @@ final class MultiAccountUi {
         body.addView(panel, panelLp);
 
         LinearLayout head = new LinearLayout(c); head.setOrientation(LinearLayout.HORIZONTAL); head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(c); title.setText(NewFeatures.label("Multi-account")); title.setTextSize(16); title.setTypeface(Theme.medium());
+        String titleText = I18n.t("multiacc_title");
+        TextView title = new TextView(c); title.setText(NewFeatures.label(titleText)); title.setTextSize(16); title.setTypeface(Theme.medium());
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        toggle = new Switch(c); toggle.setContentDescription("Multi-account"); toggle.setChecked(MultiAccount.switchedOn(kind));
+        toggle = new Switch(c); toggle.setContentDescription(titleText); toggle.setChecked(MultiAccount.switchedOn(kind));
         head.addView(toggle);
         panel.addView(head);
         TextView hint = new TextView(c);
-        hint.setText("Runs on each picked account, then back here."
-            + (TrainerTeam.required(kind) ? " A saved team choice applies only to trainers without a team." : ""));
+        hint.setText(I18n.t("multiacc_hint")
+            + (TrainerTeam.required(kind) ? I18n.t("multiacc_team_hint_suffix") : ""));
         hint.setTextSize(13);
         hint.setPadding(0, Theme.dp(c, 2), 0, Theme.dp(c, 6));
         panel.addView(hint);
@@ -78,12 +79,12 @@ final class MultiAccountUi {
         boolean on = MultiAccount.switchedOn(kind);
         if (toggle.isChecked() != on) toggle.setChecked(on);
         List<String> chosen = MultiAccount.selected(kind);
-        accounts.setText(chosen.isEmpty() ? "Pick accounts" : "Accounts: " + chosen.size());
-        cooldown.setText(MultiAccount.cooldownMode(kind) == MultiAccount.COOLDOWN_SKIP ? "Cooldown: Skip" : "Cooldown: Wait");
+        accounts.setText(chosen.isEmpty() ? I18n.t("multiacc_pick_accounts") : I18n.format("multiacc_accounts_count", chosen.size()));
+        cooldown.setText(MultiAccount.cooldownMode(kind) == MultiAccount.COOLDOWN_SKIP ? I18n.t("multiacc_cooldown_skip") : I18n.t("multiacc_cooldown_wait"));
         SettingsUi.enabled(toggle, !locked);
         SettingsUi.enabled(choices, on && !locked);
         if (team != null) {
-            NewFeatures.setLabel(team, "Unassigned accounts · " + MultiAccount.teamMode(kind).label);
+            NewFeatures.setLabel(team, I18n.format("multiacc_unassigned_team", MultiAccount.teamMode(kind).localized()));
             SettingsUi.enabled(team, on && !locked);
         }
     }
@@ -104,7 +105,7 @@ final class MultiAccountUi {
     void start(Properties settings, Runnable single) {
         if (MultiAccount.switchedOn(kind)) MultiAccount.start(kind, settings);
         else if (TrainerTeam.required(kind)) {
-            if (MultiAccount.running()) throw new IllegalStateException("Stop the multi-account run first.");
+            if (MultiAccount.running()) throw new IllegalStateException(I18n.t("multiacc_stop_run_first"));
             MultiAccount.validateTeamStart(kind, settings);
             TrainerTeam.begin(kind, TrainerTeam.Mode.ASK, single);
         }
@@ -120,30 +121,30 @@ final class MultiAccountUi {
 
     private void pick() {
         Context ui = Theme.wrap(activity);
-        if (!AccountProfiles.globalLocation()) { Toast.makeText(activity, "Turn on Sync location in Accounts first.", Toast.LENGTH_SHORT).show(); return; }
+        if (!AccountProfiles.globalLocation()) { Toast.makeText(activity, I18n.t("multiacc_sync_location_first"), Toast.LENGTH_SHORT).show(); return; }
         List<AccountProfileStore.Profile> list = MultiAccount.accounts();
-        if (list.size() < 2) { Toast.makeText(activity, "Add another account in Accounts first.", Toast.LENGTH_SHORT).show(); return; }
+        if (list.size() < 2) { Toast.makeText(activity, I18n.t("multiacc_add_account_first"), Toast.LENGTH_SHORT).show(); return; }
         List<String> chosen = MultiAccount.selected(kind);
         String cur = AccountSwitcher.current();
         LinearLayout box = new LinearLayout(ui); box.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); box.setPadding(pad, Theme.dp(ui, 4), pad, 0);
-        TextView note = new TextView(ui); note.setText("Runs on each, then back here."); note.setTextColor(Theme.muted());
+        TextView note = new TextView(ui); note.setText(I18n.t("multiacc_pick_note")); note.setTextColor(Theme.muted());
         box.addView(note);
         List<CheckBox> checks = new ArrayList<>();
         for (AccountProfileStore.Profile p : list) {
             CheckBox c = new CheckBox(ui);
-            String name = p.trainer.isEmpty() ? "Account" : p.trainer;
-            c.setText(p.id.equals(cur) ? name + " (this)" : name);
+            String name = p.trainer.isEmpty() ? I18n.t("multiacc_account_default") : p.trainer;
+            c.setText(p.id.equals(cur) ? I18n.format("multiacc_account_this", name) : name);
             c.setChecked(chosen.isEmpty() ? p.id.equals(cur) : chosen.contains(p.id));
             c.setTag(p.id); checks.add(c); box.addView(c);
         }
         ScrollView scroll = new ScrollView(ui); scroll.addView(box);
-        AlertDialog d = new AlertDialog.Builder(ui).setTitle("Accounts").setView(scroll)
-            .setPositiveButton("Save", (x, w) -> {
+        AlertDialog d = new AlertDialog.Builder(ui).setTitle(I18n.t("accounts_title")).setView(scroll)
+            .setPositiveButton(I18n.t("save"), (x, w) -> {
                 List<String> out = new ArrayList<>();
                 for (CheckBox c : checks) if (c.isChecked()) out.add((String) c.getTag());
                 MultiAccount.setSelected(kind, out); refresh(false);
-            }).setNegativeButton("Cancel", null).create();
+            }).setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(activity, d, null);
         d.setOnShowListener(x -> { Theme.style(box); Theme.chrome(d); Theme.card(d); });
         d.show();

@@ -204,7 +204,7 @@ public final class WorldMapDialog {
         Button globe = button(ui, I18n.t("worldmap_world")), center = button(ui, I18n.t("worldmap_selected")), retry = button(ui, I18n.t("retry"));
         // The GPX menu button only exists when the route builder is available, and stays hidden until route mode.
         Button gpx = route == null ? null : button(ui, "GPX");
-        if (gpx != null) { gpx.setContentDescription("Save, import, or export a GPX route"); gpx.setVisibility(View.GONE); }
+        if (gpx != null) { gpx.setContentDescription(I18n.t("worldmap_gpx_desc")); gpx.setVisibility(View.GONE); }
         Button[] row = gpx == null ? new Button[] {globe, center, retry} : new Button[] {globe, center, retry, gpx};
         for (Button b : row) actions.addView(b, new LinearLayout.LayoutParams(0, dp(activity, 48), 1));
         globe.setOnClickListener(v -> map.worldView());

@@ -45,6 +45,16 @@ public final class Friends {
     private static int pruneInactive = 30, pruneBelow = 2;           // days inactive (0 off, 8, 30); level below (0 off, 2..4 hearts)
     static final int[] INACTIVE_CHOICES = {0, 8, 30}, BELOW_CHOICES = {0, 2, 3, 4};
     static final String[] LEVELS = {"New", "Good", "Great", "Ultra", "Best", "Forever"};
+    /** Localized friend level name for a heart count 0..5, else the stored English label. */
+    static String levelName(int hearts) {
+        String key = hearts == 0 ? "friends_level_new" : hearts == 1 ? "friends_level_good" : hearts == 2 ? "friends_level_great"
+            : hearts == 3 ? "friends_level_ultra" : hearts == 4 ? "friends_level_best" : hearts == 5 ? "friends_level_forever" : null;
+        return key == null ? "?" : I18n.t(key);
+    }
+    static String levelName(String english) {
+        for (int i = 0; i < LEVELS.length; i++) if (LEVELS[i].equals(english)) return levelName(i);
+        return english;
+    }
     private static final Set<String> shared = new LinkedHashSet<>();  // own codes this device put in the pool
     private static long sharedAtWall;                                 // when a code was last confirmed shared
     private static String current = "";                               // the signed-in game account's code, this session
@@ -126,16 +136,16 @@ public final class Friends {
     static void setShare(boolean on) {
         load();
         Context app = Control.application();
-        if (on && !SniperAccess.signedIn(app)) throw new IllegalStateException("Sign in with Discord first.");
+        if (on && !SniperAccess.signedIn(app)) throw new IllegalStateException(I18n.t("friends_sign_in_first"));
         List<String> remove = new ArrayList<>();
         synchronized (LOCK) {
             if (share == on) return;
             share = on;
-            if (on) { shareTryAt = 0; shareNote = "Reading your code…"; }
-            else { remove.addAll(shared); shared.clear(); sharedAtWall = 0; current = ""; shareNote = remove.isEmpty() ? "" : "Removing…"; }
+            if (on) { shareTryAt = 0; shareNote = I18n.t("friends_reading_code"); }
+            else { remove.addAll(shared); shared.clear(); sharedAtWall = 0; current = ""; shareNote = remove.isEmpty() ? "" : I18n.t("friends_removing"); }
         }
         save();
-        if (!remove.isEmpty()) FriendPool.unshare(app, remove, ok -> { synchronized (LOCK) { shareNote = ok ? "Removed from the pool." : "Pool unreachable; your code expires in 30 days."; } });
+        if (!remove.isEmpty()) FriendPool.unshare(app, remove, ok -> { synchronized (LOCK) { shareNote = ok ? I18n.t("friends_removed_pool") : I18n.t("friends_pool_unreachable_expiry"); } });
     }
 
     static void setAutoAccept(boolean on) {
@@ -168,7 +178,8 @@ public final class Friends {
         }
         String label() {
             int h = hearts(), d = inactiveDays();
-            return (name.isEmpty() ? id : name) + " · " + (h < 0 ? "?" : LEVELS[h]) + (d >= 8 ? " · " + (d > 30 ? "30+" : "8+") + " days" : "");
+            return (name.isEmpty() ? id : name) + " · " + (h < 0 ? "?" : levelName(h))
+                + (d >= 8 ? (d > 30 ? I18n.t("friends_row_30plus") : I18n.t("friends_row_8plus")) : "");
         }
     }
 
@@ -225,10 +236,10 @@ public final class Friends {
         load();
         checkCanStart();
         synchronized (LOCK) {
-            if (running || stopping) throw new IllegalStateException("Friends is already running.");
+            if (running || stopping) throw new IllegalStateException(I18n.t("friends_already_running"));
             begin(false);
             mode = Mode.SCANNING; scanIssued = false; rows.clear();
-            message = "Reading friends";
+            message = I18n.t("friends_reading_friends");
         }
     }
 
@@ -237,12 +248,12 @@ public final class Friends {
         load();
         checkCanStart();
         synchronized (LOCK) {
-            if (running || stopping) throw new IllegalStateException("Friends is already running.");
-            if (chosen == null || chosen.isEmpty()) throw new IllegalArgumentException("Nothing selected.");
+            if (running || stopping) throw new IllegalStateException(I18n.t("friends_already_running"));
+            if (chosen == null || chosen.isEmpty()) throw new IllegalArgumentException(I18n.t("friends_nothing_selected"));
             begin(false);
             mode = Mode.REMOVING; removeNames.clear();
             for (Row r : chosen) { queue.add(r.id); removeNames.put(r.id, r.name.isEmpty() ? r.id : r.name); }
-            message = "Removing " + chosen.size();
+            message = I18n.format("friends_removing_count", chosen.size());
         }
     }
 
@@ -258,8 +269,8 @@ public final class Friends {
     }
 
     private static void checkCanStart() {
-        if (!Control.giftsAllowed()) throw new IllegalStateException("Game not ready.");
-        if (otherAutomation()) throw new IllegalStateException("Finish or stop the current Automation task first.");
+        if (!Control.giftsAllowed()) throw new IllegalStateException(I18n.t("friends_game_not_ready"));
+        if (otherAutomation()) throw new IllegalStateException(I18n.t("friends_finish_first"));
     }
 
     /** Sends friend requests to every code in the pasted text. */
@@ -268,13 +279,13 @@ public final class Friends {
         List<String> codes = codesIn(text);
         checkCanStart();
         synchronized (LOCK) {
-            if (running || stopping) throw new IllegalStateException("Friends is already running.");
+            if (running || stopping) throw new IllegalStateException(I18n.t("friends_already_running"));
             codes.removeAll(shared);
-            if (codes.isEmpty()) throw new IllegalArgumentException("No 12-digit codes found.");
+            if (codes.isEmpty()) throw new IllegalArgumentException(I18n.t("friends_no_codes"));
             begin(false);
             mode = Mode.ADDING;
             queue.addAll(codes);
-            message = "Adding " + codes.size();
+            message = I18n.format("friends_adding_count", codes.size());
             return codes.size();
         }
     }
@@ -283,17 +294,17 @@ public final class Friends {
     static void startPool() {
         load();
         Context app = Control.application();
-        if (!SniperAccess.signedIn(app)) throw new IllegalStateException("Sign in with Discord first.");
-        synchronized (LOCK) { if (!share) throw new IllegalStateException("Share your code first."); }
+        if (!SniperAccess.signedIn(app)) throw new IllegalStateException(I18n.t("friends_sign_in_first"));
+        synchronized (LOCK) { if (!share) throw new IllegalStateException(I18n.t("friends_share_code_first")); }
         checkCanStart();
         boolean fetchNow;
         synchronized (LOCK) {
-            if (running || stopping) throw new IllegalStateException("Friends is already running.");
+            if (running || stopping) throw new IllegalStateException(I18n.t("friends_already_running"));
             begin(true);
             mode = Mode.ADDING;
             needCode = needShare();
             fetchNow = !needCode;
-            message = needCode ? "Sharing your code" : "Getting codes";
+            message = needCode ? I18n.t("friends_sharing_code") : I18n.t("friends_getting_codes");
         }
         if (fetchNow) fetchPool();
     }
@@ -315,12 +326,12 @@ public final class Friends {
                 fetching = false;
                 if (!running) return;
                 if (error == FriendPool.SHARE_FIRST && !refetched) {
-                    refetched = true; needCode = true; message = "Sharing your code"; return;
+                    refetched = true; needCode = true; message = I18n.t("friends_sharing_code"); return;
                 }
                 if (error != null) { endRun("error", error); return; }
                 for (String c : codes) if (validCode(c) && !shared.contains(c)) queue.add(c);
-                if (queue.isEmpty()) { endRun("done", "No new codes in the pool."); return; }
-                message = "Adding " + queue.size();
+                if (queue.isEmpty()) { endRun("done", I18n.t("friends_no_new_codes")); return; }
+                message = I18n.format("friends_adding_count", queue.size());
             }
         });
     }
@@ -329,8 +340,8 @@ public final class Friends {
         synchronized (LOCK) {
             if (!running) return;
             running = false; queue.clear();
-            if (cmdToken != 0 && cmdForRun) { stopping = true; cmdEnabled = false; phase = "stopping"; message = "Stopping…"; }
-            else endRun("stopped", summary("Stopped"));
+            if (cmdToken != 0 && cmdForRun) { stopping = true; cmdEnabled = false; phase = "stopping"; message = I18n.t("friends_stopping"); }
+            else endRun("stopped", summary(I18n.t("friends_summary_stopped")));
         }
     }
 
@@ -354,9 +365,9 @@ public final class Friends {
     }
 
     private static String summary(String head) {
-        if (mode == Mode.REMOVING) return head + ": " + removed + " removed";
+        if (mode == Mode.REMOVING) return I18n.format("friends_summary_removed", head, removed);
         if (mode == Mode.SCANNING) return head;
-        return head + ": " + sent + " sent";
+        return I18n.format("friends_summary_sent", head, sent);
     }
 
     // --- Transport ---------------------------------------------------------------------------------------
@@ -374,20 +385,20 @@ public final class Friends {
                 if (now - cmdSince < ACK_TIMEOUT_MS) return command();
                 lost();
             }
-            if (stopping) { endRun("stopped", summary("Stopped")); return null; }
+            if (stopping) { endRun("stopped", summary(I18n.t("friends_summary_stopped"))); return null; }
             if (running) {
-                if (now >= deadline) { endRun("done", summary("Time limit reached")); return null; }
-                if (!ready) { message = "Waiting for the game"; return null; }
+                if (now >= deadline) { endRun("done", summary(I18n.t("friends_summary_time_limit"))); return null; }
+                if (!ready) { message = I18n.t("friends_waiting_game"); return null; }
                 if (now < nextAt) return null;
                 if (mode == Mode.SCANNING) {
-                    if (scanIssued) { endRun("error", "No answer from the game"); return null; }
+                    if (scanIssued) { endRun("error", I18n.t("friends_no_answer_game")); return null; }
                     scanIssued = true;
                     return issue(LIST, "", true);
                 }
                 if (needCode) { needCode = false; return issue(MY_CODE, "", true); }
                 if (fetching) return null;
                 String next = queue.poll();
-                if (next == null) { endRun("done", summary("Done") + skippedText()); return null; }
+                if (next == null) { endRun("done", summary(I18n.t("friends_summary_done")) + skippedText()); return null; }
                 return issue(mode == Mode.REMOVING ? REMOVE : ADD, next, true);
             }
             if (other || !ready) return null;
@@ -404,7 +415,7 @@ public final class Friends {
     }
 
     private static String skippedText() {
-        return (skipped > 0 ? ", " + skipped + " skipped" : "") + (failed > 0 ? ", " + failed + " not sent" : "");
+        return (skipped > 0 ? I18n.format("friends_skipped_suffix", skipped) : "") + (failed > 0 ? I18n.format("friends_not_sent_suffix", failed) : "");
     }
 
     private static String issue(int op, String arg, boolean forRun) {
@@ -422,7 +433,7 @@ public final class Friends {
         if (op == ACCEPT && !forRun) acceptAt = SystemClock.elapsedRealtime() + ACCEPT_RETRY_MS;
         if (!forRun || !running) return;
         if (op == ADD) { failed++; nextAt = SystemClock.elapsedRealtime() + pause(); }
-        if (++errorsInRow >= 3) endRun("error", "No answer from the game; stopped");
+        if (++errorsInRow >= 3) endRun("error", I18n.t("friends_no_answer_stopped"));
     }
 
     /** A "friends" event from native. */
@@ -437,7 +448,7 @@ public final class Friends {
                 boolean forRun = cmdForRun && (running || stopping);
                 if ("running".equals(ePhase)) {
                     if (cmdOp == ACCEPT && forRun) message = text;
-                    if (cmdOp == LIST && forRun) { rows.addAll(parseRows(e.optString("rows"))); message = "Reading friends " + text; }
+                    if (cmdOp == LIST && forRun) { rows.addAll(parseRows(e.optString("rows"))); message = I18n.format("friends_reading_friends_count", text); }
                     return;
                 }
                 if (!"done".equals(ePhase) && !"stopped".equals(ePhase) && !"error".equals(ePhase)) return;
@@ -447,7 +458,7 @@ public final class Friends {
                     String own = e.optString("code");
                     if ("done".equals(ePhase) && "Success".equals(result) && validCode(own)) { code = own; current = own; }
                     else {
-                        shareNote = "Couldn't read your code (" + (text.isEmpty() ? result : text) + ")";
+                        shareNote = I18n.format("friends_couldnt_read_code", text.isEmpty() ? result : text);
                         if (forRun) endRun("error", shareNote);
                     }
                 } else if (op == ACCEPT) {
@@ -460,12 +471,12 @@ public final class Friends {
                     if ("done".equals(ePhase)) {
                         long now = System.currentTimeMillis(); int n = 0;
                         for (Row r : rows) if (prunable(r, pruneInactive, pruneBelow, now)) n++;
-                        endRun("done", rows.size() + " friends, " + n + " to remove");
-                    } else endRun(ePhase, "Scan stopped: " + text);
+                        endRun("done", I18n.format("friends_scan_done", rows.size(), n));
+                    } else endRun(ePhase, I18n.format("friends_scan_stopped", text));
                 } else if (op == REMOVE && forRun) {
                     removeResult(ePhase, result, text, arg);
                 }
-                if (stopping && !"running".equals(ePhase)) endRun("stopped", summary("Stopped") + skippedText());
+                if (stopping && !"running".equals(ePhase)) endRun("stopped", summary(I18n.t("friends_summary_stopped")) + skippedText());
             }
         } catch (Exception ignored) { return; }
         if (code != null) shareOwn(code);
@@ -480,29 +491,29 @@ public final class Friends {
         nextAt = now + pause();
         if (!"done".equals(ePhase)) {
             failed++;
-            if (++errorsInRow >= 3) endRun("error", "Stopped after 3 errors in a row: " + text);
-            else message = "Error: " + text;
+            if (++errorsInRow >= 3) endRun("error", I18n.format("friends_errors_row", text));
+            else message = I18n.format("friends_error_prefix", text);
             return false;
         }
         errorsInRow = 0;
         String r = result.toLowerCase(Locale.US);
         if (result.equals("Success") || result.equals("FriendshipFormed")) {
-            sent++; message = "Sent: " + pretty(code);
+            sent++; message = I18n.format("friends_sent", pretty(code));
             return false;
         }
         if (result.equals("AlreadyFriends") || result.equals("AlreadySent") || result.equals("OwnCode") || result.equals("PlayerNotFound")
             || r.contains("already") || r.contains("exist") || r.contains("pending") || r.contains("notfound")) {
-            skipped++; nextAt = now + 300; message = pretty(code) + ": " + readable(result);
+            skipped++; nextAt = now + 300; message = I18n.format("friends_code_reason", pretty(code), readable(result));
             return false;
         }
         failed++;
         boolean theirs = r.contains("receiver") || r.contains("recipient") || r.contains("invitee") || r.contains("target") || r.contains("other");
         if (r.contains("limit") || r.contains("max") || r.contains("full")) {
-            if (theirs) { message = pretty(code) + ": their list is full"; lastFull = code; return fromPool; }
-            endRun("done", summary("Stopped: " + readable(result)) + skippedText());
+            if (theirs) { message = I18n.format("friends_list_full", pretty(code)); lastFull = code; return fromPool; }
+            endRun("done", summary(I18n.format("friends_summary_stopped_reason", readable(result))) + skippedText());
             return false;
         }
-        message = pretty(code) + ": " + readable(result);
+        message = I18n.format("friends_code_reason", pretty(code), readable(result));
         return false;
     }
 
@@ -510,21 +521,21 @@ public final class Friends {
         nextAt = SystemClock.elapsedRealtime() + 1500 + random.nextInt(2001);
         String who = removeNames.getOrDefault(id, id);
         if ("done".equals(ePhase) && "Success".equals(result)) {
-            removed++; errorsInRow = 0; message = "Removed " + who;
+            removed++; errorsInRow = 0; message = I18n.format("friends_removed_who", who);
             rows.removeIf(r -> r.id.equals(id));
             return;
         }
         failed++;
-        if (++errorsInRow >= 3) endRun("error", "Stopped after 3 errors: " + text);
-        else message = who + ": " + ("done".equals(ePhase) ? readable(result) : text);
+        if (++errorsInRow >= 3) endRun("error", I18n.format("friends_errors_three", text));
+        else message = I18n.format("friends_code_reason", who, "done".equals(ePhase) ? readable(result) : text);
     }
 
     private static String readable(String result) {
         switch (result) {
-            case "AlreadyFriends": return "already friends";
-            case "AlreadySent": return "request already sent";
-            case "OwnCode": return "your own code";
-            case "PlayerNotFound": return "no player with that code";
+            case "AlreadyFriends": return I18n.t("friends_reason_already_friends");
+            case "AlreadySent": return I18n.t("friends_reason_request_sent");
+            case "OwnCode": return I18n.t("friends_reason_own_code");
+            case "PlayerNotFound": return I18n.t("friends_reason_no_player");
             default: return result.replaceFirst("^Error(?=[A-Z])", "").replaceAll("([a-z])([A-Z])", "$1 $2").toLowerCase(Locale.US);
         }
     }
@@ -542,10 +553,10 @@ public final class Friends {
                     shared.add(code); sharedAtWall = System.currentTimeMillis();
                     shareNote = "";
                 } else {
-                    shareNote = "Share failed; retrying later.";
+                    shareNote = I18n.t("friends_share_failed_retry");
                 }
                 if (running && fromPool) {
-                    if (ok) fetch = true; else endRun("error", "Share failed.");
+                    if (ok) fetch = true; else endRun("error", I18n.t("friends_share_failed"));
                 }
             }
             save();
@@ -557,14 +568,29 @@ public final class Friends {
 
     static String status() {
         synchronized (LOCK) {
-            String label = phase.isEmpty() ? "" : phase.substring(0, 1).toUpperCase(Locale.US) + phase.substring(1);
+            String label = phase.isEmpty() ? "" : phaseLabel(phase);
             String line = message.isEmpty() ? "" : message.startsWith(label) ? message : label + ": " + message;
             if (mode == Mode.REMOVING && (running || removed + failed > 0))
-                line += (line.isEmpty() ? "" : "\n") + "Removed " + removed + (failed > 0 ? "   Failed " + failed : "") + (queue.isEmpty() ? "" : "   Left " + queue.size());
+                line += (line.isEmpty() ? "" : "\n") + I18n.format("friends_sum_removed", removed)
+                    + (failed > 0 ? "   " + I18n.format("friends_sum_failed", failed) : "")
+                    + (queue.isEmpty() ? "" : "   " + I18n.format("friends_sum_left", queue.size()));
             else if (mode == Mode.ADDING && (running || stopping || sent + skipped + failed > 0))
-                line += (line.isEmpty() ? "" : "\n") + "Sent " + sent + "   Skipped " + skipped + "   Not sent " + failed + (queue.isEmpty() ? "" : "   Left " + queue.size());
-            if (accepted > 0) line += (line.isEmpty() ? "" : "\n") + "Accepted " + accepted;
+                line += (line.isEmpty() ? "" : "\n") + I18n.format("friends_sum_sent", sent) + "   " + I18n.format("friends_sum_skipped", skipped)
+                    + "   " + I18n.format("friends_sum_not_sent", failed)
+                    + (queue.isEmpty() ? "" : "   " + I18n.format("friends_sum_left", queue.size()));
+            if (accepted > 0) line += (line.isEmpty() ? "" : "\n") + I18n.format("friends_sum_accepted", accepted);
             return line;
+        }
+    }
+
+    private static String phaseLabel(String value) {
+        switch (value) {
+            case "running": return I18n.t("friends_phase_running");
+            case "done": return I18n.t("friends_phase_done");
+            case "error": return I18n.t("friends_phase_error");
+            case "stopped": return I18n.t("friends_phase_stopped");
+            case "stopping": return I18n.t("friends_phase_stopping");
+            default: return "";
         }
     }
 
@@ -572,10 +598,10 @@ public final class Friends {
         load();
         synchronized (LOCK) {
             if (!shareNote.isEmpty()) return shareNote;
-            if (!share) return "Not shared.";
-            if (current.isEmpty() || !shared.contains(current)) return "Sharing when the game is ready.";
+            if (!share) return I18n.t("friends_not_shared");
+            if (current.isEmpty() || !shared.contains(current)) return I18n.t("friends_sharing_when_ready");
             int others = shared.size() - 1;
-            return "Shared: " + pretty(current) + (others > 0 ? " (+" + others + ")" : "");
+            return others > 0 ? I18n.format("friends_shared_plus", pretty(current), others) : I18n.format("friends_shared", pretty(current));
         }
     }
 

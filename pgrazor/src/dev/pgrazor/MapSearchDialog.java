@@ -59,10 +59,10 @@ public final class MapSearchDialog {
         int pad = dp(activity, 12);
         layout.setPadding(pad, pad, pad, pad);
 
-        layout.addView(label(ui, "Search near the map area, or enter coordinates (latitude, longitude). Add a city for places farther away.", 13));
+        layout.addView(label(ui, I18n.t("mapdlg_intro"), 13));
 
         EditText input = new EditText(ui);
-        input.setHint("Place, address or coordinates");
+        input.setHint(I18n.t("mapdlg_placeholder"));
         input.setSingleLine(true);
         // No live autocomplete: results appear only on an explicit Search action.
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -70,7 +70,7 @@ public final class MapSearchDialog {
         input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(QUERY_LIMIT) });
         if(draft!=null)draft.restore(input);
 
-        Button searchButton = button(ui, "Search");
+        Button searchButton = button(ui, I18n.t("pogo_dlg_search_header"));
         LinearLayout inputRow = new LinearLayout(ui);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
         inputRow.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
@@ -87,10 +87,10 @@ public final class MapSearchDialog {
         scroller.addView(resultList);
         layout.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        TextView attribution = label(ui, "Search: Photon / OpenStreetMap contributors", 11);
+        TextView attribution = label(ui, I18n.t("mapdlg_attribution"), 11);
         attribution.setPadding(0, dp(activity, 6), 0, 0);
         layout.addView(attribution);
-        layout.addView(label(ui, "Results may be incomplete.", 11));
+        layout.addView(label(ui, I18n.t("mapdlg_results_note"), 11));
 
         Controller controller = new Controller(activity, lat, lon, input, searchButton, status, resultList, callback);
 
@@ -100,17 +100,17 @@ public final class MapSearchDialog {
             return false;
         });
 
-        AlertDialog dialog = Theme.builder(ui).setTitle("Find a place").setView(layout)
-            .setNegativeButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("mapdlg_find_title")).setView(layout)
+            .setNegativeButton(I18n.t("close"), null).create();
         controller.dialog = dialog;
         DialogLifecycle.bind(activity, dialog, controller::close);
         dialog.setOnShowListener(d -> {
             Theme.fullScreen(dialog); Theme.style(layout); Theme.chrome(dialog);
             if (controller.client == null) {
                 searchButton.setEnabled(false);
-                status.setText("Place search is unavailable right now.");
+                status.setText(I18n.t("mapdlg_unavailable"));
             } else {
-                status.setText("Type a place or coordinates and tap Search.");
+                status.setText(I18n.t("mapdlg_prompt"));
             }
             input.requestFocus();
         });
@@ -157,19 +157,19 @@ public final class MapSearchDialog {
                 InputMethodManager typed=(InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if(typed!=null)typed.hideSoftInputFromWindow(input.getWindowToken(),0);
                 resultList.removeAllViews();
-                status.setText("Coordinates");
+                status.setText(I18n.t("mapdlg_coordinates"));
                 resultList.addView(resultRow(new Place(String.format(java.util.Locale.US, "%.6f, %.6f", point[0], point[1]),
-                    "Select to place the destination pin here, then choose Teleport or Walk here.", point[0], point[1])));
+                    I18n.t("mapdlg_pin_hint"), point[0], point[1])));
                 return;
             }
             if (client == null || !searchButton.isEnabled()) return;
-            if (query.length() < 2) { status.setText("Enter at least two characters to search."); return; }
+            if (query.length() < 2) { status.setText(I18n.t("mapdlg_min_chars")); return; }
             InputMethodManager keyboard=(InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(input.getWindowToken(),0);
             // A new query supersedes any in-flight lookup and clears the previous matches immediately.
             final int gen = ++generation;
             resultList.removeAllViews();
-            status.setText("Searching…");
+            status.setText(I18n.t("mapdlg_searching"));
             searchButton.setEnabled(false);
             final PlaceSearchClient c = client;
             final double lat = biasLat, lon = biasLon;
@@ -179,9 +179,9 @@ public final class MapSearchDialog {
                         List<Place> found = c.search(query, lat, lon);
                         main.post(() -> deliver(gen, found, null));
                     } catch (IOException e) {
-                        main.post(() -> deliver(gen, null, "Search is unavailable or busy. Wait a moment, check your connection, and try again."));
+                        main.post(() -> deliver(gen, null, I18n.t("mapdlg_error_unavailable")));
                     } catch (RuntimeException e) {
-                        main.post(() -> deliver(gen, null, "Search could not be completed. Please try again."));
+                        main.post(() -> deliver(gen, null, I18n.t("mapdlg_error_failed")));
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
@@ -195,10 +195,10 @@ public final class MapSearchDialog {
             resultList.removeAllViews();
             if (error != null) { status.setText(error); return; }
             if (found == null || found.isEmpty()) {
-                status.setText("No matching places found. Try a broader name or add a city.");
+                status.setText(I18n.t("mapdlg_no_results"));
                 return;
             }
-            status.setText(found.size() == 1 ? "1 match" : found.size() + " matches");
+            status.setText(I18n.format(found.size() == 1 ? "mapdlg_match_one" : "mapdlg_match_many", found.size()));
             for (Place place : found) {
                 if (place == null) continue;
                 resultList.addView(resultRow(place));
@@ -217,7 +217,7 @@ public final class MapSearchDialog {
                 row.addView(detail);
             }
             final double lat = place.latitude, lon = place.longitude;
-            row.setContentDescription("Show " + (place.name == null ? "place" : place.name) + " on the map");
+            row.setContentDescription(I18n.format("mapdlg_show_on_map", place.name == null ? I18n.t("mapdlg_place") : place.name));
             // Selecting only reports coordinates; the world-map integration decides to centre the map.
             row.setOnClickListener(w -> { if(closed)return; callback.select(lat, lon); if (dialog != null) dialog.dismiss(); });
             return row;

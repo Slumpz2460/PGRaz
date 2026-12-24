@@ -39,9 +39,9 @@ public final class AutoGymPreferences {
 
     /** Throws {@link IllegalArgumentException} describing the first field that cannot be launched. */
     public synchronized void validate() {
-        if (!validRadius(radiusM)) throw new IllegalArgumentException("Choose an area of 250 m to 5 km.");
+        if (!validRadius(radiusM)) throw new IllegalArgumentException(I18n.t("prefs_gym_radius"));
         if (maxGyms < MAX_GYMS_MIN || maxGyms > MAX_GYMS_MAX)
-            throw new IllegalArgumentException("Gyms to take down must be 0-" + MAX_GYMS_MAX + ".");
+            throw new IllegalArgumentException(I18n.format("prefs_gym_max_gyms", MAX_GYMS_MAX));
     }
 
     private static int number(Properties p, String key, int fallback, int min, int max) {

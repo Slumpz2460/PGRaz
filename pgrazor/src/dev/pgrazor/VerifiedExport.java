@@ -21,36 +21,36 @@ final class VerifiedExport {
             MessageDigest written = sha256(), saved = sha256();
             long count;
             try (OutputStream stream = dest.openWrite()) {
-                if (stream == null) throw new IOException("Could not open the file for writing.");
+                if (stream == null) throw new IOException(I18n.t("ver_save_open"));
                 Counted out = new Counted(new DigestOutputStream(stream, written));
                 body.write(out);
                 out.flush();
                 count = out.count;
             }
-            if (count == 0) throw new IOException("There was no data to save.");
+            if (count == 0) throw new IOException(I18n.t("ver_save_empty"));
             long read = 0;
             try (InputStream in = dest.openRead()) {
-                if (in == null) throw new IOException("Could not reopen the saved file.");
+                if (in == null) throw new IOException(I18n.t("ver_save_reopen"));
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     read += n;
-                    if (n == 0 || read > count) throw new IOException("Saved file has an unexpected size.");
+                    if (n == 0 || read > count) throw new IOException(I18n.t("ver_save_bad_size"));
                     saved.update(buf, 0, n);
                 }
             }
             if (read != count || !MessageDigest.isEqual(written.digest(), saved.digest()))
-                throw new IOException("The saved file is incomplete or damaged.");
+                throw new IOException(I18n.t("ver_save_damaged"));
             dest.publish();
             return count;
         } catch (IOException | RuntimeException failure) {
             boolean removed = false;
             try { removed = dest.discard(); }
             catch (IOException | RuntimeException cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
-            String reason = failure instanceof SecurityException ? "Android denied access to this location."
+            String reason = failure instanceof SecurityException ? I18n.t("ver_save_denied")
                     : failure instanceof IOException && failure.getMessage() != null ? failure.getMessage()
-                    : "Could not save or verify the file.";
-            if (!removed) reason += " An incomplete file may remain. Do not use it.";
+                    : I18n.t("ver_save_error");
+            if (!removed) reason += I18n.t("ver_save_remains");
             throw new IOException(reason, failure);
         }
     }

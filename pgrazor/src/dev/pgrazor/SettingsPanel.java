@@ -513,6 +513,8 @@ final class SettingsPanel {
         try{
             int pageIndex=current;
             String query=searchField==null?"":searchField.getText().toString();
+            // Drop the cached index and targets: their names/descriptions are in the old language.
+            searchIndex=null;searchTargets.clear();searchSeen.clear();
             populate();
             applyTheme();
             if(pageIndex>=0&&pageIndex<pages.size())open(pageIndex);else open(-1);
@@ -1231,8 +1233,9 @@ final class SettingsPanel {
         for(int i=0;i<QuickMenu.CUSTOMIZABLE.length;i++){
             final int bit=1<<i;
             LinearLayout row=new LinearLayout(activity);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
-            DragReorder.Grip grip=new DragReorder.Grip(activity,QuickMenu.CUSTOMIZABLE[i]);row.addView(grip,new LinearLayout.LayoutParams(dp(40),dp(48)));
-            CheckBox box=new CheckBox(activity);box.setText(QuickMenu.CUSTOMIZABLE[i]);row.addView(box,new LinearLayout.LayoutParams(0,-2,1f));
+            String entryName=QuickMenu.entryLabel(i);
+            DragReorder.Grip grip=new DragReorder.Grip(activity,entryName);row.addView(grip,new LinearLayout.LayoutParams(dp(40),dp(48)));
+            CheckBox box=new CheckBox(activity);box.setText(entryName);row.addView(box,new LinearLayout.LayoutParams(0,-2,1f));
             box.setChecked(Control.quickMenuVisible(bit));quickMenuChoices[i]=box;quickMenuRows[i]=row;quickMenuGrips.add(grip);
             box.setOnClickListener(v->{Control.setQuickMenuVisible(bit,box.isChecked());host.refresh();});
         }

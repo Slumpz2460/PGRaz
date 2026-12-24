@@ -56,11 +56,11 @@ public final class RewardToast {
         if (count <= 0 || xp < 0 || dust < 0 || candy < 0 || xl < 0) return null;
         boolean spin = "spin".equals(p[0]);
         StringBuilder s = new StringBuilder();
-        s.append(count).append(spin ? (count == 1 ? " stop" : " stops") : " caught");
-        if (dust > 0) s.append("  +").append(dust).append(" Stardust");
-        if (candy > 0) s.append("  +").append(candy).append(" Candy");
-        if (xl > 0) s.append("  +").append(xl).append(" XL");
-        if (xp > 0) s.append("  +").append(xp).append(" XP");
+        s.append(spin ? I18n.format(count == 1 ? "reward_stops_one" : "reward_stops_many", count) : I18n.format("reward_caught", count));
+        if (dust > 0) s.append(I18n.format("reward_dust", dust));
+        if (candy > 0) s.append(I18n.format("reward_candy", candy));
+        if (xl > 0) s.append(I18n.format("reward_xl", xl));
+        if (xp > 0) s.append(I18n.format("reward_xp", xp));
         List<String[]> items = new ArrayList<>();
         if (!p[6].isEmpty()) {
             for (String one : p[6].split(",", -1)) {
@@ -78,28 +78,23 @@ public final class RewardToast {
             if (line.length() > 0) line.append(" · ");
             line.append(items.get(i)[1]).append(' ').append(name(items.get(i)[0]));
         }
-        if (items.size() > MAX_ITEMS) line.append(" · +").append(items.size() - MAX_ITEMS).append(" more");
+        if (items.size() > MAX_ITEMS) line.append(I18n.format("reward_more", items.size() - MAX_ITEMS));
         if (line.length() > 0) s.append('\n').append(line);
         return s.toString();
     }
 
-    private static final Map<String, String> NAMES = new HashMap<>();
-    static {
-        String[] pairs = {
-            "PokeBall", "Poké Ball", "TroyDisk", "Lure", "TroyDiskGlacial", "Glacial Lure", "TroyDiskMossy", "Mossy Lure",
-            "TroyDiskMagnetic", "Magnetic Lure", "TroyDiskRainy", "Rainy Lure", "TroyDiskSparkly", "Golden Lure",
-            "IncenseOrdinary", "Incense", "MoveRerollFastAttack", "Fast TM", "MoveRerollSpecialAttack", "Charged TM",
-            "MoveRerollEliteFastAttack", "Elite Fast TM", "MoveRerollEliteSpecialAttack", "Elite Charged TM",
-            "Gen4EvolutionStone", "Sinnoh Stone", "Gen5EvolutionStone", "Unova Stone", "UpGrade", "Up-Grade",
-            "KingsRock", "King's Rock",
-        };
-        for (int i = 0; i + 1 < pairs.length; i += 2) NAMES.put(pairs[i], pairs[i + 1]);
-    }
+    private static final String[] NAMES = {
+        "PokeBall", "reward_item_pokeball", "TroyDisk", "reward_item_lure", "TroyDiskGlacial", "reward_item_glacial_lure", "TroyDiskMossy", "reward_item_mossy_lure",
+        "TroyDiskMagnetic", "reward_item_magnetic_lure", "TroyDiskRainy", "reward_item_rainy_lure", "TroyDiskSparkly", "reward_item_golden_lure",
+        "IncenseOrdinary", "reward_item_incense", "MoveRerollFastAttack", "reward_item_fast_tm", "MoveRerollSpecialAttack", "reward_item_charged_tm",
+        "MoveRerollEliteFastAttack", "reward_item_elite_fast_tm", "MoveRerollEliteSpecialAttack", "reward_item_elite_charged_tm",
+        "Gen4EvolutionStone", "reward_item_sinnoh_stone", "Gen5EvolutionStone", "reward_item_unova_stone", "UpGrade", "reward_item_upgrade",
+        "KingsRock", "reward_item_kings_rock",
+    };
 
     /** The game's Item enum name in words: "RazzBerry" → "Razz Berry", with a few names the game shows differently. */
     static String name(String item) {
-        String known = NAMES.get(item);
-        if (known != null) return known;
+        for (int i = 0; i + 1 < NAMES.length; i += 2) if (NAMES[i].equals(item)) return I18n.t(NAMES[i + 1]);
         StringBuilder s = new StringBuilder();
         for (int i = 0; i < item.length(); i++) {
             char c = item.charAt(i);

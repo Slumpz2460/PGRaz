@@ -85,8 +85,8 @@ public final class Trade {
         synchronized (LOCK) {
             load();
             if (message.isEmpty() && traded == 0) return "";
-            return (running ? "" : phase.equals("done") ? "Done: " : phase.equals("error") ? "Stopped: " : "") + message
-                + (traded > 0 || running ? " · " + traded + " traded" : "");
+            return (running ? "" : phase.equals("done") ? I18n.t("trade_phase_done") : phase.equals("error") ? I18n.t("trade_phase_stopped") : "") + message
+                + (traded > 0 || running ? I18n.format("trade_traded_suffix", traded) : "");
         }
     }
 
@@ -101,7 +101,7 @@ public final class Trade {
             load();
             if (!running && !stopping) return status();
             String who = trainer(AccountSwitcher.current());
-            return (who.isEmpty() ? "" : who + ": ") + message + " · " + traded + " traded";
+            return (who.isEmpty() ? "" : who + ": ") + message + I18n.format("trade_traded_suffix", traded);
         }
     }
 
@@ -127,12 +127,12 @@ public final class Trade {
     // --- Runs ----------------------------------------------------------------------------------------------
 
     public static void start(String partnerId, String tagName) {
-        if (otherAutomation()) throw new IllegalStateException("Finish or stop the current Automation task first.");
+        if (otherAutomation()) throw new IllegalStateException(I18n.t("trade_finish_first"));
         synchronized (LOCK) {
             load();
-            if (running || stopping) throw new IllegalStateException("Trade is already running.");
-            if (!Control.giftsAllowed()) throw new IllegalStateException("Game not ready.");
-            if (!validTag(tagName)) throw new IllegalArgumentException("Enter a tag name.");
+            if (running || stopping) throw new IllegalStateException(I18n.t("trade_already_running"));
+            if (!Control.giftsAllowed()) throw new IllegalStateException(I18n.t("trade_game_not_ready"));
+            if (!validTag(tagName)) throw new IllegalArgumentException(I18n.t("trade_enter_tag"));
             // Trading needs both accounts in the same place, so Sync location must be on.
             String blocker = AccountSwitcher.blocker(partnerId, true);
             if (blocker != null) throw new IllegalStateException(blocker);
@@ -140,7 +140,7 @@ public final class Trade {
             a = AccountSwitcher.current(); b = partnerId; tag = t; lastPartner = partnerId;
             running = true; stopping = ending = false; AccountSwitcher.cancel(OWNER); traded = errors = noProgress = friendStage = acceptTries = 0;
             requestFrom = ""; lastSig = ""; startedWall = System.currentTimeMillis();
-            phase = "running"; message = "Starting"; cmdToken = 0; nextAt = 0;
+            phase = "running"; message = I18n.t("trade_starting"); cmdToken = 0; nextAt = 0;
             save();
         }
     }
@@ -149,8 +149,8 @@ public final class Trade {
         synchronized (LOCK) {
             load();
             if (!running) return;
-            if (cmdToken == 0) endRun("stopped", "Stopped");
-            else { stopping = true; message = "Stopping"; save(); }
+            if (cmdToken == 0) endRun("stopped", I18n.t("multiacc_stopped"));
+            else { stopping = true; message = I18n.t("trade_stopping"); save(); }
         }
     }
 
@@ -176,32 +176,32 @@ public final class Trade {
             if (cmdToken != 0) {
                 if (now - cmdSince < ACK_TIMEOUT_MS) return command();
                 cmdToken = 0;
-                if (++errors >= MAX_ERRORS) { fail("No answer from the game"); return null; }
+                if (++errors >= MAX_ERRORS) { fail(I18n.t("trade_no_answer_game")); return null; }
                 save(); nextAt = now + 5000;
             }
-            if (stopping) { endRun("stopped", "Stopped"); return null; }
-            if (System.currentTimeMillis() - startedWall > RUN_LIMIT_MS) { endRun("done", "Time limit reached"); return null; }
+            if (stopping) { endRun("stopped", I18n.t("multiacc_stopped")); return null; }
+            if (System.currentTimeMillis() - startedWall > RUN_LIMIT_MS) { endRun("done", I18n.t("friends_summary_time_limit")); return null; }
             String cur = AccountSwitcher.current();
-            if (!cur.equals(a) && !cur.equals(b)) { fail("Signed in to another account"); return null; }
+            if (!cur.equals(a) && !cur.equals(b)) { fail(I18n.t("trade_signed_in_other")); return null; }
             String partner = cur.equals(a) ? b : a;
             // The game restarts to switch; until then nothing else is sent.
             if (AccountSwitcher.pending(OWNER)) { AccountSwitcher.tick(); return null; }
             if (!Control.giftsAllowed() || !AccountSwitcher.ready()) { return null; }
             if (now < nextAt) return null;
             String partnerName = trainer(partner);
-            if (partnerName.isEmpty()) { fail("Sign in to the other account once first"); return null; }
+            if (partnerName.isEmpty()) { fail(I18n.t("trade_sign_in_other_first")); return null; }
             if (ending) return issue(CANCEL, partnerName, "");
             if (friendStage > 0) return friendCommand(cur, partner, partnerName);
-            message = "Trading with " + partnerName;
+            message = I18n.format("trade_trading_with", partnerName);
             return issue(STEP, partnerName, tag);
         }
     }
 
     private static String friendCommand(String cur, String partner, String partnerName) {
-        if (code(cur).isEmpty()) { message = "Reading friend code"; return issue(CODE, "", ""); }
-        if (requestFrom.equals(partner)) { message = "Accepting " + partnerName; return issue(ACCEPT, partnerName, ""); }
-        if (requestFrom.isEmpty() && !code(partner).isEmpty()) { message = "Adding " + partnerName; return issue(ADD, code(partner), ""); }
-        beginSwitch(partner, "Switching to " + partnerName);
+        if (code(cur).isEmpty()) { message = I18n.t("trade_reading_friend_code"); return issue(CODE, "", ""); }
+        if (requestFrom.equals(partner)) { message = I18n.format("trade_accepting", partnerName); return issue(ACCEPT, partnerName, ""); }
+        if (requestFrom.isEmpty() && !code(partner).isEmpty()) { message = I18n.format("trade_adding", partnerName); return issue(ADD, code(partner), ""); }
+        beginSwitch(partner, I18n.format("trade_switching_to", partnerName));
         return null;
     }
 
@@ -216,7 +216,7 @@ public final class Trade {
     private static void beginSwitch(String partner, String text) {
         message = text; save();
         Control.event("trade-run", text + " (" + traded + " traded)");
-        if (!AccountSwitcher.request(OWNER, partner)) fail("Couldn't switch accounts");
+        if (!AccountSwitcher.request(OWNER, partner)) fail(I18n.t("trade_couldnt_switch"));
     }
 
     /** A "trade" event from native. */
@@ -235,31 +235,31 @@ public final class Trade {
                 }
                 int op = cmdOp; cmdToken = 0;
                 if (!running) return;
-                if (stopping) { endRun("stopped", "Stopped"); return; }
+                if (stopping) { endRun("stopped", I18n.t("multiacc_stopped")); return; }
                 String cur = AccountSwitcher.current(), partner = cur.equals(a) ? b : a, partnerName = trainer(partner);
                 long now = SystemClock.elapsedRealtime();
                 if ("error".equals(ePhase) || "stopped".equals(ePhase)) {
-                    if (++errors >= MAX_ERRORS) fail(text.isEmpty() ? "Trade stopped" : text);
+                    if (++errors >= MAX_ERRORS) fail(text.isEmpty() ? I18n.t("trade_stopped") : text);
                     else { nextAt = now + 5000; save(); }
                     return;
                 }
                 errors = 0;
                 switch (op) {
                     case STEP: step(e, result, text, cur, partner, partnerName, now); break;
-                    case CANCEL: endRun("done", ending ? message : "Cancelled"); break;
+                    case CANCEL: endRun("done", ending ? message : I18n.t("trade_cancelled")); break;
                     case CODE:
                         if ("Success".equals(result) && Friends.validCode(e.optString("code"))) { saveCode(cur, e.optString("code")); save(); }
-                        else fail("Couldn't read the friend code");
+                        else fail(I18n.t("trade_couldnt_read_code"));
                         break;
                     case ADD:
                         if ("FriendshipFormed".equals(result)) { friendStage = 0; requestFrom = ""; save(); }
-                        else if ("Success".equals(result) || result.contains("Already")) { requestFrom = cur; beginSwitch(partner, "Switching to " + partnerName + " to accept"); }
-                        else fail("Friend request not sent: " + result);
+                        else if ("Success".equals(result) || result.contains("Already")) { requestFrom = cur; beginSwitch(partner, I18n.format("trade_switching_accept", partnerName)); }
+                        else fail(I18n.format("trade_request_not_sent", result));
                         break;
                     case ACCEPT:
                         if ("Success".equals(result) || result.contains("Already")) { friendStage = 0; requestFrom = ""; acceptTries = 0; save(); }
                         else if ("NoRequest".equals(result) && ++acceptTries < 3) { nextAt = now + 10_000; save(); }
-                        else fail("Friend request not accepted: " + result);
+                        else fail(I18n.format("trade_request_not_accepted", result));
                         break;
                     default: break;
                 }
@@ -276,29 +276,29 @@ public final class Trade {
             try { total += Integer.parseInt(part.substring(colon + 1)); } catch (NumberFormatException bad) { continue; }
             String reason;
             switch (part.substring(0, colon)) {
-                case "AlreadyTraded": reason = "already traded"; break;
-                case "GymDeployed": reason = "in a gym"; break;
-                case "Buddy": reason = "buddy"; break;
-                case "StaminaNotFull": reason = "not full HP"; break;
-                case "Favorite": reason = "favorite"; break;
-                case "MythicalPokemon": reason = "mythical"; break;
-                case "FriendshipLevelLow": reason = "friendship too low"; break;
-                case "FriendCannotAfford": case "PlayerCannotAfford": reason = "Stardust"; break;
-                case "FriendReachedDailyLimit": case "PlayerReachedDailyLimit": reason = "daily limit"; break;
-                case "Refused": reason = "refused"; break;
-                default: reason = "not tradable"; break;
+                case "AlreadyTraded": reason = I18n.t("trade_reason_already_traded"); break;
+                case "GymDeployed": reason = I18n.t("trade_reason_in_gym"); break;
+                case "Buddy": reason = I18n.t("trade_reason_buddy"); break;
+                case "StaminaNotFull": reason = I18n.t("trade_reason_not_full_hp"); break;
+                case "Favorite": reason = I18n.t("trade_reason_favorite"); break;
+                case "MythicalPokemon": reason = I18n.t("trade_reason_mythical"); break;
+                case "FriendshipLevelLow": reason = I18n.t("trade_reason_low_friendship"); break;
+                case "FriendCannotAfford": case "PlayerCannotAfford": reason = I18n.t("trade_reason_stardust"); break;
+                case "FriendReachedDailyLimit": case "PlayerReachedDailyLimit": reason = I18n.t("trade_reason_daily_limit"); break;
+                case "Refused": reason = I18n.t("trade_reason_refused"); break;
+                default: reason = I18n.t("trade_reason_not_tradable"); break;
             }
             if (why.indexOf(reason) < 0) why.append(why.length() == 0 ? "" : ", ").append(reason);
         }
-        return total == 0 ? "" : " · " + total + " skipped (" + why + ")";
+        return total == 0 ? "" : I18n.format("trade_skipped_summary", total, why.toString());
     }
 
     private static String progress(String text, String fallback) {
         switch (text) {
-            case "Trade read": return "Checking the trade";
-            case "Trade opened": return "Trade open";
-            case "Pokemon offered": return "Pokémon offered";
-            case "Pokemon refused; trying the next": return "Pokémon refused; next";
+            case "Trade read": return I18n.t("trade_progress_checking");
+            case "Trade opened": return I18n.t("trade_progress_open");
+            case "Pokemon offered": return I18n.t("trade_progress_offered");
+            case "Pokemon refused; trying the next": return I18n.t("trade_progress_refused");
             default: return fallback;
         }
     }
@@ -310,41 +310,41 @@ public final class Trade {
                     + e.optBoolean("meConfirmed") + "|" + e.optBoolean("theyConfirmed");
                 noProgress = sig.equals(lastSig) ? noProgress + 1 : 0;
                 lastSig = sig;
-                if (noProgress >= STUCK_VISITS) { fail("The trade didn't move (" + e.optString("state") + ")"); return; }
-                beginSwitch(partner, text + " · switching to " + partnerName);
+                if (noProgress >= STUCK_VISITS) { fail(I18n.format("trade_stuck", e.optString("state"))); return; }
+                beginSwitch(partner, text + I18n.format("trade_switching_suffix", partnerName));
                 return;
             }
             case "Finished":
                 // The last trade lingers on the account that completed it. Opening the next one here saves a
                 // switch, so read again a few times first; then let the other account open it.
-                if (++closingTries <= CLOSING_TRIES) { message = "Closing the last trade"; nextAt = now + 2000; return; }
+                if (++closingTries <= CLOSING_TRIES) { message = I18n.t("trade_closing_last"); nextAt = now + 2000; return; }
                 closingTries = 0;
-                beginSwitch(partner, "Switching to " + partnerName);
+                beginSwitch(partner, I18n.format("trade_switching_to", partnerName));
                 return;
             case "Traded":
-                closingTries = 0; traded++; noProgress = errors = 0; lastSig = ""; message = "Traded"; nextAt = now + 1500; save();
+                closingTries = 0; traded++; noProgress = errors = 0; lastSig = ""; message = I18n.t("trade_traded"); nextAt = now + 1500; save();
                 Control.event("trade-run", "traded " + e.optString("tradedMine") + " for " + e.optString("tradedTheirs") + " (" + traded + " traded)");
                 return;
             case "None":
-                ending = true; message = trainer(cur) + " has no #" + tag + " Pokémon left" + skipped(e.optString("skipped")); save();
+                ending = true; message = I18n.format("trade_none_left", trainer(cur), tag) + skipped(e.optString("skipped")); save();
                 return;
             case "NotFriends":
                 friendStage = 1; save();
                 return;
-            case "NoStardust": fail("Not enough Stardust"); return;
-            case "ErrorFriendOutOfRange": fail("Too far apart; turn on Sync location"); return;
+            case "NoStardust": fail(I18n.t("trade_not_enough_stardust")); return;
+            case "ErrorFriendOutOfRange": fail(I18n.t("trade_too_far")); return;
             case "ErrorPlayerReachedDailyLimit": case "ErrorFriendReachedDailyLimit": case "ErrorDailyLimitReached":
-                fail("Daily trade limit reached"); return;
-            case "ErrorTradingCooldown": nextAt = now + 60_000; message = "Trade cooldown; waiting"; save(); return;
+                fail(I18n.t("trade_daily_limit")); return;
+            case "ErrorTradingCooldown": nextAt = now + 60_000; message = I18n.t("trade_cooldown_waiting"); save(); return;
             case "ErrorTradingExpired": case "ErrorTradingFinished": case "ErrorInvalidState":
-                if (++errors >= MAX_ERRORS) fail("Trade kept expiring"); else { nextAt = now + 3000; save(); }
+                if (++errors >= MAX_ERRORS) fail(I18n.t("trade_kept_expiring")); else { nextAt = now + 3000; save(); }
                 return;
             // An empty answer (often right after an account switch) or no answer: every step starts by reading
             // the trade again, so trying the same step again a little later is safe.
             case "Unset": case "Timeout":
-                if (++errors >= MAX_ERRORS) fail("Server not answering"); else { nextAt = now + 5000; message = "No answer; retrying"; save(); }
+                if (++errors >= MAX_ERRORS) fail(I18n.t("trade_server_not_answering")); else { nextAt = now + 5000; message = I18n.t("trade_no_answer_retrying"); save(); }
                 return;
-            default: fail("Trade failed: " + (text.isEmpty() ? result : text));
+            default: fail(I18n.format("trade_failed", text.isEmpty() ? result : text));
         }
     }
 }

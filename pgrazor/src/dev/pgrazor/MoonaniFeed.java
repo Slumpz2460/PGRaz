@@ -46,20 +46,20 @@ final class MoonaniFeed {
         try {
             try (OutputStream out = http.getOutputStream()) { out.write(BODY.getBytes(StandardCharsets.UTF_8)); }
             int code = http.getResponseCode();
-            if (code == 403) throw new Blocked("blocked by the site", BLOCKED_MS);
+            if (code == 403) throw new Blocked(I18n.t("moonani_blocked"), BLOCKED_MS);
             if (code == 429) {
                 long retry = POLL_MS;
                 try { retry = Math.max(POLL_MS, Long.parseLong(http.getHeaderField("Retry-After").trim()) * 1000); } catch (Exception ignored) { }
-                throw new Blocked("rate limited", retry);
+                throw new Blocked(I18n.t("moonani_rate_limited"), retry);
             }
             if (code != 200) throw new IOException("HTTP " + code);
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (InputStream in = http.getInputStream()) {
                 byte[] buffer = new byte[16384]; int n;
-                while ((n = in.read(buffer)) != -1) { if (bytes.size() + n > 4 * 1024 * 1024) throw new IOException("list too large"); bytes.write(buffer, 0, n); }
+                while ((n = in.read(buffer)) != -1) { if (bytes.size() + n > 4 * 1024 * 1024) throw new IOException(I18n.t("moonani_too_large")); bytes.write(buffer, 0, n); }
             }
             try { return parse(new JSONObject(bytes.toString("UTF-8")), now); }
-            catch (org.json.JSONException e) { throw new IOException("unexpected answer"); }
+            catch (org.json.JSONException e) { throw new IOException(I18n.t("moonani_bad_answer")); }
         } finally { http.disconnect(); }
     }
 

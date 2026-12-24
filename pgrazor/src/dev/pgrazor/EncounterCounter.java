@@ -35,11 +35,11 @@ public final class EncounterCounter {
     }
     /** "1,240 encounters / 24 h", or empty while the counter is off. */
     static String label() {
-        return Control.encounterCounter() ? count() + " encounters / 24 h" : "";
+        return Control.encounterCounter() ? I18n.format("enc_label", count()) : "";
     }
     /** The settings title: "PGRazor · 1,240 / 24 h". */
     static String title() {
         // Non-breaking spaces keep the unit together when the title wraps at large font scales.
-        return Control.encounterCounter() ? "PGRazor · " + count() + "\u00A0/\u00A024\u00A0h" : "PGRazor";
+        return Control.encounterCounter() ? I18n.format("enc_title", count()) : "PGRazor";
     }
 }

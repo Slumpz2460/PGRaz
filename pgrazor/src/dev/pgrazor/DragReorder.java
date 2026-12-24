@@ -159,7 +159,7 @@ final class DragReorder {
     /** Three short bars: the handle a row is dragged by. */
     static final class Grip extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Grip(Context c, String label) { super(c); setContentDescription("Drag to move " + label); }
+        Grip(Context c, String label) { super(c); setContentDescription(I18n.format("drag_to_move", label)); }
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             float cx = getWidth() / 2f, cy = getHeight() / 2f, w = SettingsUi.dp(getContext(), 7), gap = SettingsUi.dp(getContext(), 5);

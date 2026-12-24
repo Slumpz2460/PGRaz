@@ -47,7 +47,8 @@ final class HotRaidsDialog {
 
     // Tier groups for the quick filters; index 0 is everything.
     static final int ALL = 0, LOW = 1, FIVE = 2, MEGA = 3, SHADOW = 4, MAX = 5;
-    private static final String[] GROUP_LABELS = {"All", "1–4★", "5★", "Mega", "Shadow", "Max"};
+    private static final String[] GROUP_KEYS = {"hotraids_group_all", "hotraids_group_low", "hotraids_group_five", "hotraids_group_mega", "hotraids_group_shadow", "hotraids_group_max"};
+    static String groupLabel(int g) { return I18n.t(GROUP_KEYS[Math.max(0, Math.min(GROUP_KEYS.length - 1, g))]); }
 
     private static boolean near;   // "Near me" (within NEAR_KM) instead of worldwide; main thread
     private static int group;      // the chosen tier group; main thread
@@ -64,7 +65,7 @@ final class HotRaidsDialog {
             dex = o.optInt("dex", 0); level = o.optInt("level", 0);
             players = o.isNull("players") ? 0 : o.optInt("players", 0); reports = o.optInt("reports", 0);
             String species = o.optString("species", "");
-            name = !species.isEmpty() && !"null".equals(species) ? species : dex > 0 ? ShundoSniper.speciesName(dex, "#" + dex) : "Egg";
+            name = !species.isEmpty() && !"null".equals(species) ? species : dex > 0 ? ShundoSniper.speciesName(dex, "#" + dex) : I18n.t("hotraids_egg");
             kind = o.optString("kind", "raid");
             JSONArray s = o.optJSONArray("sources");
             boolean h = false, p = false;
@@ -73,7 +74,7 @@ final class HotRaidsDialog {
             startsAt = millis(o.optLong("starts_at", 0)); endsAt = millis(o.optLong("ends_at", 0));
         }
         boolean valid(long now) { return CooldownState.valid(lat, lon) && endsAt > now; }
-        String sources() { return ours && hot ? "Hot raids + PGRazor" : ours ? "PGRazor" : "Hot raids"; }
+        String sources() { return ours && hot ? I18n.t("hotraids_sources_both") : ours ? "PGRazor" : I18n.t("hotraids_sources_hot"); }
     }
 
     // The server's times are epoch seconds or milliseconds; both become milliseconds.
@@ -81,16 +82,16 @@ final class HotRaidsDialog {
 
     /** The raid tier from the game's RaidLevel number (as the server sends it); Max Battles are star counts. */
     static String tier(String kind, int level) {
-        if ("max".equals(kind)) return level > 0 ? level + "★ Max" : "Max";
+        if ("max".equals(kind)) return level > 0 ? I18n.format("hotraids_tier_max_level", level) : I18n.t("hotraids_tier_max");
         switch (level) {
             case 1: case 2: case 3: case 4: case 5: return level + "★";
-            case 6: return "Mega";
-            case 7: return "Mega Legendary";
-            case 8: return "Ultra Beast";
-            case 9: return "Elite";
-            case 10: return "Primal";
-            case 11: case 12: case 13: case 14: case 15: return "Shadow " + (level - 10) + "★";
-            default: return "Raid";
+            case 6: return I18n.t("hotraids_tier_mega");
+            case 7: return I18n.t("hotraids_tier_mega_legendary");
+            case 8: return I18n.t("hotraids_tier_ultra_beast");
+            case 9: return I18n.t("hotraids_tier_elite");
+            case 10: return I18n.t("hotraids_tier_primal");
+            case 11: case 12: case 13: case 14: case 15: return I18n.format("hotraids_tier_shadow", level - 10);
+            default: return I18n.t("hotraids_tier_raid");
         }
     }
 
@@ -135,10 +136,10 @@ final class HotRaidsDialog {
     }
 
     static String when(Raid r, long now) {
-        if (r.startsAt > now) return "starts in " + minutes(r.startsAt - now);
-        return "ends in " + minutes(r.endsAt - now);
+        if (r.startsAt > now) return I18n.format("hotraids_starts_in", minutes(r.startsAt - now));
+        return I18n.format("hotraids_ends_in", minutes(r.endsAt - now));
     }
-    private static String minutes(long ms) { long m = Math.max(1, (ms + 59_999) / 60_000); return m + " min"; }
+    private static String minutes(long ms) { long m = Math.max(1, (ms + 59_999) / 60_000); return I18n.format("vgp_minutes", m); }
 
     static String distance(double km) {
         if (!Double.isFinite(km)) return null;
@@ -149,16 +150,16 @@ final class HotRaidsDialog {
     static String walkTime(double km, double speedKmh) {
         double minutes = km / speedKmh * 60;
         if (!Double.isFinite(minutes) || minutes < 0) return null;
-        if (minutes < 90) return Math.max(1, (long) Math.ceil(minutes)) + " min";
-        return String.format(Locale.US, "%,d h", Math.round(minutes / 60));
+        if (minutes < 90) return I18n.format("vgp_minutes", Math.max(1, (long) Math.ceil(minutes)));
+        return I18n.format("vgp_hours", Math.round(minutes / 60));
     }
 
     static void show(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (!SniperAccess.signedIn(activity)) {
-            AlertDialog ask = Theme.builder(Theme.wrap(activity)).setTitle("Hot raids")
-                .setMessage("Sign in to Shiny Sniper with Discord first.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Sign in", (d, w) -> SniperAccess.signIn(activity)).create();
+            AlertDialog ask = Theme.builder(Theme.wrap(activity)).setTitle(I18n.t("hotraids_title"))
+                .setMessage(I18n.t("hotraids_signin_message"))
+                .setNegativeButton(I18n.t("cancel"), null).setPositiveButton(I18n.t("hotraids_signin_button"), (d, w) -> SniperAccess.signIn(activity)).create();
             DialogLifecycle.bind(activity, ask, null);
             ask.setOnShowListener(d -> Theme.chrome(ask));
             ask.show();
@@ -166,8 +167,8 @@ final class HotRaidsDialog {
         }
         Context ui = Theme.wrap(activity);
         LinearLayout root = new LinearLayout(ui); root.setOrientation(LinearLayout.VERTICAL);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Hot raids").setView(root)
-            .setNegativeButton("Close", null).setPositiveButton("Refresh", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("hotraids_title")).setView(root)
+            .setNegativeButton(I18n.t("close"), null).setPositiveButton(I18n.t("hotraids_refresh"), null).create();
         Screen screen = new Screen(activity, ui, dialog, root);
         DialogLifecycle.bind(activity, dialog, screen::close);
         dialog.setOnShowListener(d -> screen.attach());
@@ -206,21 +207,21 @@ final class HotRaidsDialog {
 
         private void build() {
             root.setPadding(dp(12), dp(2), dp(12), 0);
-            groupButtons = new Button[GROUP_LABELS.length];
+            groupButtons = new Button[GROUP_KEYS.length];
             for (int i = 0; i < groupButtons.length; i++) {
                 final int g = i;
-                groupButtons[i] = button(GROUP_LABELS[i]);
+                groupButtons[i] = button(groupLabel(i));
                 groupButtons[i].setOnClickListener(v -> { if (closed) return; group = g; highlight(); render(); });
             }
             root.addView(row(groupButtons));
-            whereButtons = new Button[]{button("Worldwide"), button("Near me")};
+            whereButtons = new Button[]{button(I18n.t("hotraids_worldwide")), button(I18n.t("hotraids_near_me"))};
             for (int i = 0; i < 2; i++) {
                 final boolean n = i == 1;
                 whereButtons[i].setOnClickListener(v -> { if (closed || near == n) return; near = n; highlight(); load(); });
             }
             root.addView(row(whereButtons));
             status = new TextView(ui); status.setTextSize(12); status.setPadding(dp(2), dp(6), 0, dp(4));
-            status.setText("Loading…");
+            status.setText(I18n.t("hotraids_loading"));
             root.addView(status);
 
             ListView list = new ListView(ui);
@@ -258,7 +259,7 @@ final class HotRaidsDialog {
             if (closed) return;
             if (loading) { again = true; return; }
             loading = true;
-            if (!loaded) status.setText("Loading…");
+            if (!loaded) status.setText(I18n.t("hotraids_loading"));
             double lat = Control.engine.latitude, lon = Control.engine.longitude;
             boolean nearNow = near;
             Context app = activity.getApplicationContext();
@@ -275,9 +276,9 @@ final class HotRaidsDialog {
                         Raid r = new Raid(o);
                         if (r.valid(now)) raids.add(r);
                     }
-                } catch (SniperAccess.Denied d) { error = d.notMember ? "Discord: you are no longer in the PGRazor Discord server." : "Discord: sign in again under Shiny Sniper."; }
-                catch (SniperAccess.Status s) { error = s.code == 404 ? "Hot raids aren't available yet." : s.code == 429 ? "Too many refreshes; try again in a minute." : "Server error " + s.code + "."; }
-                catch (Exception e) { error = "No connection."; }
+                } catch (SniperAccess.Denied d) { error = d.notMember ? I18n.t("hotraids_discord_left") : I18n.t("hotraids_discord_again"); }
+                catch (SniperAccess.Status s) { error = s.code == 404 ? I18n.t("hotraids_unavailable") : s.code == 429 ? I18n.t("hotraids_too_many") : I18n.format("hotraids_server_error", s.code); }
+                catch (Exception e) { error = I18n.t("hotraids_no_connection"); }
                 String err = error;
                 main.post(() -> {
                     loading = false;
@@ -298,12 +299,14 @@ final class HotRaidsDialog {
             for (Raid r : all) if (shows(r, group)) next.add(r);
             shown = next;
             adapter.notifyDataSetChanged();
-            String where = near ? " within " + (int) NEAR_KM + " km" : "";
-            String what = group == ALL ? "raids" : GROUP_LABELS[group] + " raids";
+            String where = near ? I18n.format("hotraids_within_km", (int) NEAR_KM) : "";
+            boolean one = shown.size() == 1;
+            String what = group == ALL ? I18n.t(one ? "hotraids_what_one_all" : "hotraids_what_all")
+                : I18n.format(one ? "hotraids_what_one_group" : "hotraids_what_group", groupLabel(group));
             if (failure != null) status.setText(failure);
-            else if (!loaded) status.setText("Loading…");
-            else status.setText(shown.size() + " " + (shown.size() == 1 ? what.replace("raids", "raid") : what) + where + " · tap to go");
-            empty.setText(failure != null || !loaded ? "" : "No " + what + where + " right now.");
+            else if (!loaded) status.setText(I18n.t("hotraids_loading"));
+            else status.setText(I18n.format("hotraids_status_count", shown.size(), what, where));
+            empty.setText(failure != null || !loaded ? "" : I18n.format("hotraids_empty", what, where));
         }
 
         /** A tapped raid: walk or teleport there. */
@@ -312,10 +315,12 @@ final class HotRaidsDialog {
             long now = System.currentTimeMillis();
             double km = CooldownState.distance(Control.engine.latitude, Control.engine.longitude, r.lat, r.lon);
             String walk = walkTime(km, Control.engine.speedKmh), away = distance(km);
+            String detail = I18n.format("hotraids_raid_when", when(r, now))
+                + (away == null ? "" : I18n.format("hotraids_away", away) + (walk == null ? "" : I18n.format("hotraids_walk_suffix", walk)));
             AlertDialog ask = Theme.builder(ui).setTitle(r.name + " · " + tier(r.kind, r.level))
-                .setMessage("Raid " + when(r, now) + (away == null ? "" : "\n" + away + " away" + (walk == null ? "" : ", " + walk + " walk")))
-                .setNegativeButton("Cancel", null).setNeutralButton("Walk here", (d, w) -> go(r, false))
-                .setPositiveButton("Teleport", (d, w) -> {
+                .setMessage(detail)
+                .setNegativeButton(I18n.t("cancel"), null).setNeutralButton(I18n.t("hotraids_walk_here"), (d, w) -> go(r, false))
+                .setPositiveButton(I18n.t("worldmap_teleport"), (d, w) -> {
                     if (open(r)) TeleportDialog.confirm(activity, r.lat, r.lon, (lat, lon) -> go(r, true));
                 }).create();
             DialogLifecycle.bind(activity, ask, null);
@@ -325,13 +330,13 @@ final class HotRaidsDialog {
 
         private boolean open(Raid r) {
             if (r.valid(System.currentTimeMillis())) return true;
-            toast("That raid has ended."); return false;
+            toast(I18n.t("hotraids_raid_ended")); return false;
         }
 
         private boolean go(Raid r, boolean teleport) {
             if (!open(r)) return false;
-            if (!Control.canEnable()) { toast("Location adapter is not ready."); return false; }
-            if (teleport) Control.teleport(r.lat, r.lon); else { Control.walkTo(r.lat, r.lon); toast("Walking to " + r.name + "."); }
+            if (!Control.canEnable()) { toast(I18n.t("feed_location_not_ready")); return false; }
+            if (teleport) Control.teleport(r.lat, r.lon); else { Control.walkTo(r.lat, r.lon); toast(I18n.format("hotraids_walking_to", r.name)); }
             dialog.dismiss(); return true;
         }
 

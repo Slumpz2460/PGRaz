@@ -69,9 +69,10 @@ public final class ResearchSettings {
 
     static String status() {
         synchronized (LOCK) {
-            String counts = "This session: claimed " + claimed + ", removed " + removed + ", caught " + caught
-                + (snapshots > 0 ? ", snapshots " + snapshots : "");
-            return message.isEmpty() ? counts : counts + "\nLast: " + message;
+            String counts = snapshots > 0
+                ? I18n.format("research_session_snapshots", claimed, removed, caught, snapshots)
+                : I18n.format("research_session_counts", claimed, removed, caught);
+            return message.isEmpty() ? counts : I18n.format("research_last", counts, message);
         }
     }
 
@@ -81,35 +82,35 @@ public final class ResearchSettings {
         LinearLayout body = new LinearLayout(ui); body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
 
-        CheckBox claim = new CheckBox(ui); claim.setText("Auto-claim completed field research");
+        CheckBox claim = new CheckBox(ui); claim.setText(I18n.t("research_claim_field"));
         claim.setChecked(preferences.claim()); body.addView(claim);
         TextView claimHelp = new TextView(ui);
-        claimHelp.setText("Claims field research once its goal is met. Pokémon encounter rewards wait in the game's research view for you to catch.");
+        claimHelp.setText(I18n.t("research_claim_help"));
         body.addView(claimHelp);
 
-        CheckBox claimSpecial = new CheckBox(ui); claimSpecial.setText(NewFeatures.label("Auto-claim Special research"));
+        CheckBox claimSpecial = new CheckBox(ui); claimSpecial.setText(I18n.t("research_claim_special"));
         claimSpecial.setChecked(preferences.claimSpecial()); body.addView(claimSpecial);
-        CheckBox claimTimed = new CheckBox(ui); claimTimed.setText(NewFeatures.label("Auto-claim Timed research"));
+        CheckBox claimTimed = new CheckBox(ui); claimTimed.setText(I18n.t("research_claim_timed"));
         claimTimed.setChecked(preferences.claimTimed()); body.addView(claimTimed);
-        CheckBox claimOther = new CheckBox(ui); claimOther.setText(NewFeatures.label("Auto-claim weekly, pass and other tasks"));
+        CheckBox claimOther = new CheckBox(ui); claimOther.setText(I18n.t("research_claim_other"));
         claimOther.setChecked(preferences.claimOther()); body.addView(claimOther);
         TextView storyHelp = new TextView(ui);
-        storyHelp.setText("Claims finished tasks and pages. Research with a reward choice stays manual.");
+        storyHelp.setText(I18n.t("research_story_help"));
         body.addView(storyHelp);
 
-        CheckBox doTasks = new CheckBox(ui); doTasks.setText(NewFeatures.label("Complete tasks automatically"));
+        CheckBox doTasks = new CheckBox(ui); doTasks.setText(I18n.t("research_tasks_auto"));
         doTasks.setChecked(preferences.tasks()); body.addView(doTasks);
         LinearLayout kinds = new LinearLayout(ui); kinds.setOrientation(LinearLayout.VERTICAL); kinds.setPadding(pad, 0, 0, 0);
-        CheckBox taskSnapshot = new CheckBox(ui); taskSnapshot.setText("Snapshots (buddy or wild)");
+        CheckBox taskSnapshot = new CheckBox(ui); taskSnapshot.setText(I18n.t("research_task_snapshot"));
         taskSnapshot.setChecked(preferences.taskSnapshot()); kinds.addView(taskSnapshot);
-        CheckBox taskThrow = new CheckBox(ui); taskThrow.setText("Throws (Autopilot rating, curveball)");
+        CheckBox taskThrow = new CheckBox(ui); taskThrow.setText(I18n.t("research_task_throw"));
         taskThrow.setChecked(preferences.taskThrow()); kinds.addView(taskThrow);
-        CheckBox taskBerry = new CheckBox(ui); taskBerry.setText("Berries (Autopilot feeds one)");
+        CheckBox taskBerry = new CheckBox(ui); taskBerry.setText(I18n.t("research_task_berry"));
         taskBerry.setChecked(preferences.taskBerry()); kinds.addView(taskBerry);
-        CheckBox taskEvolve = new CheckBox(ui); taskEvolve.setText(NewFeatures.label("Evolve a new catch, then transfer"));
+        CheckBox taskEvolve = new CheckBox(ui); taskEvolve.setText(I18n.t("research_evolve_catch"));
         taskEvolve.setChecked(preferences.taskEvolve()); kinds.addView(taskEvolve);
         TextView evolveHelp = new TextView(ui);
-        evolveHelp.setText("For tasks that accept any Pok\u00e9mon. Uses one new catch eligible for Auto Transfer and spends up to 25 candy per evolution. Requires Auto Transfer. Keep rules still apply.");
+        evolveHelp.setText(I18n.t("research_evolve_help"));
         kinds.addView(evolveHelp);
         body.addView(kinds);
         Runnable kindsState = () -> { taskSnapshot.setEnabled(preferences.tasks()); taskThrow.setEnabled(preferences.tasks()); taskBerry.setEnabled(preferences.tasks()); taskEvolve.setEnabled(preferences.tasks()); kinds.setAlpha(preferences.tasks() ? 1f : 0.4f); };
@@ -123,22 +124,22 @@ public final class ResearchSettings {
         taskEvolve.setOnCheckedChangeListener((v, on) -> { preferences.setTaskEvolve(on); Control.saveSettings(); });
         taskBerry.setOnCheckedChangeListener((v, on) -> { preferences.setTaskBerry(on); Control.saveSettings(); });
 
-        CheckBox remove = new CheckBox(ui); remove.setText("Auto-delete selected tasks");
+        CheckBox remove = new CheckBox(ui); remove.setText(I18n.t("research_remove"));
         remove.setChecked(preferences.remove()); body.addView(remove);
         TextView removeHelp = new TextView(ui);
-        removeHelp.setText("Deletes unfinished field research whose task is ticked below. Gym bonus tasks are never deleted.");
+        removeHelp.setText(I18n.t("research_remove_help"));
         body.addView(removeHelp);
 
-        CheckBox catchEncounters = new CheckBox(ui); catchEncounters.setText("Auto-catch research encounters");
+        CheckBox catchEncounters = new CheckBox(ui); catchEncounters.setText(I18n.t("research_catch_encounters"));
         catchEncounters.setChecked(preferences.catchEncounters()); body.addView(catchEncounters);
         TextView catchHelp = new TextView(ui);
-        catchHelp.setText("Catches waiting research encounters without the encounter screen, using your Autopilot ball and throw settings. Each throw uses a ball. Caught Pokémon from field research follow your transfer rules, including Keep All; other research rewards are kept. Works alongside Autopilot.");
+        catchHelp.setText(I18n.t("research_catch_help"));
         body.addView(catchHelp);
 
-        EditText search = new EditText(ui); search.setHint("Search tasks or rewards"); search.setSingleLine(true);
+        EditText search = new EditText(ui); search.setHint(I18n.t("research_search_hint")); search.setSingleLine(true);
         body.addView(search);
         TextView empty = new TextView(ui);
-        empty.setText("No field research seen yet. Tasks appear here as the game gives them to you while PGRazor runs.");
+        empty.setText(I18n.t("research_empty"));
         body.addView(empty);
         LinearLayout list = new LinearLayout(ui); list.setOrientation(LinearLayout.VERTICAL); body.addView(list);
         TextView status = new TextView(ui); status.setText(status()); body.addView(status);
@@ -180,8 +181,8 @@ public final class ResearchSettings {
         fill[0].run();
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Research").setView(scroll)
-            .setPositiveButton("Done", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_research")).setView(scroll)
+            .setPositiveButton(I18n.t("autodlg_done"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {
             public void run() { if (dialog.isShowing()) { status.setText(status()); handler.postDelayed(this, 1000); } }
@@ -197,9 +198,9 @@ public final class ResearchSettings {
     }
 
     private static String categoryName(String category) {
-        if (ResearchPreferences.ENCOUNTER.equals(category)) return "Encounter";
-        if (ResearchPreferences.EVENT.equals(category)) return "Event";
-        return "Item";
+        if (ResearchPreferences.ENCOUNTER.equals(category)) return I18n.t("research_cat_encounter");
+        if (ResearchPreferences.EVENT.equals(category)) return I18n.t("research_cat_event");
+        return I18n.t("research_cat_item");
     }
 
     /**
@@ -213,8 +214,8 @@ public final class ResearchSettings {
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setPadding(0, Theme.dp(ui, 12), 0, Theme.dp(ui, 4));
         TextView title = new TextView(ui);
-        String text = (collapsible ? (open ? "▾ " : "▸ ") : "") + categoryName(category) + " (" + templates.size() + ")";
-        if (picked > 0) text += " · " + picked + " ticked";
+        String text = (collapsible ? (open ? "▾ " : "▸ ") : "") + I18n.format("research_cat_header", categoryName(category), templates.size());
+        if (picked > 0) text += I18n.format("research_ticked", picked);
         title.setText(text);
         title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
         title.setPadding(0, Theme.dp(ui, 8), 0, Theme.dp(ui, 8));
@@ -224,7 +225,7 @@ public final class ResearchSettings {
         });
         row.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         CheckBox all = new CheckBox(ui);
-        all.setText("All");
+        all.setText(I18n.t("autodlg_all"));
         all.setChecked(picked == templates.size());
         all.setOnCheckedChangeListener((v, on) -> {
             try { preferences.selectAll(templates, on); Control.saveSettings(); }
@@ -251,6 +252,6 @@ public final class ResearchSettings {
     }
 
     private static void toast(Activity activity, String text) {
-        Toast.makeText(activity, text == null || text.isEmpty() ? "Not saved." : text, Toast.LENGTH_SHORT).show();
+        Toast.makeText(activity, text == null || text.isEmpty() ? I18n.t("research_not_saved") : text, Toast.LENGTH_SHORT).show();
     }
 }

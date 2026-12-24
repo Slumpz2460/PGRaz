@@ -100,12 +100,12 @@ public final class GpxStore {
 
     /** Save a route under a new id, rejecting a name that already exists or a full store. */
     public Entry save(GpxRoute route) throws IOException { synchronized(LOCK) {
-        if (route == null) throw new IOException("No route to save.");
-        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Could not create the route store.");
+        if (route == null) throw new IOException(I18n.t("gpx_store_no_route"));
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException(I18n.t("gpx_store_create_failed"));
         File[] existing = files();
-        if (existing.length >= MAX_FILES) throw new IOException("The route store is full (" + MAX_FILES + " routes). Delete one before saving another.");
+        if (existing.length >= MAX_FILES) throw new IOException(I18n.format("gpx_store_full", MAX_FILES));
         for (Entry entry : list())
-            if (entry.name.equalsIgnoreCase(route.name)) throw new IOException("A route named “" + route.name + "” already exists. Choose another name.");
+            if (entry.name.equalsIgnoreCase(route.name)) throw new IOException(I18n.format("gpx_store_exists", route.name));
         String id;
         File target;
         do { id = UUID.randomUUID().toString(); target = new File(directory, id + ".gpx"); } while (target.exists());
@@ -115,7 +115,7 @@ public final class GpxStore {
                 GpxCodec.write(out, route);
                 out.getFD().sync();
             }
-            if (!temp.renameTo(target)) throw new IOException("Could not save the route to device storage.");
+            if (!temp.renameTo(target)) throw new IOException(I18n.t("gpx_store_save_failed"));
             temp = null;
         } finally {
             if (temp != null) temp.delete();
@@ -126,10 +126,10 @@ public final class GpxStore {
     /** Load a stored route by id, preserving its name and point order. */
     public GpxRoute load(String id) throws IOException { synchronized(LOCK) {
         File file = resolve(id);
-        if (!file.isFile()) throw new FileNotFoundException("No stored route with that id.");
+        if (!file.isFile()) throw new FileNotFoundException(I18n.t("gpx_store_missing"));
         try (InputStream in = new FileInputStream(file)) {
             List<GpxRoute> routes = GpxCodec.read(in, id);
-            if (routes.isEmpty()) throw new IOException("The stored route is empty or damaged.");
+            if (routes.isEmpty()) throw new IOException(I18n.t("gpx_store_damaged"));
             return routes.get(0);
         }
     } }
@@ -137,7 +137,7 @@ public final class GpxStore {
     /** Delete a stored route by id; a missing route is treated as already deleted. */
     public void delete(String id) throws IOException { synchronized(LOCK) {
         File file = resolve(id);
-        if (file.exists() && !file.delete()) throw new IOException("Could not delete the route.");
+        if (file.exists() && !file.delete()) throw new IOException(I18n.t("gpx_store_delete_failed"));
     } }
 
     private File[] files() {
@@ -151,11 +151,11 @@ public final class GpxStore {
     }
 
     private File resolve(String id) throws IOException {
-        if (id == null || !ID.matcher(id).matches()) throw new IOException("Invalid route id.");
+        if (id == null || !ID.matcher(id).matches()) throw new IOException(I18n.t("gpx_store_invalid_id"));
         File file = new File(directory, id + ".gpx");
         // Defence in depth: the resolved path must stay inside the store even if the id ever slipped through.
         if (!file.getCanonicalPath().startsWith(directory.getCanonicalPath() + File.separator))
-            throw new IOException("Invalid route id.");
+            throw new IOException(I18n.t("gpx_store_invalid_id"));
         return file;
     }
 }

@@ -54,7 +54,7 @@ final class LiveShare {
     private static volatile boolean started, enabled;
     // The one-time notice: sharing starts only once it has been shown ("noticed" pref).
     private static volatile boolean noticed, noticePosted;
-    private static volatile String status = "Off", serverMessage = null, displayName = "";
+    private static volatile String status = I18n.t("off"), serverMessage = null, displayName = "";
     private static volatile int intervalS = 15;
     private static volatile boolean stoppedByServer;
     private static volatile long lastSentAt, nextSendAt, backoffUntil, backoffMs;
@@ -113,7 +113,7 @@ final class LiveShare {
      */
     private static void showNotice(Activity activity) {
         if (activity.isFinishing() || activity.isDestroyed()) { noticePosted = false; return; }
-        android.widget.Toast.makeText(activity, "Live feed activated.",
+        android.widget.Toast.makeText(activity, I18n.t("share_activated"),
             android.widget.Toast.LENGTH_LONG).show();
         answerNotice(true);
     }
@@ -129,8 +129,8 @@ final class LiveShare {
     static boolean enabled() { return enabled; }
     static boolean ready() { return SniperSharing.ready(enabled, noticed, stoppedByServer); }
     static String unavailable() {
-        if (!stoppedByServer) return "Turn on Live map sharing.";
-        return serverMessage == null || serverMessage.isEmpty() ? "Live map sharing is paused by the server." : serverMessage;
+        if (!stoppedByServer) return I18n.t("share_turn_on");
+        return serverMessage == null || serverMessage.isEmpty() ? I18n.t("share_paused_by_server") : serverMessage;
     }
     static long retryAt() { return Math.max(registerRetryAt, Math.max(backoffUntil, discordRetryAt)); }
 
@@ -140,12 +140,12 @@ final class LiveShare {
     static void offerSharing(Activity activity, Runnable start) {
         if (activity.isFinishing() || activity.isDestroyed() || stoppedByServer) return;
         AlertDialog consent = new AlertDialog.Builder(Theme.wrap(activity))
-            .setTitle("Shiny Sniper needs Live map sharing")
-            .setPositiveButton("Share & Start", (d, w) -> {
+            .setTitle(I18n.t("share_needed_title"))
+            .setPositiveButton(I18n.t("share_start_button"), (d, w) -> {
                 if (stoppedByServer || activity.isFinishing() || activity.isDestroyed()) return;
                 answerNotice(true);
                 start.run();
-            }).setNegativeButton("Cancel", null).create();
+            }).setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(activity, consent, null);
         consent.setOnShowListener(d -> {
             Theme.chrome(consent);
@@ -386,7 +386,7 @@ final class LiveShare {
             } catch (InterruptedException stop) {
                 return;
             } catch (Throwable error) {
-                status = "Error: " + error.getClass().getSimpleName();
+                status = I18n.format("share_status_error", error.getClass().getSimpleName());
                 try { Thread.sleep(5000); } catch (InterruptedException stop) { return; }
             }
         }
@@ -423,12 +423,12 @@ final class LiveShare {
         boolean empty;
         synchronized (LOCK) { empty = queue.isEmpty(); }
         if (!on) {
-            status = !enabled ? "Off" : !noticed ? "Starts on the map, after a one-time notice"
-                : "Stopped by the server" + (serverMessage == null ? "" : ": " + serverMessage);
+            status = !enabled ? I18n.t("off") : !noticed ? I18n.t("share_status_starts_after_notice")
+                : serverMessage == null ? I18n.t("share_status_stopped_by_server") : I18n.format("share_status_stopped_by_server_msg", serverMessage);
             // Turned off: what was queued while on (ending with "bye") is still delivered, never anything new.
             if (empty || stoppedByServer || credentials() == null) return;
         } else if (empty) {
-            if (!sharing) status = "Paused: the location override is off";
+            if (!sharing) status = I18n.t("share_status_paused");
             return;
         }
         if (now < backoffUntil || now < nextSendAt) return;
@@ -464,12 +464,12 @@ final class LiveShare {
         Response r = request("POST", "/v1/register", null, body);
         if (r.code != 201 && r.code != 200) {
             registerRetryAt = Math.max(registerRetryAt, SystemClock.elapsedRealtime() + r.retryMs);
-            status = "Could not register (HTTP " + r.code + ")";
+            status = I18n.format("share_register_failed", r.code);
             return false;
         }
         JSONObject o = new JSONObject(r.body);
         String id = o.optString("id", ""), secret = o.optString("secret", "");
-        if (id.isEmpty() || secret.isEmpty()) { status = "Could not register (bad reply)"; return false; }
+        if (id.isEmpty() || secret.isEmpty()) { status = I18n.t("share_register_bad_reply"); return false; }
         registerRetryAt = 0;
         displayName = o.optString("display_name", "");
         clampInterval(o.optInt("interval_s", intervalS));
@@ -501,19 +501,19 @@ final class LiveShare {
         Response r = request("POST", "/v1/events", auth[1], body);
         if (r.code == 401) {                              // identity deleted or unknown: start a new one
             clearCredentials();
-            status = "Registering again";
+            status = I18n.t("share_registering_again");
             return;
         }
         if (r.code == 429 || r.code >= 500 || r.code < 0) {
             backoffMs = backoffMs == 0 ? 30_000 : Math.min(600_000, backoffMs * 2);
             backoffMs = Math.max(backoffMs, r.retryMs);
             backoffUntil = SystemClock.elapsedRealtime() + backoffMs;
-            status = (r.code == 429 ? "Rate limited" : r.code < 0 ? "No connection" : "Server error " + r.code) + "; retrying in " + backoffMs / 1000 + " s";
+            status = I18n.format("share_retrying", r.code == 429 ? I18n.t("share_rate_limited") : r.code < 0 ? I18n.t("share_no_connection") : I18n.format("hotraids_server_error", r.code), backoffMs / 1000);
             return;
         }
         backoffMs = 0;
         synchronized (LOCK) { for (int i = 0; i < events.length() && !queue.isEmpty(); i++) queue.pollFirst(); }  // sent or refused: never resent
-        if (r.code != 202 && r.code != 200) { status = "Server refused the update (HTTP " + r.code + ")"; nextSendAt = now + intervalS * 1000L; return; }
+        if (r.code != 202 && r.code != 200) { status = I18n.format("share_server_refused", r.code); nextSendAt = now + intervalS * 1000L; return; }
         JSONObject o = new JSONObject(r.body);
         if (!o.optBoolean("accept", true)) {
             serverMessage = o.isNull("message") ? null : o.optString("message", null);
@@ -530,7 +530,7 @@ final class LiveShare {
         if (ready() && sharing) linkDiscord(auth[1], now);
         int rejected = o.optInt("rejected", 0);
         if (rejected > 0) Control.event("live-map", "batch of " + events.length() + ": accepted " + o.optInt("accepted", 0) + ", rejected " + rejected);
-        if (enabled) status = sharing ? "Sharing" + (rejected > 0 ? " (" + rejected + " not accepted)" : "") : "Paused: the location override is off";
+        if (enabled) status = sharing ? (rejected > 0 ? I18n.format("share_status_rejected", rejected) : I18n.t("share_status_sharing")) : I18n.t("share_status_paused");
     }
 
     /** Signed in to Shiny Sniper: the server shows this trainer under the Discord name (once per run and token). */
@@ -656,23 +656,15 @@ final class LiveShare {
         String s = status;
         if (enabled && !stoppedByServer && lastSentAt > 0) {
             long ago = Math.max(0, (System.currentTimeMillis() - lastSentAt) / 1000);
-            s += " · last update " + (ago < 60 ? ago + " s" : ago / 60 + " min") + " ago";
+            s += I18n.format("share_last_update", ago < 60 ? I18n.format("share_seconds", ago) : I18n.format("vgp_minutes", ago / 60));
         }
         String name = displayName;
-        return name.isEmpty() ? s : s + "\nShown as " + name;
+        return name.isEmpty() ? s : s + I18n.format("share_shown_as", name);
     }
 
     // --- Dialog -------------------------------------------------------------------------------------
 
-    static final String CONSENT =
-        "Sent to live.faustusfoundry.com while the location override is on:\n"
-        + "• your spoofed position (every ~15 s) and current activity\n"
-        + "• your catches and wild/scanned encounters (species, form, shiny, IVs, CP, level, encounter type, place), except reward encounters\n"
-        + "• raids at gyms on your map (gym, place, tier, boss, times) and Auto-Raid lobby sizes, for the Hot raids list\n"
-        + "• wild Pokémon you come across (species, IVs, place and encounter ID, nothing about you) are shared with Shiny Sniper users\n\n"
-        + "Never sent: your real location, game account, trainer name or device ID. You appear anonymous unless you "
-        + "set a nickname or sign in to Shiny Sniper with Discord, which shows your Discord name. "
-        + "Only the PGRazor developer sees the map. Catches are kept 7 days.";
+    static String consent() { return I18n.t("share_consent"); }
 
     static void show(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
@@ -681,22 +673,22 @@ final class LiveShare {
         LinearLayout body = new LinearLayout(ui); body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
         TextView about = new TextView(ui);
-        about.setText("Shows your spoofed position and catches on the PGRazor live map. Needed for Shiny Sniper.");
+        about.setText(I18n.t("share_about"));
         body.addView(about);
-        CheckBox share = new CheckBox(ui); share.setText("Share on the live map"); share.setChecked(enabled); body.addView(share);
+        CheckBox share = new CheckBox(ui); share.setText(I18n.t("share_checkbox")); share.setChecked(enabled); body.addView(share);
         TextView state = new TextView(ui); state.setText(statusLine()); body.addView(state);
-        EditText name = new EditText(ui); name.setHint("Nickname (optional)"); name.setSingleLine(true);
+        EditText name = new EditText(ui); name.setHint(I18n.t("share_nickname_hint")); name.setSingleLine(true);
         name.setInputType(InputType.TYPE_CLASS_TEXT);
         name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
         SharedPreferences p = prefs();
         name.setText(p == null ? "" : p.getString("name", ""));
         body.addView(name);
-        Button saveName = new Button(ui); saveName.setText("Save nickname"); body.addView(saveName);
-        Button delete = new Button(ui); delete.setText("Delete my data"); body.addView(delete);
-        TextView privacy = new TextView(ui); privacy.setText(CONSENT); privacy.setTextSize(12); body.addView(privacy);
+        Button saveName = new Button(ui); saveName.setText(I18n.t("share_save_nickname")); body.addView(saveName);
+        Button delete = new Button(ui); delete.setText(I18n.t("share_delete_data")); body.addView(delete);
+        TextView privacy = new TextView(ui); privacy.setText(consent()); privacy.setTextSize(12); body.addView(privacy);
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("Live map sharing").setView(scroll).setPositiveButton("Close", null).create();
+        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle(I18n.t("share_title")).setView(scroll).setPositiveButton(I18n.t("close"), null).create();
         Runnable[] refresh = new Runnable[1];
         refresh[0] = () -> {
             if (!dialog.isShowing()) return;
@@ -707,23 +699,23 @@ final class LiveShare {
             if (!share.isChecked()) {
                 if (!ShundoSniper.runningOrPending()) { setEnabled(false); state.setText(statusLine()); return; }
                 share.setChecked(true);
-                AlertDialog confirm = new AlertDialog.Builder(ui).setTitle("Turn off Live map sharing?")
-                    .setMessage("This stops Shiny Sniper.")
-                    .setPositiveButton("Turn off", (d, w) -> { setEnabled(false); share.setChecked(false); state.setText(statusLine()); })
-                    .setNegativeButton("Cancel", null).create();
+                AlertDialog confirm = new AlertDialog.Builder(ui).setTitle(I18n.t("share_turn_off_title"))
+                    .setMessage(I18n.t("share_turn_off_message"))
+                    .setPositiveButton(I18n.t("share_turn_off_button"), (d, w) -> { setEnabled(false); share.setChecked(false); state.setText(statusLine()); })
+                    .setNegativeButton(I18n.t("cancel"), null).create();
                 DialogLifecycle.bind(activity, confirm, null);
                 confirm.setOnShowListener(d -> { Theme.chrome(confirm); Theme.card(confirm); });
                 confirm.show();
                 return;
             }
             share.setChecked(false);  // only the consent screen turns it on
-            AlertDialog consent = Theme.builder(ui).setTitle("Share on the live map?").setMessage(CONSENT)
-                .setPositiveButton("Share", (d, w) -> {
+            AlertDialog consent = Theme.builder(ui).setTitle(I18n.t("share_consent_title")).setMessage(consent())
+                .setPositiveButton(I18n.t("share_consent_button"), (d, w) -> {
                     // Only an explicit re-enable in Live settings retries a server pause.
                     stoppedByServer = false; serverMessage = null;
                     answerNotice(true); share.setChecked(true); state.setText(statusLine());
                 })
-                .setNegativeButton("Cancel", null).create();
+                .setNegativeButton(I18n.t("cancel"), null).create();
             DialogLifecycle.bind(activity, consent, null);
             consent.setOnShowListener(d -> { Theme.chrome(consent); Theme.card(consent); });
             consent.show();
@@ -734,27 +726,27 @@ final class LiveShare {
             if (store != null) store.edit().putString("name", value).apply();
             new Thread(() -> {
                 String result;
-                try { if (credentials() == null) result = "Saved; used once sharing starts"; else { rename(value); result = "Nickname saved"; } }
-                catch (Exception e) { result = "Could not save the nickname (" + e.getMessage() + ")"; }
+                try { if (credentials() == null) result = I18n.t("share_nickname_saved_later"); else { rename(value); result = I18n.t("share_nickname_saved"); } }
+                catch (Exception e) { result = I18n.format("share_nickname_failed", e.getMessage()); }
                 final String shown = result;
                 state.post(() -> android.widget.Toast.makeText(activity, shown, android.widget.Toast.LENGTH_SHORT).show());
             }, "pgrazor-live-name").start();
         });
         delete.setOnClickListener(v -> {
-            AlertDialog confirm = Theme.builder(ui).setTitle("Delete my live map data?")
-                .setMessage("Stops Shiny Sniper, turns sharing off and deletes your data from the server.")
-                .setPositiveButton("Delete", (d, w) -> {
+            AlertDialog confirm = Theme.builder(ui).setTitle(I18n.t("share_delete_title"))
+                .setMessage(I18n.t("share_delete_message"))
+                .setPositiveButton(I18n.t("delete"), (d, w) -> {
                     setEnabled(false); share.setChecked(false);
                     new Thread(() -> {
                         String[] auth = credentials();
                         Response r = auth == null ? null : request("DELETE", "/v1/me", auth[1], null);
                         boolean ok = r == null || r.code == 200 || r.code == 401;
                         if (ok) { clearCredentials(); synchronized (LOCK) { queue.clear(); } }
-                        String shown = ok ? "Live map data deleted" : "Could not reach the server; try again later";
+                        String shown = ok ? I18n.t("share_deleted") : I18n.t("share_delete_unreachable");
                         state.post(() -> android.widget.Toast.makeText(activity, shown, android.widget.Toast.LENGTH_SHORT).show());
                     }, "pgrazor-live-delete").start();
                 })
-                .setNegativeButton("Cancel", null).create();
+                .setNegativeButton(I18n.t("cancel"), null).create();
             DialogLifecycle.bind(activity, confirm, null);
             confirm.setOnShowListener(d -> { Theme.chrome(confirm); Theme.card(confirm); });
             confirm.show();

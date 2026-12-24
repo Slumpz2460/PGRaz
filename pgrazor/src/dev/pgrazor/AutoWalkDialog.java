@@ -57,16 +57,16 @@ public final class AutoWalkDialog {
         int pad = dp(activity, 18);
         layout.setPadding(pad, dp(activity, 8), pad, 0);
 
-        TextView descr = label(ctx, "Visit nearby PokéStops and Gyms, nearest first.", 13);
+        TextView descr = label(ctx, I18n.t("autodlg_walk_descr_nearby"), 13);
         layout.addView(descr);
 
         LinearLayout gpxRow = new LinearLayout(ctx);
         gpxRow.setOrientation(LinearLayout.HORIZONTAL);
         gpxRow.setPadding(0, dp(activity, 8), 0, 0);
-        Button importBtn = button(ctx, "Import GPX");
-        Button savedBtn = button(ctx, "Saved routes");
-        Button nearbyBtn = button(ctx, "Nearby"); nearbyBtn.setVisibility(View.GONE);
-        nearbyBtn.setContentDescription("Return to nearby PoI planning");
+        Button importBtn = button(ctx, I18n.t("autodlg_walk_import_gpx"));
+        Button savedBtn = button(ctx, I18n.t("autodlg_walk_saved_routes"));
+        Button nearbyBtn = button(ctx, I18n.t("autodlg_walk_nearby")); nearbyBtn.setVisibility(View.GONE);
+        nearbyBtn.setContentDescription(I18n.t("autodlg_walk_nearby_desc"));
         gpxRow.addView(importBtn, new LinearLayout.LayoutParams(0, dp(activity, 46), 1));
         gpxRow.addView(savedBtn, new LinearLayout.LayoutParams(0, dp(activity, 46), 1));
         gpxRow.addView(nearbyBtn, new LinearLayout.LayoutParams(0, dp(activity, 46), 1));
@@ -76,43 +76,43 @@ public final class AutoWalkDialog {
         countRow.setOrientation(LinearLayout.HORIZONTAL);
         countRow.setGravity(Gravity.CENTER_VERTICAL);
         countRow.setPadding(0, dp(activity, 10), 0, 0);
-        TextView countLabel = label(ctx, "Stops (loading):", 15);
+        TextView countLabel = label(ctx, I18n.t("autodlg_walk_stops_loading"), 15);
         countRow.addView(countLabel,
             new LinearLayout.LayoutParams(0, -2, 1));
         EditText countField = new EditText(ctx);
         countField.setInputType(InputType.TYPE_CLASS_NUMBER);
         countField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(String.valueOf(NEARBY_LIMIT).length())});
-        countField.setHint("All");
+        countField.setHint(I18n.t("autodlg_walk_all"));
         countField.setText("50");
         countField.setSingleLine(true);
-        countField.setContentDescription("Number of stops to visit; leave blank for all nearby locations");
+        countField.setContentDescription(I18n.t("autodlg_walk_count_desc"));
         countRow.addView(countField, new LinearLayout.LayoutParams(dp(activity, 72), -2));
         layout.addView(countRow);
 
         CheckBox loop = new CheckBox(ctx);
-        loop.setText("Loop route");
+        loop.setText(I18n.t("autodlg_walk_loop"));
         loop.setTextSize(14);
         loop.setChecked(false);
         layout.addView(loop);
 
-        TextView status = label(ctx, "Waiting for nearby game locations…", 13);
+        TextView status = label(ctx, I18n.t("autodlg_walk_waiting"), 13);
         status.setPadding(0, dp(activity, 10), 0, 0);
         layout.addView(status);
         TextView gpxInfo = label(ctx, "", 13);
         gpxInfo.setPadding(0, dp(activity, 10), 0, 0);
         gpxInfo.setVisibility(View.GONE);
         layout.addView(gpxInfo);
-        Button saveGpx = new Button(ctx);saveGpx.setText("Save GPX");saveGpx.setAllCaps(false);saveGpx.setVisibility(View.GONE);layout.addView(saveGpx);
+        Button saveGpx = new Button(ctx);saveGpx.setText(I18n.t("autodlg_walk_save_gpx"));saveGpx.setAllCaps(false);saveGpx.setVisibility(View.GONE);layout.addView(saveGpx);
         TextView running = label(ctx, "", 13);
         running.setPadding(0, dp(activity, 4), 0, dp(activity, 4));
         layout.addView(running);
 
         AlertDialog dialog = Theme.builder(ctx)
-            .setTitle("Auto-walk")
+            .setTitle(I18n.t("autodlg_walk_title"))
             .setView(layout)
-            .setNegativeButton("Close", null)
-            .setNeutralButton("Stop auto-walk", null)
-            .setPositiveButton("Start", null)
+            .setNegativeButton(I18n.t("close"), null)
+            .setNeutralButton(I18n.t("autodlg_walk_stop"), null)
+            .setPositiveButton(I18n.t("start"), null)
             .create();
 
         Controller controller = new Controller(activity, dialog, descr, countLabel, countRow, countField, loop,
@@ -153,7 +153,7 @@ public final class AutoWalkDialog {
         void attach() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> start());
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> stop());
-            importBtn.setOnClickListener(v -> GpxRouteDialog.importGpx(activity, "Auto-walk",
+            importBtn.setOnClickListener(v -> GpxRouteDialog.importGpx(activity, I18n.t("autodlg_walk_title"),
                 route -> { pendingGpx = route; onGpxChosen(route); }));
             savedBtn.setOnClickListener(v -> GpxRouteDialog.chooseSaved(activity,
                 route -> { pendingGpx = route; onGpxChosen(route); }));
@@ -187,8 +187,7 @@ public final class AutoWalkDialog {
             boolean gpx = selectedGpx != null;
             saveGpx.setVisibility(gpx ? View.VISIBLE : View.GONE);
             if(gpx)Control.setAutoWalkPlanning(false);
-            descr.setText(gpx ? "Follow the selected GPX route in its saved order."
-                : "Visit nearby PokéStops and Gyms, nearest first.");
+            descr.setText(I18n.t(gpx ? "autodlg_walk_descr_gpx" : "autodlg_walk_descr_nearby"));
             countRow.setVisibility(gpx ? View.GONE : View.VISIBLE);
             status.setVisibility(gpx ? View.GONE : View.VISIBLE);
             gpxInfo.setVisibility(gpx ? View.VISIBLE : View.GONE);
@@ -215,32 +214,32 @@ public final class AutoWalkDialog {
             Button start = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
             if (start == null) return;
             if (selectedGpx != null) {
-                gpxInfo.setText(String.format(Locale.US, "GPX route: %s (%d %s). Start walks it in order.",
-                    selectedGpx.name, selectedCount, selectedCount == 1 ? "stop" : "stops"));
+                gpxInfo.setText(I18n.format("autodlg_walk_gpx_info",
+                    selectedGpx.name, selectedCount, I18n.t(selectedCount == 1 ? "autodlg_walk_stop_one" : "autodlg_walk_stop_many")));
                 start.setEnabled(true);
                 return;
             }
             String snapshot = Control.mapPoiSnapshot();
             boolean canStart = false;
-            countLabel.setText("Stops (loading):");
+            countLabel.setText(I18n.t("autodlg_walk_stops_loading"));
             String message;
             if (snapshot.isEmpty()) {
-                message = "Waiting for nearby game locations…";
+                message = I18n.t("autodlg_walk_waiting");
             } else {
                 double[][] points = parse(snapshot);
                 if (points == null) {
-                    message = "Nearby locations are unavailable right now.";
+                    message = I18n.t("autodlg_walk_unavailable");
                 } else {
                     int unique = AutoWalkPlanner.filter(points).length;
                     int maximum = Math.min(unique, NEARBY_LIMIT);
-                    countLabel.setText(maximum == 0 ? "Stops (none nearby):" : "Stops (1–" + maximum + "; blank = all):");
+                    countLabel.setText(maximum == 0 ? I18n.t("autodlg_walk_none_nearby") : I18n.format("autodlg_walk_stops_count_label", maximum));
                     if (unique == 0) {
-                        message = "No nearby locations loaded yet. Move around in-game to load some.";
+                        message = I18n.t("autodlg_walk_no_locations");
                     } else {
                         int requested=maximum;
                         try{requested=Integer.parseInt(countField.getText().toString().trim());}catch(NumberFormatException ignored){}
                         int selected=Math.min(Math.max(1,requested),maximum);
-                        message = selected+" stops in route ("+unique+" nearby).";
+                        message = I18n.format("autodlg_walk_route_count", selected, unique);
                         canStart = true;
                     }
                 }
@@ -251,32 +250,32 @@ public final class AutoWalkDialog {
 
         private void updateRunning() {
             MotionEngine.RouteProgress progress = Control.engine.routeProgress();
-            running.setText(Control.engine.speedKmh==0 ? "Speed is 0 km/h. Use the walking icon to resume travel." : progress.active
-                ? String.format(Locale.US, "A route is running: %d of %d stops done.", progress.visited, progress.total)
+            running.setText(Control.engine.speedKmh==0 ? I18n.t("autodlg_walk_speed_zero") : progress.active
+                ? I18n.format("autodlg_walk_running_progress", progress.visited, progress.total)
                 : "");
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(progress.active);
         }
 
         private void start() {
             if (closed) return;
-            if (!Control.canEnable()) { toast("Location adapter is not ready."); return; }
+            if (!Control.canEnable()) { toast(I18n.t("autodlg_walk_location_not_ready")); return; }
             if (selectedGpx != null) { startGpx(); return; }
             String snapshot = Control.mapPoiSnapshot();
             double[][] points = snapshot.isEmpty() ? null : parse(snapshot);
-            if (points == null) { toast("Nearby locations are unavailable right now."); return; }
+            if (points == null) { toast(I18n.t("autodlg_walk_unavailable")); return; }
             int maximum = Math.min(AutoWalkPlanner.filter(points).length, NEARBY_LIMIT);
-            if (maximum == 0) { toast("No nearby locations are loaded yet. Move around in-game, then try again."); return; }
+            if (maximum == 0) { toast(I18n.t("autodlg_walk_no_locations_retry")); return; }
             int count;
             String text = countField.getText().toString().trim();
             if (text.isEmpty()) count = maximum;
             else try { count = Integer.parseInt(text); }
-            catch (NumberFormatException e) { countField.setError("Enter 1–" + maximum + ", or leave blank for all"); return; }
-            if (count < 1 || count > maximum) { countField.setError("Enter 1–" + maximum + ", or leave blank for all"); return; }
+            catch (NumberFormatException e) { countField.setError(I18n.format("autodlg_walk_count_error", maximum)); return; }
+            if (count < 1 || count > maximum) { countField.setError(I18n.format("autodlg_walk_count_error", maximum)); return; }
 
             AutoWalkPlanner.Plan plan;
             try { plan = AutoWalkPlanner.plan(Control.engine.latitude, Control.engine.longitude, points, count); }
             catch (IllegalArgumentException e) { toast(e.getMessage()); return; }
-            if (plan.empty()) { toast("No nearby locations are loaded yet. Move around in-game, then try again."); return; }
+            if (plan.empty()) { toast(I18n.t("autodlg_walk_no_locations_retry")); return; }
 
             boolean looping = loop.isChecked();
             try { Control.startAutoWalk(plan.route, looping); }
@@ -284,9 +283,9 @@ public final class AutoWalkDialog {
             Control.event("autowalk-started", String.format(Locale.US,
                 "requested=%d selected=%d available=%d loop=%s", plan.requested, plan.selected(), plan.available, looping));
             if (plan.fewerThanRequested())
-                toast("Only " + plan.selected() + " of " + plan.requested + " requested stops are loaded; starting with " + plan.selected() + ".");
+                toast(I18n.format("autodlg_walk_only_loaded", plan.selected(), plan.requested, plan.selected()));
             else
-                toast("Auto-walking " + plan.selected() + (plan.selected() == 1 ? " stop" : " stops") + (looping ? " on a loop." : "."));
+                toast(I18n.format(plan.selected() == 1 ? "autodlg_walk_autowalking_one" : "autodlg_walk_autowalking_many", plan.selected()) + (looping ? I18n.t("autodlg_walk_loop_suffix") : "."));
             dialog.dismiss();
         }
 
@@ -308,12 +307,12 @@ public final class AutoWalkDialog {
             java.util.List<String> labels = new java.util.ArrayList<>();
             java.util.List<Runnable> actions = new java.util.ArrayList<>();
             if (offerNearest) {
-                labels.add("Walk from the closest point\nStop " + (nearest + 1) + " of " + points.length + ", " + RouteStart.distance(toNearest) + " away");
+                labels.add(I18n.format("autodlg_walk_from_closest", nearest + 1, points.length, RouteStart.distance(toNearest)));
                 actions.add(() -> walkGpx(route, RouteStart.from(points, nearest, looping), looping, nearest));
             }
-            labels.add("Walk from the beginning\n" + RouteStart.distance(toStart) + " away");
+            labels.add(I18n.format("autodlg_walk_from_start", RouteStart.distance(toStart)));
             actions.add(() -> walkGpx(route, points, looping, 0));
-            labels.add("Teleport to the beginning\nThen walk the whole route");
+            labels.add(I18n.t("autodlg_walk_teleport_start"));
             actions.add(() -> TeleportDialog.confirm(activity, points[0][0], points[0][1], (tlat, tlon) -> {
                 if (closed) return false;
                 try { Control.teleport(tlat, tlon); }
@@ -322,8 +321,8 @@ public final class AutoWalkDialog {
                 walkGpx(route, points, looping, 0);
                 return true;
             }));
-            AlertDialog choose = ChoiceList.attach(Theme.builder(Theme.wrap(activity)).setTitle("Start “" + route.name + "”")
-                .setNegativeButton("Cancel", null).create(), labels.toArray(new String[0]), which -> actions.get(which).run());
+            AlertDialog choose = ChoiceList.attach(Theme.builder(Theme.wrap(activity)).setTitle(I18n.format("autodlg_walk_start_route_title", route.name))
+                .setNegativeButton(I18n.t("cancel"), null).create(), labels.toArray(new String[0]), which -> actions.get(which).run());
             DialogLifecycle.bind(activity, choose, null);
             choose.setOnShowListener(d -> Theme.chrome(choose));
             choose.show();
@@ -337,8 +336,8 @@ public final class AutoWalkDialog {
             WorldMapDialog.noteRouteStart(first, route.points().length);  // the map numbers its stops as in the GPX
             Control.event("autowalk-gpx-started", String.format(Locale.US, "name=%s stops=%d from=%d loop=%s",
                 route.name, route.points().length, first + 1, looping));
-            toast("Walking “" + route.name + "”" + (first > 0 ? " from stop " + (first + 1) : "") + ": "
-                + points.length + (points.length == 1 ? " stop" : " stops") + (looping ? ", looping." : "."));
+            toast(I18n.t("autodlg_walk_walking").replace("%s", route.name) + (first > 0 ? I18n.format("autodlg_walk_from_stop", first + 1) : "") + ": "
+                + I18n.format("autodlg_walk_stops_phrase", points.length, I18n.t(points.length == 1 ? "autodlg_walk_stop_one" : "autodlg_walk_stop_many")) + (looping ? I18n.t("autodlg_walk_looping_suffix") : "."));
             pendingGpx = null; // consumed
             dialog.dismiss();
         }
@@ -350,7 +349,7 @@ public final class AutoWalkDialog {
             Control.saveState();
             Control.event("autowalk-stopped", "User stopped the active route from Auto-walk");
             updateRunning();
-            toast("Auto-walk stopped.");
+            toast(I18n.t("autodlg_walk_stopped"));
         }
 
         private void toast(String message) {

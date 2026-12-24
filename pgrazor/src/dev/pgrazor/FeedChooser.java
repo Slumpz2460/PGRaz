@@ -8,12 +8,12 @@ final class FeedChooser {
     private FeedChooser() {}
 
     static void show(Activity activity) {
-        String[] labels = {"Nearby\nPokémon, raids and places from the game and every feed; optional overlay",
-                           "LivePokeMap\nNearby Pokémon, stops, gyms, raids and power spots",
-                           "PoGoCoordinates\nPokémon search by IV, PvP rank and more; sign in with Discord",
-                           "Hot raids\nBusy raids worldwide, with PGRazor users' reports; Discord sign-in"};
-        AlertDialog choose = ChoiceList.attach(Theme.builder(Theme.wrap(activity)).setTitle("Feeds")
-            .setNegativeButton("Cancel", null).create(), labels, which -> {
+        String[] labels = {I18n.t("feedchooser_nearby"),
+                           I18n.t("feedchooser_live"),
+                           I18n.t("feedchooser_pogo"),
+                           I18n.t("feedchooser_hot")};
+        AlertDialog choose = ChoiceList.attach(Theme.builder(Theme.wrap(activity)).setTitle(I18n.t("feedchooser_title"))
+            .setNegativeButton(I18n.t("cancel"), null).create(), labels, which -> {
                 if (which == 0) NearbyDialog.show(activity);
                 else if (which == 1) LiveFeedDialog.show(activity);
                 else if (which == 2) PogoFeedDialog.show(activity); else HotRaidsDialog.show(activity);

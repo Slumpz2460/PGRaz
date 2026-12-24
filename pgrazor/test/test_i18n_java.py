@@ -27,13 +27,23 @@ def java_sources():
 
 
 def tables():
-    """The EN, PT_BR, RU and ZH tables parsed directly from I18n.java."""
+    """The EN, PT_BR, RU and ZH tables parsed directly from I18n.java (split into chunk methods)."""
     text = I18N.read_text(encoding='utf-8')
     found = {}
-    for name in ('EN', 'PT_BR', 'RU', 'ZH'):
+    for name, prefix in (('EN', 'en'), ('PT_BR', 'pt'), ('RU', 'ru'), ('ZH', 'zh')):
         start = text.index(f'static final Map<String, String> {name} = table(')
         end = text.index(');', start)
-        found[name] = {key: value for key, value in ENTRY.findall(text[start:end])}
+        parts = re.findall(rf'{prefix}Part\d+\(\)', text[start:end])
+        if not parts:
+            raise AssertionError(f'{name} table has no chunk methods')
+        table = {}
+        for part in parts:
+            method = re.search(rf'private static String\[\] {re.escape(part[:-2])}\(\) \{{ return new String\[\]\{{(.*?)\n    \}}; \}}',
+                               text, re.S)
+            if not method:
+                raise AssertionError(f'{name} table chunk missing: {part}')
+            table.update({key: value for key, value in ENTRY.findall(method.group(1))})
+        found[name] = table
     return found
 
 
@@ -114,7 +124,10 @@ class I18nSourceTests(unittest.TestCase):
         restart = (ROOT / 'src/dev/pgrazor/AccountRestartActivity.java').read_text(encoding='utf-8')
         self.assertNotIn('uiLanguage', restart)
         self.assertNotIn('ui_language', restart)
-        self.assertNotIn('I18n', restart)
+        self.assertNotIn('setUiLanguage', restart)
+        # Localized UI text may use I18n.t, but restart must never change the saved language.
+        self.assertNotIn('I18n.SETTING_KEY', restart)
+        self.assertNotIn('I18n.normalizeTag', restart)
         profiles = (ROOT / 'src/dev/pgrazor/AccountProfiles.java').read_text(encoding='utf-8')
         self.assertIn('SETTINGS_FILE="pgrazor-settings-v1.properties"', profiles)
         self.assertIn('store.settingsOwner(startupId)', profiles)

@@ -173,7 +173,7 @@ final class NearbyFeeds {
             try { answer = p.fetch(token, lat, lon, NearbyController.RADIUS_KM, p.networked() ? null : natives,
                 System.currentTimeMillis(), SystemClock.elapsedRealtime()); }
             catch (NearbyProvider.Failure e) { error = e.getMessage(); retryAfter = e.retryAfterMs; refusal = e.refused(); }
-            catch (Exception e) { error = "unavailable"; }
+            catch (Exception e) { error = I18n.t("nearbyfeed_unavailable"); }
             final NearbyData.ProviderSnapshot done = answer; final String failed = error;
             final long wait = retryAfter; final boolean stop = refusal;
             main.post(() -> {
@@ -220,11 +220,11 @@ final class NearbyFeeds {
     String gameStatus(NearbyController.View v) {
         long age = Math.max(0, v.nativeAgeMs / 1000);
         switch (v.state) {
-            case WAITING: return "Waiting for the game's map…";
-            case EMPTY: return "The game has no wild Pokémon loaded right now" + gamePlacesSummary(" · ") + ".";
-            case READY: return "Game: " + v.rows.size() + " Pokémon" + gamePlacesSummary(", ") + " loaded · updated " + age + "s ago" + (v.complete ? "" : " · some could not be read");
-            case STALE: return "Game: not updating" + (v.message.isEmpty() ? "" : " (" + v.message + ")") + " · showing the last list";
-            default: return v.message.isEmpty() ? "The game's map is not available right now." : v.message;
+            case WAITING: return I18n.t("nearbyfeed_game_waiting");
+            case EMPTY: return I18n.format("nearbyfeed_game_empty", gamePlacesSummary(" · "));
+            case READY: return I18n.format("nearbyfeed_game_ready", v.rows.size(), gamePlacesSummary(", "), age, v.complete ? "" : I18n.t("nearbyfeed_some_unread"));
+            case STALE: return I18n.format("nearbyfeed_game_stale", v.message.isEmpty() ? "" : I18n.format("nearbyfeed_stale_detail", v.message));
+            default: return v.message.isEmpty() ? I18n.t("nearbyfeed_game_unavailable") : v.message;
         }
     }
 
@@ -238,8 +238,10 @@ final class NearbyFeeds {
             else if (f.type == NearbyItem.Fort.Type.STATION && !f.stationEnded(now)) stations++;
         }
         if (gyms == 0 && stops == 0 && stations == 0) return "";
-        String base = lead + gyms + (gyms == 1 ? " gym" : " gyms") + " (" + raids + (raids == 1 ? " raid)" : " raids)") + ", " + stops + (stops == 1 ? " stop" : " stops");
-        return stations > 0 ? base + ", " + stations + (stations == 1 ? " Max Battle" : " Max Battles") : base;
+        String base = lead + I18n.format("nearbyfeed_gym_part", gyms, I18n.t(gyms == 1 ? "nearbyfeed_gym_one" : "nearbyfeed_gym_many"),
+            raids, I18n.t(raids == 1 ? "nearbyfeed_raid_one" : "nearbyfeed_raid_many"))
+            + ", " + I18n.format("nearbyfeed_stop_part", stops, I18n.t(stops == 1 ? "nearbyfeed_stop_one" : "nearbyfeed_stop_many"));
+        return stations > 0 ? base + ", " + I18n.format("nearbyfeed_max_part", stations, I18n.t(stations == 1 ? "nearbyfeed_max_one" : "nearbyfeed_max_many")) : base;
     }
 
     /** One line per feed: its age, or why it has nothing. */
@@ -252,8 +254,8 @@ final class NearbyFeeds {
             Long age = v.feedAges.get(f.provider.name());
             if (!f.provider.ready()) sb.append(f.provider.notReadyReason());
             else if (f.error != null && age == null) sb.append(f.error);
-            else if (age != null) { sb.append(age / 1000).append("s ago"); if (f.error != null) sb.append(" (").append(f.error).append(')'); }
-            else sb.append(f.inFlight ? "loading…" : "waiting");
+            else             if (age != null) { sb.append(I18n.format("nearbyfeed_ago", age / 1000)); if (f.error != null) sb.append(" (").append(f.error).append(')'); }
+            else sb.append(f.inFlight ? I18n.t("nearbyfeed_loading") : I18n.t("nearbyfeed_waiting"));
         }
         return sb.toString();
     }
@@ -359,13 +361,13 @@ final class NearbyFeeds {
             case POKEMON: return speciesName(item.dexId()) + (item.row != null && Boolean.TRUE.equals(item.row.shiny) ? "  ✨" : "");
             case RAID: {
                 String tier = f.tierLabel();
-                if (f.egg(now)) return (tier.isEmpty() ? "Raid" : tier) + " egg";
-                return f.raidBoss > 0 ? speciesName(f.raidBoss) + " raid" : (tier.isEmpty() ? "Raid" : tier + " raid");
+                if (f.egg(now)) return tier.isEmpty() ? I18n.t("nearbyfeed_raid_egg_plain") : I18n.format("nearbyfeed_egg_tier", tier);
+                return f.raidBoss > 0 ? I18n.format("nearbyfeed_boss_raid", speciesName(f.raidBoss)) : (tier.isEmpty() ? I18n.t("nearbyfeed_raid_word") : I18n.format("nearbyfeed_boss_raid", tier));
             }
-            case ROCKET: return "Team GO Rocket " + f.rocket(now);
-            case MAX_BATTLE: return f.stationBoss > 0 ? speciesName(f.stationBoss) + " Max Battle" : "Max Battle";
-            case GYM: return f.name.isEmpty() ? "Gym" : f.name;
-            default: return f.name.isEmpty() ? "PokéStop" : f.name;
+            case ROCKET: return I18n.format("nearbyfeed_rocket_title", f.rocket(now));
+            case MAX_BATTLE: return f.stationBoss > 0 ? I18n.format("nearbyfeed_max_title", speciesName(f.stationBoss)) : I18n.t("nearbyfeed_max_plain");
+            case GYM: return f.name.isEmpty() ? I18n.t("nearbyfeed_gym") : f.name;
+            default: return f.name.isEmpty() ? I18n.t("nearbyfeed_pokestop") : f.name;
         }
     }
 
@@ -379,7 +381,7 @@ final class NearbyFeeds {
                 sb.append(cp == null ? "CP ?" : "CP " + cp);
                 NearbyData.Ivs ivs = item.ivs();
                 Double pct = item.ivPercent();
-                sb.append(" · ").append(ivs != null ? Math.round(ivs.percent()) + "% (" + ivs + ")" : pct != null ? Math.round(pct) + "% reported" : "IV ?");
+                sb.append(" · ").append(ivs != null ? Math.round(ivs.percent()) + "% (" + ivs + ")" : pct != null ? I18n.format("nearbyfeed_iv_reported", Math.round(pct)) : "IV ?");
                 String source = source(item);
                 if (!source.isEmpty()) sb.append(" · ").append(source);
                 break;
@@ -388,23 +390,23 @@ final class NearbyFeeds {
                 if (f.raidTier.length() > 0 && f.raidBoss > 0 && !f.egg(now)) sb.append(f.tierLabel());
                 if (!f.name.isEmpty()) sb.append(sb.length() > 0 ? " · " : "").append(f.name);
                 gymState(sb, f);
-                sb.append(sb.length() > 0 ? " · " : "").append(f.egg(now) ? "hatches in " + countdown(f.raidStart - now) : "ends in " + countdown(f.raidEnd - now));
+                sb.append(sb.length() > 0 ? " · " : "").append(f.egg(now) ? I18n.format("nearbyfeed_hatches_in", countdown(f.raidStart - now)) : I18n.format("nearbyfeed_ends_in", countdown(f.raidEnd - now)));
                 break;
-            case ROCKET: sb.append(f.name.isEmpty() ? "PokéStop" : f.name).append(" · ends in ").append(countdown(f.incidentEnd - now)); break;
+            case ROCKET: sb.append(I18n.format("nearbyfeed_rocket_sub", f.name.isEmpty() ? I18n.t("nearbyfeed_pokestop") : f.name, countdown(f.incidentEnd - now))); break;
             case MAX_BATTLE:
                 if (f.battleLevel > 0) sb.append(f.battleLevel).append("★");
-                if (f.stationEnd > 0) sb.append(sb.length() > 0 ? " · " : "").append("ends in ").append(countdown(f.stationEnd - now));
+                if (f.stationEnd > 0) sb.append(sb.length() > 0 ? " · " : "").append(I18n.format("nearbyfeed_ends_in", countdown(f.stationEnd - now)));
                 break;
             case GYM:
-                sb.append(f.team.isEmpty() ? "Team unknown" : f.team);
-                if (f.slots >= 0 && f.slots <= 6) sb.append(" · ").append(f.slots).append(f.slots == 1 ? " spot open" : " spots open");
-                if (item.inGame() && !f.raidActive(now)) sb.append(" · no raid");  // the game's map knows every raid at the gyms it loaded
+                sb.append(f.team.isEmpty() ? I18n.t("nearbyfeed_team_unknown") : f.team);
+                if (f.slots >= 0 && f.slots <= 6) sb.append(" · ").append(I18n.format(f.slots == 1 ? "nearbyfeed_spot_open_one" : "nearbyfeed_spot_open_many", f.slots));
+                if (item.inGame() && !f.raidActive(now)) sb.append(" · ").append(I18n.t("nearbyfeed_no_raid"));  // the game's map knows every raid at the gyms it loaded
                 break;
-            default: sb.append("PokéStop"); break;
+            default: sb.append(I18n.t("nearbyfeed_pokestop")); break;
         }
         appendDistance(sb, item);
         long end = item.endsAt(now);
-        if (item.kind == NearbyItem.Kind.POKEMON && end > 0) sb.append(" · leaves in ").append(countdown(end - now));
+        if (item.kind == NearbyItem.Kind.POKEMON && end > 0) sb.append(" · ").append(I18n.format("nearbyfeed_leaves_in", countdown(end - now)));
         if (!item.isPokemon() && !item.inGame()) sb.append(" · ").append(String.join(", ", item.fort.sources));
         return sb.toString();
     }
@@ -413,7 +415,7 @@ final class NearbyFeeds {
     private static void gymState(StringBuilder sb, NearbyItem.Fort f) {
         if (f.type != NearbyItem.Fort.Type.GYM) return;
         if (!f.team.isEmpty()) sb.append(sb.length() > 0 ? " · " : "").append(f.team);
-        if (f.slots >= 0 && f.slots <= 6) sb.append(sb.length() > 0 ? " · " : "").append(f.slots).append(f.slots == 1 ? " spot open" : " spots open");
+        if (f.slots >= 0 && f.slots <= 6) sb.append(sb.length() > 0 ? " · " : "").append(I18n.format(f.slots == 1 ? "nearbyfeed_spot_open_one" : "nearbyfeed_spot_open_many", f.slots));
     }
 
     /**
@@ -431,29 +433,29 @@ final class NearbyFeeds {
                 String time = countdown(f.egg(now) ? f.raidStart - now : f.raidEnd - now);
                 if (compact) return time;
                 String tier = f.raidTier.replaceAll("[^0-9]", "");
-                return (tier.isEmpty() ? "Raid" : "T" + tier) + " · " + time;
+                return I18n.format("nearbyfeed_overlay_raid", tier.isEmpty() ? I18n.t("nearbyfeed_raid_word") : "T" + tier, time);
             }
             case ROCKET: {
                 String time = countdown(f.incidentEnd - now);
                 return compact ? time : f.rocket(now) + " · " + time;
             }
             case MAX_BATTLE: {
-                String level = f.battleLevel > 0 ? f.battleLevel + "★" : "Max";
+                String level = f.battleLevel > 0 ? f.battleLevel + "★" : I18n.t("nearbyfeed_max_short");
                 return compact || f.stationEnd <= now ? level : level + " · " + countdown(f.stationEnd - now);
             }
-            case GYM: return f.slots >= 0 && f.slots <= 6 ? f.slots + " open" : f.team;
-            default: return compact ? "" : "Stop";
+            case GYM: return f.slots >= 0 && f.slots <= 6 ? I18n.format("nearbyfeed_open_count", f.slots) : f.team;
+            default: return compact ? "" : I18n.t("nearbyfeed_stop_short");
         }
     }
 
     /** Where a Pokémon's numbers came from; empty for a loaded one with nothing known. */
     static String source(NearbyItem item) {
         NearbyData.Row r = item.row;
-        if (r == null) return "not loaded yet · " + String.join(", ", item.feedSources);
-        if (r.hasOwnDetails() && r.usesProvider()) return "Game + " + r.provider.providerName;
-        if (r.hasOwnDetails()) return "Game";
-        if (r.usesProvider()) return r.provider.providerName + (r.providerVerified ? "" : " estimate");
-        if (r.match == NearbyData.Match.CONFLICT) return "ambiguous match";
+        if (r == null) return I18n.format("nearbyfeed_not_loaded", String.join(", ", item.feedSources));
+        if (r.hasOwnDetails() && r.usesProvider()) return I18n.format("nearbyfeed_source_game_provider", r.provider.providerName);
+        if (r.hasOwnDetails()) return I18n.t("nearbyfeed_source_game");
+        if (r.usesProvider()) return r.providerVerified ? r.provider.providerName : I18n.format("nearbyfeed_source_provider_est", r.provider.providerName);
+        if (r.match == NearbyData.Match.CONFLICT) return I18n.t("nearbyfeed_ambiguous");
         return "";
     }
 
@@ -484,7 +486,7 @@ final class NearbyFeeds {
         public boolean networked() { return true; }
         public NearbyData.Capabilities capabilities() { return new NearbyData.Capabilities(false, false); }
         public boolean ready() { return client.signedIn(); }
-        public String notReadyReason() { return "sign in under Feeds > LivePokeMap"; }
+        public String notReadyReason() { return I18n.t("nearbyfeed_live_not_ready"); }
         public void cancel() { client.cancel(); }
         public NearbyData.ProviderSnapshot fetch(long generation, double lat, double lon, double radiusKm,
                                                  List<NearbyData.NativeRow> natives, long nowUnixMs, long nowMonotonicMs) throws Exception {

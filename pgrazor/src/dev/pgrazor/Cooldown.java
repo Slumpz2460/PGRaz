@@ -36,9 +36,13 @@ public final class Cooldown {
     /** Read-only destination estimate: never records teleporting as a cooldown action. */
     public static synchronized long remainingAt(double lat,double lon){return state.remaining(System.currentTimeMillis(),lat,lon);}
     public static synchronized boolean hasHistory(){return !state.rows.isEmpty();}
-    public static synchronized String label(){if(state.rows.isEmpty())return "Est. 0:00:00";if(!Control.locationKnown())return "Waiting for GPS";long seconds=(remaining()+999)/1000;return String.format(Locale.US,"Est. %d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60);}
+    public static synchronized String label(){if(state.rows.isEmpty())return I18n.t("cooldown_est_zero");if(!Control.locationKnown())return I18n.t("cooldown_waiting_gps");long seconds=(remaining()+999)/1000;return I18n.format("cooldown_est_time",seconds/3600,(seconds/60)%60,seconds%60);}
     private static synchronized ArrayList<CooldownState.Entry> entries(){return new ArrayList<>(state.rows);}
     private static synchronized void remove(long id){state.rows.removeIf(e->e.id==id);save();}
+    private static final String[] ACTION_KEYS={"cooldown_action_throw","cooldown_action_berry","cooldown_action_spin","cooldown_action_gym_feed","cooldown_action_gym_battle","cooldown_action_accessory"};
+    private static final String[] ACTION_VALUES={"Catch / ball throw","Berry feeding","Pok\u00e9Stop spin","Gym placement / feeding","Gym battle","Accessory action"};
+    /** Canonical history actions stay in English so old rows, catch attachment and throw checks keep working. */
+    private static String actionLabel(String action){for(int i=0;i<ACTION_VALUES.length;i++)if(ACTION_VALUES[i].equals(action))return I18n.t(ACTION_KEYS[i]);return action;}
     private static Button button(Context c,String text){Button b=new Button(c);b.setText(text);b.setAllCaps(false);b.setTextSize(12);return b;}
     /** The sprite cut to its visible pixels: the feed sprites are drawn to scale, so a Caterpie is a speck in its frame. */
     private static Bitmap trim(Bitmap b){
@@ -56,32 +60,32 @@ public final class Cooldown {
         int unit=(int)(48*a.getResources().getDisplayMetrics().density);
         final LiveFeedIcons icons=new LiveFeedIcons(a);
         LinearLayout root=new LinearLayout(ui);root.setOrientation(1);root.setPadding(16,12,16,12);
-        TextView note=new TextView(ui);note.setText("Estimated from recorded actions and current location. Teleporting and walking do not reset it. Automatic: throws at wild, raid and Team GO Rocket Pokémon, encounter berries, spins, gym attacks and defender placement. Use Add action for manual gym feeding, accessories or an action performed outside this app. Quest catches are excluded. Deleting history changes only this estimate.");note.setTextSize(12);root.addView(note);
-        Button add=button(ui,"Add action at current location");root.addView(add);
+        TextView note=new TextView(ui);note.setText(I18n.t("cooldown_note"));note.setTextSize(12);root.addView(note);
+        Button add=button(ui,I18n.t("cooldown_add_action"));root.addView(add);
         final int[] page={0}; final Runnable[] repaint={null};
         LinearLayout paging=new LinearLayout(ui); paging.setGravity(Gravity.CENTER_VERTICAL);
-        Button previous=button(ui,"Previous"),next=button(ui,"Next"); TextView pageLabel=new TextView(ui);pageLabel.setGravity(Gravity.CENTER);
+        Button previous=button(ui,I18n.t("cooldown_previous")),next=button(ui,I18n.t("cooldown_next")); TextView pageLabel=new TextView(ui);pageLabel.setGravity(Gravity.CENTER);
         paging.addView(previous,new LinearLayout.LayoutParams(-2,-2));paging.addView(pageLabel,new LinearLayout.LayoutParams(0,-2,1));paging.addView(next,new LinearLayout.LayoutParams(-2,-2));root.addView(paging);
         ScrollView scroll=new ScrollView(ui);LinearLayout list=new LinearLayout(ui);list.setOrientation(1);scroll.addView(list);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        Runnable render=()->{list.removeAllViews();ArrayList<CooldownState.Entry> rows=entries();int pages=Math.max(1,(rows.size()+39)/40);page[0]=Math.min(page[0],pages-1);previous.setEnabled(page[0]>0);next.setEnabled(page[0]+1<pages);pageLabel.setText((page[0]+1)+" / "+pages);if(rows.isEmpty()){TextView empty=new TextView(ui);empty.setText("No recorded actions yet");list.addView(empty);}for(CooldownState.Entry e:rows.subList(page[0]*40,Math.min(rows.size(),(page[0]+1)*40))){LinearLayout row=new LinearLayout(ui);row.setGravity(Gravity.CENTER_VERTICAL);TextView flag=new TextView(ui);flag.setTextSize(20);row.addView(flag,new LinearLayout.LayoutParams(unit/2,-2));country(flag,e);ImageView mon=new ImageView(ui);int monSize=Theme.dp(ui,44);Bitmap sprite=e.dex>0?trim(icons.pokemon(e.dex)):null;if(sprite!=null)mon.setImageBitmap(sprite);row.addView(mon,new LinearLayout.LayoutParams(monSize,monSize));/* the slot stays empty on other rows so the text lines up */TextView info=new TextView(ui);info.setText(new SimpleDateFormat("MM-dd HH:mm:ss",Locale.US).format(new Date(e.time))+"\n"+e.action+(e.shiny?" ✨":"")+String.format(Locale.US,"\n%.5f, %.5f",e.lat,e.lon));info.setTextSize(12);row.addView(info,new LinearLayout.LayoutParams(0,-2,1));Button copy=pill(ui,"Copy"),map=pill(ui,"Map"),del=pill(ui,"Delete");row.addView(copy,new LinearLayout.LayoutParams(-2,-2));row.addView(map,new LinearLayout.LayoutParams(-2,-2));row.addView(del,new LinearLayout.LayoutParams(-2,-2));copy.setOnClickListener(v->{((ClipboardManager)a.getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Coordinates",String.format(Locale.US,"%.7f, %.7f",e.lat,e.lon)));Toast.makeText(a,"Coordinates copied",Toast.LENGTH_SHORT).show();});map.setOnClickListener(v->WorldMapDialog.show(a,e.lat,e.lon,(lat,lon)->mapApply(a,lat,lon,false),(lat,lon)->mapApply(a,lat,lon,true)));del.setOnClickListener(v->{remove(e.id);list.removeView(row);});list.addView(row);}Theme.style(list);};
+        Runnable render=()->{list.removeAllViews();ArrayList<CooldownState.Entry> rows=entries();int pages=Math.max(1,(rows.size()+39)/40);page[0]=Math.min(page[0],pages-1);previous.setEnabled(page[0]>0);next.setEnabled(page[0]+1<pages);pageLabel.setText((page[0]+1)+" / "+pages);if(rows.isEmpty()){TextView empty=new TextView(ui);empty.setText(I18n.t("cooldown_empty"));list.addView(empty);}for(CooldownState.Entry e:rows.subList(page[0]*40,Math.min(rows.size(),(page[0]+1)*40))){LinearLayout row=new LinearLayout(ui);row.setGravity(Gravity.CENTER_VERTICAL);TextView flag=new TextView(ui);flag.setTextSize(20);row.addView(flag,new LinearLayout.LayoutParams(unit/2,-2));country(flag,e);ImageView mon=new ImageView(ui);int monSize=Theme.dp(ui,44);Bitmap sprite=e.dex>0?trim(icons.pokemon(e.dex)):null;if(sprite!=null)mon.setImageBitmap(sprite);row.addView(mon,new LinearLayout.LayoutParams(monSize,monSize));/* the slot stays empty on other rows so the text lines up */TextView info=new TextView(ui);info.setText(new SimpleDateFormat("MM-dd HH:mm:ss",Locale.US).format(new Date(e.time))+"\n"+actionLabel(e.action)+(e.shiny?" ✨":"")+String.format(Locale.US,"\n%.5f, %.5f",e.lat,e.lon));info.setTextSize(12);row.addView(info,new LinearLayout.LayoutParams(0,-2,1));Button copy=pill(ui,I18n.t("cooldown_copy")),map=pill(ui,I18n.t("feed_map")),del=pill(ui,I18n.t("delete"));row.addView(copy,new LinearLayout.LayoutParams(-2,-2));row.addView(map,new LinearLayout.LayoutParams(-2,-2));row.addView(del,new LinearLayout.LayoutParams(-2,-2));copy.setOnClickListener(v->{((ClipboardManager)a.getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(I18n.t("cooldown_clip_label"),String.format(Locale.US,"%.7f, %.7f",e.lat,e.lon)));Toast.makeText(a,I18n.t("cooldown_coordinates_copied"),Toast.LENGTH_SHORT).show();});map.setOnClickListener(v->WorldMapDialog.show(a,e.lat,e.lon,(lat,lon)->mapApply(a,lat,lon,false),(lat,lon)->mapApply(a,lat,lon,true)));del.setOnClickListener(v->{remove(e.id);list.removeView(row);});list.addView(row);}Theme.style(list);};
         repaint[0]=render;
         previous.setOnClickListener(v->{if(page[0]>0){page[0]--;repaint[0].run();scroll.scrollTo(0,0);}});
         next.setOnClickListener(v->{page[0]++;repaint[0].run();scroll.scrollTo(0,0);});
-        add.setOnClickListener(v->{String[] kinds={"Catch / ball throw","Berry feeding","Pok\u00e9Stop spin","Gym placement / feeding","Gym battle","Accessory action"};
-            AlertDialog pick=ChoiceList.attach(Theme.builder(ui).setTitle("Record action here").setNegativeButton("Cancel",null).create(),kinds,i->{record(kinds[i]);render.run();});
+        add.setOnClickListener(v->{String[] kinds=ACTION_VALUES;String[] labels=new String[kinds.length];for(int i=0;i<kinds.length;i++)labels[i]=I18n.t(ACTION_KEYS[i]);
+            AlertDialog pick=ChoiceList.attach(Theme.builder(ui).setTitle(I18n.t("cooldown_record_action_title")).setNegativeButton(I18n.t("cancel"),null).create(),labels,i->{record(kinds[i]);render.run();});
             pick.setOnShowListener(d->Theme.chrome(pick));pick.show();});render.run();
-        AlertDialog dialog=Theme.builder(ui).setTitle("Cooldown history").setView(root).setPositiveButton("Done",null).create();
+        AlertDialog dialog=Theme.builder(ui).setTitle(I18n.t("cooldown_history_title")).setView(root).setPositiveButton(I18n.t("ovlpos_done"),null).create();
         dialog.setOnShowListener(d->{Theme.fullScreen(dialog);Theme.style(root);Theme.chrome(dialog);});
         DialogLifecycle.bind(a,dialog,null);
         dialog.show();
     }
     /** Applies a destination chosen from the history map, validating adapter readiness first (never a dummy no-op). */
     private static boolean mapApply(Activity a,double lat,double lon,boolean walk){
-        if(!Control.canEnable()){Toast.makeText(a,"Location adapter is not ready",Toast.LENGTH_SHORT).show();return false;}
+        if(!Control.canEnable()){Toast.makeText(a,I18n.t("location_not_ready"),Toast.LENGTH_SHORT).show();return false;}
         try{
             if(walk)Control.walkTo(lat,lon);else Control.teleport(lat,lon);
             Control.event(walk?"cooldown-map-walk":"cooldown-map-teleport",String.format(Locale.US,"lat=%.7f lon=%.7f",lat,lon));
             return true;
-        }catch(IllegalArgumentException error){Toast.makeText(a,"Select valid coordinates",Toast.LENGTH_SHORT).show();return false;}
+        }catch(IllegalArgumentException error){Toast.makeText(a,I18n.t("select_valid_coords"),Toast.LENGTH_SHORT).show();return false;}
     }
 }

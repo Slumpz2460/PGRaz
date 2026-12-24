@@ -26,7 +26,7 @@ final class AccountProfiles {
     private static volatile boolean supportKnown, storageMissingNoted;
     private static volatile long generation;
     private static long restartGeneration = -1;
-    private static volatile String message = "Waiting for game account";
+    private static volatile String message = I18n.t("accprof_waiting");
     private static final AccountCommandState commands = new AccountCommandState();
     private static String observed = "";
 
@@ -54,7 +54,7 @@ final class AccountProfiles {
             PtcImport.startup(app,store);
             diag("account-storage","opened profiles="+store.list().size()+" namespace="+("default".equals(startupId)?"default":"profile")+" unappliedSwitch="+unapplied);
         }
-        catch(Exception error) { message="Account data could not be opened. Existing data has been kept."; diag("account-storage","unavailable; existing data kept"); }
+        catch(Exception error) { message=I18n.t("accprof_storage_failed"); diag("account-storage","unavailable; existing data kept"); }
         finally { StrictMode.setThreadPolicy(policy); }
     }
     // When account switching could not start this session there is no identity to wait for. Gameplay
@@ -73,14 +73,14 @@ final class AccountProfiles {
     static boolean canResetSignIn(){return store!=null&&available&&!verified&&!switching&&!restarting&&!deleting;}
     static void resetSignIn(){
         if(!canResetSignIn())return;
-        switching=true;commands.issue("reset-login:"+java.util.UUID.randomUUID());message="Restoring sign-in choices...";
+        switching=true;commands.issue("reset-login:"+java.util.UUID.randomUUID());message=I18n.t("accprof_restoring_signin");
         final String request=commands.current();diag("account-command","issued "+AccountCommandState.kind(request));
         main.postDelayed(()->{if(request.equals(commands.current())&&!restarting){diag("account-command","timed out "+AccountCommandState.kind(request));logoutFailed();}},20000);
     }
     static void signInResetComplete(){main.post(()->{
         if(!commands.current().startsWith("reset-login:"))return;
-        commands.clear();message="Reopening date-of-birth screen";diag("account-command","sign-in reset; reopening");
-        io.execute(()->{try{flush();main.post(AccountProfiles::restart);}catch(IOException error){main.post(()->fail("Close and reopen the game to finish resetting sign-in."));}});
+        commands.clear();message=I18n.t("accprof_reopening_dob");diag("account-command","sign-in reset; reopening");
+        io.execute(()->{try{flush();main.post(AccountProfiles::restart);}catch(IOException error){main.post(()->fail(I18n.t("accprof_reset_finish")));}});
     });}
     /** The PGRazor settings file: the main account's while global settings are on. */
     static final String SETTINGS_FILE="pgrazor-settings-v1.properties";
@@ -139,8 +139,8 @@ final class AccountProfiles {
                 diag("account-settings",(on?"global settings on":"global settings off")
                     +(syncLocation?"; sync location on":"; sync location off")
                     +(restartNeeded?"; restarting to load them":""));
-                main.post(()->{switching=false;saved.run();if(restartNeeded){message="Restarting to load settings...";restart();}});
-            }catch(Exception error){main.post(()->{switching=false;message="Could not save the global settings choice";diag("account-settings","save failed");});}
+                main.post(()->{switching=false;saved.run();if(restartNeeded){message=I18n.t("accprof_restarting_settings");restart();}});
+            }catch(Exception error){main.post(()->{switching=false;message=I18n.t("accprof_save_global_failed");diag("account-settings","save failed");});}
         });
     }
     /** Favorites follow the settings: the main account's list while global settings are on. */
@@ -156,7 +156,7 @@ final class AccountProfiles {
     }
     static void support(boolean value){
         boolean changed=!supportKnown||available!=value;supportKnown=true;
-        available=value;if(!value)message="Account switching could not start this session. Restart the game to try again; other features are not affected.";
+        available=value;if(!value)message=I18n.t("accprof_switching_unavailable");
         if(changed)diag("account-support",value?"switching supported":"switching unavailable this session; other features continue on the startup profile");
     }
     static void identity(String id,String trainer) {
@@ -173,35 +173,35 @@ final class AccountProfiles {
                     AccountProfileStore.Profile found=store.observeIdentity(id,trainer);
                     // A profile created here starts with default settings; a matched one keeps its own.
                     final boolean created=store.list().size()>known;
-                    if(found.label.equals("Default")||found.label.equals("New account")){
+                    if(found.label.equals("Default")||found.label.equals("New account")||found.label.equals(I18n.t("acc_new_account"))){
                         store.rename(found.id,trainer);found=store.get(found.id);
                     }
                     final AccountProfileStore.Profile actual=found;
                     main.post(()->{
                         if(epoch!=generation)return;
                         if(actual.id.equals(startupId)){verified=true;message=actual.label;diag("account-state","active account verified");saveLevel();showNotice();io.execute(AccountSessions::clearApplied);return;}
-                        switching=true;message="Restoring " + actual.label;diag("account-state",created?"new account profile created; restarting with default settings":"restoring a saved account");
+                        switching=true;message=I18n.format("accprof_restoring",actual.label);diag("account-state",created?"new account profile created; restarting with default settings":"restoring a saved account");
                         // Switched into startupId with its saved sign-in, yet the game signed in as another
                         // account: that saved sign-in is not startupId's. Drop it, so the next switch asks to sign in
                         // instead of landing on the other account every time.
                         final String wrong=AccountSessions.appliedTarget().equals(startupId)?startupId:"";
-                        try{Control.quiesceAccounts();}catch(IOException error){fail("Could not save outgoing location. Reopen the game.");return;}
+                        try{Control.quiesceAccounts();}catch(IOException error){fail(I18n.t("accprof_could_not_save_outgoing"));return;}
                         io.execute(()->{
                             try{
                                 if(!wrong.isEmpty())discardWrongSession(wrong);
                                 flush();store.selectVerified(actual.id);main.post(AccountProfiles::restart);
                             }
-                            catch(Exception error){main.post(()->fail("Could not restore account. Reopen the game."));}
+                            catch(Exception error){main.post(()->fail(I18n.t("accprof_could_not_restore")));}
                         });
                     });
-                }catch(Exception error){main.post(()->{observed="";verified=false;message="Could not save this account. Automation is paused.";diag("account-state","identity save failed; automation paused");});}
+                }catch(Exception error){main.post(()->{observed="";verified=false;message=I18n.t("accprof_could_not_save_account");diag("account-state","identity save failed; automation paused");});}
             });
         });
     }
     private static void discardWrongSession(String id){
         try{
             AccountProfileStore.Profile p=store.get(id);
-            AccountSessions.discardWrong(id,p==null?"That account":p.label);
+            AccountSessions.discardWrong(id,p==null?I18n.t("accprof_that_account"):p.label);
             diag("account-state","saved sign-in belonged to another account; cleared");
         }catch(Exception error){diag("account-state","could not clear a wrong saved sign-in");}
     }
@@ -228,7 +228,7 @@ final class AccountProfiles {
     }
     static void sessionEnded(){
         verified=false;generation++;
-        main.post(()->{observed="";try{Control.quiesceAccounts();}catch(IOException ignored){}message="Signed out; choose Google or PTC to continue";diag("account-state","session ended; sign-in required");});
+        main.post(()->{observed="";try{Control.quiesceAccounts();}catch(IOException ignored){}message=I18n.t("accprof_signed_out");diag("account-state","session ended; sign-in required");});
     }
     static void logoutComplete(){
         main.post(()->{
@@ -238,26 +238,26 @@ final class AccountProfiles {
                 try{
                     if(store.pendingId().isEmpty()){logoutFailed();return;}
                     flush();store.activatePending();
-                    main.post(()->{commands.clear();message="Opening sign-in";diag("account-command","logout complete; opening sign-in");restart();});
+                    main.post(()->{commands.clear();message=I18n.t("accprof_opening_signin");diag("account-command","logout complete; opening sign-in");restart();});
                 }catch(Exception error){logoutFailed();}
             });
         });
     }
     static void sessionSaved(){main.post(()->{
         if(!switching||restarting||!commands.current().startsWith("save-session:"))return;
-        commands.clear();message="Restoring saved session...";diag("account-command","saved session captured; restoring");
+        commands.clear();message=I18n.t("accprof_restoring_session");diag("account-command","saved session captured; restoring");
         io.execute(()->{try{flush();main.post(()->restart(true));}catch(IOException error){logoutFailed();}});
     });}
     static void switchTo(Activity activity,String id) {
         if(!canSwitch())return;
         switching=true;verified=false;generation++;diag("account-command","switch requested");
-        try{Control.quiesceAccounts();}catch(IOException error){fail("Could not save outgoing location. Reopen the game.");return;}
-        message="Saving account...";
+        try{Control.quiesceAccounts();}catch(IOException error){fail(I18n.t("accprof_could_not_save_outgoing"));return;}
+        message=I18n.t("accprof_saving_account");
         io.execute(()->{
             try{
                 flush();store.prepareSwitch(id);
                 main.post(()->{
-                    commands.issue("save-session:"+java.util.UUID.randomUUID());message="Saving sign-in...";
+                    commands.issue("save-session:"+java.util.UUID.randomUUID());message=I18n.t("accprof_saving_signin");
                     final String request=commands.current();diag("account-command","issued "+AccountCommandState.kind(request));
                     main.postDelayed(()->{if(request.equals(commands.current())&&!restarting){diag("account-command","timed out "+AccountCommandState.kind(request));logoutFailed();}},20000);
                 });
@@ -273,7 +273,7 @@ final class AccountProfiles {
         if(store==null||!available||verified||switching||restarting||deleting||id==null||id.equals(startupId)||store.get(id)==null)return;
         // Only a profile that has never been tied to a trainer: a verified one's saved sign-in is never replaced this way.
         if(!PtcImport.leavable(store,startupId))return;
-        switching=true;generation++;message="Switching account...";diag("account-command","leaving an unverified imported account");
+        switching=true;generation++;message=I18n.t("accprof_switching_account");diag("account-command","leaving an unverified imported account");
         try{Control.quiesceAccounts();}catch(IOException ignored){}
         io.execute(()->{
             try{flush();store.prepareSwitch(id);main.post(()->restart(true));}
@@ -289,20 +289,20 @@ final class AccountProfiles {
         commands.clear(); observed="";
         io.execute(()->{
             try{if(store!=null)store.cancelPending();main.post(()->{
-                switching=false;message="Sign-out did not finish. Return to the map to retry, or sign in if prompted.";diag("account-command","sign-out did not finish");
-            });}catch(IOException error){main.post(()->fail("Could not cancel switching. Reopen the game."));}
+                switching=false;message=I18n.t("accprof_signout_unfinished");diag("account-command","sign-out did not finish");
+            });}catch(IOException error){main.post(()->fail(I18n.t("accprof_cancel_switch_failed")));}
         });
     });}
     static void add(Activity activity,String label){
         if(!canSwitch())return;
         io.execute(()->{
             try{AccountProfileStore.Profile profile=store.add(label);main.post(()->switchTo(activity,profile.id));}
-            catch(Exception error){main.post(()->{message="Could not add account";diag("account-command","add account failed");});}
+            catch(Exception error){main.post(()->{message=I18n.t("accprof_add_failed");diag("account-command","add account failed");});}
         });
     }
     static void rename(String id,String label,Runnable updated){io.execute(()->{
         try{store.rename(id,label);main.post(updated);}
-        catch(Exception error){main.post(()->{message="Could not rename account";diag("account-command","rename account failed");});}
+        catch(Exception error){main.post(()->{message=I18n.t("accprof_rename_failed");diag("account-command","rename account failed");});}
     });}
     /** Whether deleting this account removes the settings file this session is using (the main, with global settings on). */
     static boolean deleteTakesSettings(String id){return store!=null&&!startupId.equals(id)&&store.settingsOwner(startupId).equals(id);}
@@ -310,7 +310,7 @@ final class AccountProfiles {
     static boolean deleteTakesLocation(String id){return store!=null&&!startupId.equals(id)&&store.locationOwner(startupId).equals(id);}
     static void delete(Activity activity,String id,Runnable removed){
         if(!canDelete(id))return;
-        deleting=true;message="Deleting saved account...";
+        deleting=true;message=I18n.t("accprof_deleting_account");
         Context context=activity.getApplicationContext();
         final boolean takeSettings=deleteTakesSettings(id),takeLocation=deleteTakesLocation(id);
         io.execute(()->{
@@ -343,7 +343,7 @@ final class AccountProfiles {
                 if(movedLocation)restoreLocation(id,previousLocation);
                 if(movedSettings)restoreSettings(id,previousSettings);
                 if(movedPlaces){SharedPreferences.Editor e=ownPlaces.edit();if(previousPlaces==null)e.remove("places");else e.putString("places",previousPlaces);e.commit();}
-                main.post(()->{deleting=false;message="Could not finish deleting the account. Please retry.";diag("account-command","account delete failed");});
+                main.post(()->{deleting=false;message=I18n.t("accprof_delete_failed");diag("account-command","account delete failed");});
             }
         });
     }
@@ -395,11 +395,11 @@ final class AccountProfiles {
                 return;
             }
             restarting=false;
-            fail("Account saved. Close and reopen the game to finish switching.");return;
+            fail(I18n.t("accprof_account_saved_reopen"));return;
         }
         diag("account-command","restarting app to apply account change");
         if(!AccountRestartActivity.launch(activity,switchSession)){
-            restarting=false;fail("Account saved. Close and reopen the game to finish switching.");
+            restarting=false;fail(I18n.t("accprof_account_saved_reopen"));
         }
     }
 }

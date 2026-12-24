@@ -31,15 +31,17 @@ final class PogoFeedModes {
     private PogoFeedModes() {}
 
     enum Mode {
-        POKEMON("Pokémon", null, "Pokémon filters"),
-        RAIDS("Raids", "/raids/search", "Raid filters"),
-        QUESTS("Quests", "/quests/search", "Quest filters"),
-        WEATHER("Weather", "/weather/search", "Weather filters"),
-        ROCKET("Rocket", "/rocket/search", "Rocket filters"),
-        POWER_SPOTS("Power Spots", "/powerspots/search", "Power Spot filters");
+        POKEMON("pogo_mode_pokemon", null, "pogo_filters_pokemon"),
+        RAIDS("pogo_mode_raids", "/raids/search", "pogo_filters_raids"),
+        QUESTS("pogo_mode_quests", "/quests/search", "pogo_filters_quests"),
+        WEATHER("pogo_mode_weather", "/weather/search", "pogo_filters_weather"),
+        ROCKET("pogo_mode_rocket", "/rocket/search", "pogo_filters_rocket"),
+        POWER_SPOTS("pogo_mode_power_spots", "/powerspots/search", "pogo_filters_power_spots");
 
         final String label, path, filtersTitle;
         Mode(String label, String path, String filtersTitle) { this.label = label; this.path = path; this.filtersTitle = filtersTitle; }
+        String label() { return I18n.t(label); }
+        String filtersTitle() { return I18n.t(filtersTitle); }
 
         static Mode byName(String name) {
             for (Mode m : values()) if (m.name().equals(name)) return m;
@@ -48,17 +50,33 @@ final class PogoFeedModes {
     }
 
     /** Raid tiers as the site lists them; the API value is index + 1. */
-    static final String[] RAID_TIERS = {"Tier 1", "Tier 2", "Tier 3", "Tier 4", "Legendary", "Mega",
-        "Legendary Mega", "Ultra Beast", "Elite", "Primal", "Shadow Tier 1", "Shadow Tier 2", "Shadow Tier 3",
-        "Shadow Tier 4", "Shadow Legendary", "Super Mega"};
+    private static final String[] RAID_TIER_KEYS = {"pogo_tier_1", "pogo_tier_2", "pogo_tier_3", "pogo_tier_4", "pogo_tier_legendary", "pogo_tier_mega",
+        "pogo_tier_legendary_mega", "pogo_tier_ultra_beast", "pogo_tier_elite", "pogo_tier_primal", "pogo_tier_shadow_1", "pogo_tier_shadow_2", "pogo_tier_shadow_3",
+        "pogo_tier_shadow_4", "pogo_tier_shadow_legendary", "pogo_tier_super_mega"};
+    static String[] raidTiers() { return localized(RAID_TIER_KEYS); }
     static final String[] EX_MODES = {"all", "ex_only", "normal_only"};
-    static final String[] EX_LABELS = {"All", "EX only", "Normal only"};
+    private static final String[] EX_LABEL_KEYS = {"pogo_ex_all", "pogo_ex_only", "pogo_ex_normal_only"};
+    static String[] exLabels() { return localized(EX_LABEL_KEYS); }
     static final String[] RAID_STATUS = {"active", "egg"};
-    static final String[] RAID_STATUS_LABELS = {"Active", "Egg"};
+    private static final String[] RAID_STATUS_LABEL_KEYS = {"pogo_status_active", "pogo_status_egg"};
+    static String[] raidStatusLabels() { return localized(RAID_STATUS_LABEL_KEYS); }
     /** Weather ids 1..7 (index + 1). */
-    static final String[] WEATHERS = {"Sunny", "Rainy", "Partly Cloudy", "Cloudy", "Windy", "Snow", "Fog"};
+    private static final String[] WEATHER_KEYS = {"pogo_weather_sunny", "pogo_weather_rainy", "pogo_weather_partly_cloudy", "pogo_weather_cloudy", "pogo_weather_windy", "pogo_weather_snow", "pogo_weather_fog"};
+    static String[] weathers() { return localized(WEATHER_KEYS); }
+    private static String[] localized(String[] keys) { String[] out = new String[keys.length]; for (int i = 0; i < keys.length; i++) out[i] = I18n.t(keys[i]); return out; }
     /** Reward types in the site's order ({@code reward_types} of {@code GET /quests/catalog-pairs}). */
     static final String[] REWARD_TYPES = {"Pokemon", "Item", "Stardust", "Mega Energy", "Candy", "PokéCoin"};
+    static String rewardLabel(String wire) {
+        switch (wire) {
+            case "Pokemon": return I18n.t("pogo_reward_pokemon");
+            case "Item": return I18n.t("pogo_reward_item");
+            case "Stardust": return I18n.t("pogo_reward_stardust");
+            case "Mega Energy": return I18n.t("pogo_reward_mega_energy");
+            case "Candy": return I18n.t("pogo_reward_candy");
+            case "PokéCoin": return I18n.t("pogo_reward_pokecoin");
+            default: return wire;
+        }
+    }
     /** Power spot battle levels 1..6 (index + 1). */
     static final String[] SPOT_LEVELS = {"1★", "2★", "3★", "4★", "5★", "6★ (G-Max)"};
     /** Fallback when {@code GET /rocket/types} cannot be loaded: {id, label, group}. */
@@ -72,6 +90,40 @@ final class PogoFeedModes {
         {"rock", "Rock Type", "type"}, {"water", "Water Type", "type"}, {"ghost", "Ghost Type", "type"},
         {"electric", "Electric Type", "type"}, {"cliff", "Cliff", "leader"}, {"arlo", "Arlo", "leader"},
         {"sierra", "Sierra", "leader"}, {"giovanni", "Giovanni", "leader"}};
+    static String rocketTypeLabel(String id, String fallback) {
+        switch (id) {
+            case "male": return I18n.t("pogo_rocket_male_grunt");
+            case "female": return I18n.t("pogo_rocket_female_grunt");
+            case "decoy": return I18n.t("pogo_rocket_decoy_grunt");
+            case "bug": return I18n.t("pogo_rocket_type_bug");
+            case "dark": return I18n.t("pogo_rocket_type_dark");
+            case "dragon": return I18n.t("pogo_rocket_type_dragon");
+            case "fairy": return I18n.t("pogo_rocket_type_fairy");
+            case "fighting": return I18n.t("pogo_rocket_type_fighting");
+            case "fire": return I18n.t("pogo_rocket_type_fire");
+            case "flying": return I18n.t("pogo_rocket_type_flying");
+            case "grass": return I18n.t("pogo_rocket_type_grass");
+            case "ground": return I18n.t("pogo_rocket_type_ground");
+            case "ice": return I18n.t("pogo_rocket_type_ice");
+            case "steel": return I18n.t("pogo_rocket_type_steel");
+            case "normal": return I18n.t("pogo_rocket_type_normal");
+            case "poison": return I18n.t("pogo_rocket_type_poison");
+            case "psychic": return I18n.t("pogo_rocket_type_psychic");
+            case "rock": return I18n.t("pogo_rocket_type_rock");
+            case "water": return I18n.t("pogo_rocket_type_water");
+            case "ghost": return I18n.t("pogo_rocket_type_ghost");
+            case "electric": return I18n.t("pogo_rocket_type_electric");
+            default: return fallback;
+        }
+    }
+    static String[][] rocketTypes() {
+        String[][] out = new String[ROCKET_TYPES.length][];
+        for (int i = 0; i < ROCKET_TYPES.length; i++) {
+            String[] t = ROCKET_TYPES[i];
+            out[i] = new String[]{t[0], rocketTypeLabel(t[0], t[1]), t[2]};
+        }
+        return out;
+    }
 
     // ------------------------------------------------------------------ specs
 
@@ -125,12 +177,12 @@ final class PogoFeedModes {
      * Candy search is refused by the API ("needs at least one of: Pokémon, task, or location").
      */
     static String missing(Mode m, JSONObject spec, double lat, double lon, double radiusKm) {
-        if (m == Mode.WEATHER && spec.isNull("weather_id")) return "Choose a weather in Filters.";
-        if (m == Mode.ROCKET && (spec.isNull("type") || spec.optString("type", "").isEmpty())) return "Choose a Rocket type in Filters.";
-        if (m == Mode.QUESTS && spec.optString("reward_type", "").isEmpty()) return "Choose a reward type in Filters.";
+        if (m == Mode.WEATHER && spec.isNull("weather_id")) return I18n.t("pogo_missing_weather");
+        if (m == Mode.ROCKET && (spec.isNull("type") || spec.optString("type", "").isEmpty())) return I18n.t("pogo_missing_rocket");
+        if (m == Mode.QUESTS && spec.optString("reward_type", "").isEmpty()) return I18n.t("pogo_missing_reward");
         if (m == Mode.QUESTS && "Candy".equals(spec.optString("reward_type")) && !local(lat, lon, radiusKm)
                 && arr(spec, "reward_candy_pokemon_ids").length() == 0 && arr(spec, "quest_titles").length() == 0)
-            return "Candy: choose a Pokémon or task in Filters, or search nearby.";
+            return I18n.t("pogo_missing_candy");
         return null;
     }
 
@@ -186,45 +238,46 @@ final class PogoFeedModes {
             case RAIDS: {
                 if ("tier".equals(spec.optString("filter_by", "tier"))) {
                     JSONArray t = arr(spec, "tiers");
+                    String[] tiers = raidTiers();
                     List<String> names = new ArrayList<>();
-                    for (int i = 0; i < t.length(); i++) { int v = t.optInt(i); if (v >= 1 && v <= RAID_TIERS.length) names.add(RAID_TIERS[v - 1]); }
-                    parts.add(names.isEmpty() ? "Any tier" : join(names, ", "));
+                    for (int i = 0; i < t.length(); i++) { int v = t.optInt(i); if (v >= 1 && v <= tiers.length) names.add(tiers[v - 1]); }
+                    parts.add(names.isEmpty() ? I18n.t("pogo_any_tier") : join(names, ", "));
                 } else {
                     int n = arr(spec, "bosses").length();
-                    parts.add(n == 0 ? "Any boss" : n + (n == 1 ? " boss" : " bosses"));
+                    parts.add(n == 0 ? I18n.t("pogo_any_boss") : I18n.format(n == 1 ? "pogo_boss_one" : "pogo_boss_many", n));
                 }
                 int ex = indexOf(EX_MODES, spec.optString("exclusive_mode", "all"));
-                if (ex > 0) parts.add(EX_LABELS[ex]);
-                parts.add("egg".equals(spec.optString("status")) ? "Eggs" : "Active");
+                if (ex > 0) parts.add(exLabels()[ex]);
+                parts.add("egg".equals(spec.optString("status")) ? I18n.t("pogo_status_eggs") : I18n.t("pogo_status_active"));
                 break;
             }
             case QUESTS: {
                 String type = spec.optString("reward_type", "");
-                parts.add(type.isEmpty() ? "Any reward" : type);
+                parts.add(type.isEmpty() ? I18n.t("pogo_any_reward") : rewardLabel(type));
                 int picked = 0; for (String k : QUEST_LISTS) if (!k.equals("quest_titles")) picked += arr(spec, k).length();
-                if (picked > 0) parts.add(picked + " selected");
+                if (picked > 0) parts.add(I18n.format("pogo_selected_count", picked));
                 int tasks = arr(spec, "quest_titles").length();
-                if (tasks > 0) parts.add(tasks + (tasks == 1 ? " task" : " tasks"));
+                if (tasks > 0) parts.add(I18n.format(tasks == 1 ? "pogo_task_one" : "pogo_task_many", tasks));
                 break;
             }
             case WEATHER: {
                 int id = spec.optInt("weather_id", 0);
-                parts.add(id >= 1 && id <= WEATHERS.length ? WEATHERS[id - 1] : "No weather chosen");
+                String[] weathers = weathers();
+                parts.add(id >= 1 && id <= weathers.length ? weathers[id - 1] : I18n.t("pogo_no_weather"));
                 break;
             }
             case ROCKET: {
                 String type = spec.optString("type", "");
-                String label = type;
-                for (String[] t : ROCKET_TYPES) if (t[0].equals(type)) label = t[1];
-                parts.add(spec.isNull("type") || type.isEmpty() ? "No type chosen" : label);
+                String label = rocketTypeLabel(type, type);
+                parts.add(spec.isNull("type") || type.isEmpty() ? I18n.t("pogo_no_type") : label);
                 break;
             }
             case POWER_SPOTS: {
                 int n = arr(spec, "pokemon_ids").length();
-                parts.add(n == 0 ? "Any boss" : n + (n == 1 ? " boss" : " bosses"));
+                parts.add(n == 0 ? I18n.t("pogo_any_boss") : I18n.format(n == 1 ? "pogo_boss_one" : "pogo_boss_many", n));
                 JSONArray lv = arr(spec, "battle_levels");
                 if (lv.length() > 0) { List<String> l = new ArrayList<>(); for (int i = 0; i < lv.length(); i++) l.add(lv.optInt(i) + "★"); parts.add(join(l, ", ")); }
-                if (spec.optBoolean("active_only", false)) parts.add("Active only");
+                if (spec.optBoolean("active_only", false)) parts.add(I18n.t("pogo_active_only"));
                 break;
             }
             default: break;
@@ -261,17 +314,17 @@ final class PogoFeedModes {
     private static PogoFeedData.Entry raid(JSONObject r, String code) {
         boolean egg = r.optBoolean("is_egg", false) || r.optInt("pokemon_id", 0) <= 0;
         String tier = str(r, "tier_name");
-        String name = egg ? "Egg" + (tier.isEmpty() ? "" : " · " + tier) : withForm(str(r, "pokemon_name"), str(r, "form"));
-        if (name.isEmpty()) name = "Raid boss";
+        String name = egg ? (tier.isEmpty() ? I18n.t("pogo_row_egg") : I18n.format("pogo_row_egg_tier", tier)) : withForm(str(r, "pokemon_name"), str(r, "form"));
+        if (name.isEmpty()) name = I18n.t("pogo_row_raid_boss");
         long end = parseIso(str(r, "raid_end")), battle = parseIso(str(r, "raid_battle"));
         List<String> d = new ArrayList<>();
         if (!egg && !tier.isEmpty()) d.add(tier);
-        if (egg && battle > 0) d.add("hatches " + clock(battle));
+        if (egg && battle > 0) d.add(I18n.format("pogo_row_hatches", clock(battle)));
         if (r.has("cp") && !r.isNull("cp")) d.add("CP " + r.optInt("cp"));
         String moves = moves(r);
         if (!moves.isEmpty()) d.add(moves);
         if (r.optBoolean("ex_eligible", false)) d.add("EX");
-        if (r.optBoolean("weather_boosted", false)) d.add("Boosted");
+        if (r.optBoolean("weather_boosted", false)) d.add(I18n.t("pogo_row_boosted"));
         String gym = str(r, "gym_name");
         if (!gym.isEmpty()) d.add(gym);
         int level = r.optInt("raid_level", 0);
@@ -292,7 +345,7 @@ final class PogoFeedModes {
             if (!label.isEmpty()) labels.add(label);
             if (dex < 0 && w.has("pokemon_id") && !w.isNull("pokemon_id")) dex = w.optInt("pokemon_id", -1);
         }
-        String name = labels.isEmpty() ? "Quest" : join(labels, ", ");
+        String name = labels.isEmpty() ? I18n.t("pogo_row_quest") : join(labels, ", ");
         List<String> d = new ArrayList<>();
         String task = str(r, "task");
         int target = r.optInt("target", 0);
@@ -307,9 +360,10 @@ final class PogoFeedModes {
     private static PogoFeedData.Entry weather(JSONObject r, String code) {
         int id = r.optInt("weather_id", 0);
         String name = str(r, "weather_name");
-        if (name.isEmpty() && id >= 1 && id <= WEATHERS.length) name = WEATHERS[id - 1];
+        String[] weathers = weathers();
+        if (name.isEmpty() && id >= 1 && id <= weathers.length) name = weathers[id - 1];
         String place = str(r, "location");
-        return new PogoFeedData.Entry("weather:" + id + ":" + place, PogoFeedData.Kind.WEATHER, name.isEmpty() ? "Weather" : name, place,
+        return new PogoFeedData.Entry("weather:" + id + ":" + place, PogoFeedData.Kind.WEATHER, name.isEmpty() ? I18n.t("pogo_mode_weather") : name, place,
                 Double.NaN, Double.NaN, -1, -1, -1, -1, parseIso(str(r, "expires_at")), false, 0, 0, false, false,
                 PogoFeedData.Attrs.UNKNOWN, code);
     }
@@ -323,7 +377,7 @@ final class PogoFeedModes {
         if (!place.isEmpty()) d.add(place);
         long exp = parseIso(str(r, "expires_at"));
         return new PogoFeedData.Entry("rocket:" + str(r, "type") + ":" + stop + ":" + place + ":" + exp, PogoFeedData.Kind.ROCKET,
-                label.isEmpty() ? "Team GO Rocket" : label, join(d, " · "), Double.NaN, Double.NaN, -1, -1, -1, -1, exp, false,
+                label.isEmpty() ? I18n.t("pogo_row_rocket") : label, join(d, " · "), Double.NaN, Double.NaN, -1, -1, -1, -1, exp, false,
                 0, 0, false, false, PogoFeedData.Attrs.UNKNOWN, code);
     }
 
@@ -333,15 +387,15 @@ final class PogoFeedModes {
         int level = r.optInt("battle_level", 0);
         if (level > 0) d.add(level >= 6 ? "6★ G-Max" : level + "★");
         long start = parseIso(str(r, "battle_start"));
-        if (!r.optBoolean("battle_active", true) && start > 0) d.add("starts " + clock(start));
+        if (!r.optBoolean("battle_active", true) && start > 0) d.add(I18n.format("pogo_row_starts", clock(start)));
         String gender = str(r, "gender");
-        if (!gender.isEmpty()) d.add(gender);
+        if (!gender.isEmpty()) d.add(genderLabel(gender));
         String moves = moves(r);
         if (!moves.isEmpty()) d.add(moves);
         String spot = str(r, "name"), place = str(r, "location");
         if (!spot.isEmpty()) d.add(spot);
         if (!place.isEmpty()) d.add(place);
-        return new PogoFeedData.Entry("spot:" + str(r, "spot_id"), PogoFeedData.Kind.STATION, name.isEmpty() ? "Power Spot" : name,
+        return new PogoFeedData.Entry("spot:" + str(r, "spot_id"), PogoFeedData.Kind.STATION, name.isEmpty() ? I18n.t("feed_power_spot") : name,
                 join(d, " · "), Double.NaN, Double.NaN, r.optInt("pokemon_id", -1), -1, level, -1,
                 parseIso(str(r, "battle_end")), false, 0, 0, false, false, PogoFeedData.Attrs.UNKNOWN, code);
     }
@@ -350,6 +404,13 @@ final class PogoFeedModes {
 
     static String str(JSONObject o, String key) {
         return o == null || !o.has(key) || o.isNull(key) ? "" : o.optString(key, "").trim();
+    }
+
+    private static String genderLabel(String gender) {
+        if ("Male".equals(gender)) return I18n.t("pogo_gender_male");
+        if ("Female".equals(gender)) return I18n.t("pogo_gender_female");
+        if ("Genderless".equals(gender)) return I18n.t("pogo_gender_genderless");
+        return gender;
     }
 
     private static String withForm(String name, String form) {

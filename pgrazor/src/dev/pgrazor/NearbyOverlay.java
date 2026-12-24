@@ -69,7 +69,7 @@ final class NearbyOverlay extends LinearLayout {
         gripPaint.setStyle(Paint.Style.STROKE); gripPaint.setStrokeWidth(dp(1.5f)); gripPaint.setStrokeCap(Paint.Cap.ROUND);
         cog = new TextView(activity); cog.setText("⚙"); cog.setTextSize(11); cog.setGravity(Gravity.CENTER);
         cog.setIncludeFontPadding(false);
-        cog.setContentDescription("Configure Nearby");
+        cog.setContentDescription(I18n.t("nearbyov_configure"));
         cog.setOnClickListener(v -> NearbyDialog.show(activity));
         cogBackground.setShape(GradientDrawable.OVAL);
         cog.setBackground(cogBackground);
@@ -94,6 +94,7 @@ final class NearbyOverlay extends LinearLayout {
             if (saved != null) setSize(saved[0], saved[1]); else setSize(DEFAULT_W, DEFAULT_H);
         }
         applyColors();
+        cog.setContentDescription(I18n.t("nearbyov_configure"));
         feeds.tick();
         long now = SystemClock.elapsedRealtime();
         if (resizing || touching || now - renderedAt < 1000) return;
@@ -161,7 +162,7 @@ final class NearbyOverlay extends LinearLayout {
         NearbyController.View view = feeds.view();
         List<NearbyItem> shown = feeds.shown(view);
         List<NearbyItem> top = shown.subList(0, Math.min(cols * rows, shown.size()));
-        StringBuilder keys = new StringBuilder().append(cols).append('x').append(rows).append('/')
+        StringBuilder keys = new StringBuilder().append(I18n.activeTag()).append('|').append(cols).append('x').append(rows).append('/')
             .append(Math.round(cellH)).append('/').append(Math.round(iconSize)).append('/').append(Math.round(textSize * 2)).append('|');
         for (NearbyItem i : top) keys.append(i.key()).append('|');
         if (top.isEmpty()) keys.append(view.state == NearbyController.NativeState.WAITING && view.items.isEmpty() ? "wait" : "none");
@@ -194,7 +195,7 @@ final class NearbyOverlay extends LinearLayout {
                 empty.setGravity(Gravity.CENTER_VERTICAL); empty.setPadding(dp(2), 0, dp(2), 0);
             }
             empty.setTextColor(Theme.muted()); shadow(empty);
-            empty.setText(view.state == NearbyController.NativeState.WAITING && view.items.isEmpty() ? "Waiting for the map…" : "Nothing nearby");
+            empty.setText(view.state == NearbyController.NativeState.WAITING && view.items.isEmpty() ? I18n.t("nearbyov_waiting") : I18n.t("nearbyov_nothing"));
             list.addView(empty, new LayoutParams(-1, dp(Math.min(cellH, TILE_H))));
             return;
         }

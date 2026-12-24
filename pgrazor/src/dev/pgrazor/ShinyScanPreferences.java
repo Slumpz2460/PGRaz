@@ -54,10 +54,10 @@ public final class ShinyScanPreferences {
     }
 
     public synchronized void validate() {
-        if (speed < SPEED_CAREFUL || speed > SPEED_FAST) throw new IllegalArgumentException("Choose a scan speed.");
-        if (!validLimit(dailyLimit)) throw new IllegalArgumentException("Choose a daily limit.");
+        if (speed < SPEED_CAREFUL || speed > SPEED_FAST) throw new IllegalArgumentException(I18n.t("scan_err_speed"));
+        if (!validLimit(dailyLimit)) throw new IllegalArgumentException(I18n.t("scan_err_limit"));
         if (species == null || !AutoRaidPreferences.normalizeBosses(species).equals(species))
-            throw new IllegalArgumentException("Species must be comma-separated Dex IDs (1-2000), sorted and unique.");
+            throw new IllegalArgumentException(I18n.t("scan_err_species"));
     }
 
     private static int number(Properties p, String key, int fallback, int min, int max) {

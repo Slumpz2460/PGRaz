@@ -38,14 +38,25 @@ final class SniperAccess {
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile String token;      // null = not read yet, "" = signed out
-    private static volatile String note = "";
+    private static volatile String noteKey = "";
+    private static volatile Object[] noteArgs = new Object[0];
     private static volatile boolean linking;
     private static volatile int linkRun;
 
     /** The feed token was refused: sign in again (401) or join the Discord server (403). */
     static final class Denied extends IOException {
         final boolean notMember;
-        Denied(boolean notMember) { super(notMember ? "not a member of the PGRazor Discord" : "sign in again"); this.notMember = notMember; }
+        Denied(boolean notMember) { super(notMember ? I18n.t("sniperacc_denied_member") : I18n.t("sniperacc_denied_signin")); this.notMember = notMember; }
+    }
+
+    private static void setNote(String key, Object... args) { noteKey = key; noteArgs = args == null ? new Object[0] : args; }
+    private static void clearNote() { noteKey = ""; noteArgs = new Object[0]; }
+    private static boolean hasNote() { String key = noteKey; return key != null && !key.isEmpty(); }
+    private static String noteText() {
+        String key = noteKey;
+        if (key == null || key.isEmpty()) return "";
+        Object[] args = noteArgs;
+        return args == null || args.length == 0 ? I18n.t(key) : I18n.format(key, args);
     }
 
     private static SharedPreferences prefs(Context context) {
@@ -70,16 +81,16 @@ final class SniperAccess {
 
     /** One line for the sniper dialog. */
     static String status(Context context) {
-        if (linking) return note.isEmpty() ? "Discord: waiting for sign-in in your browser…" : note;
-        if (signedIn(context)) return "Discord: signed in as a PGRazor Discord member";
-        return note.isEmpty() ? "Discord: not signed in. Shiny Sniper is for PGRazor Discord members." : note;
+        if (linking) return hasNote() ? noteText() : I18n.t("sniperacc_status_linking");
+        if (signedIn(context)) return I18n.t("sniperacc_status_signed_in");
+        return hasNote() ? noteText() : I18n.t("sniperacc_status_not_signed_in");
     }
 
     /** Opens Discord's sign-in in the browser and waits for the server to confirm the membership. */
     static void signIn(Activity activity) {
         if (activity == null || linking) return;
         Context app = activity.getApplicationContext();
-        linking = true; note = ""; int run = ++linkRun;
+        linking = true; clearNote(); int run = ++linkRun;
         Thread t = new Thread(() -> {
             try {
                 JSONObject link = new JSONObject(request(SERVER + "/v1/sniper/link", "POST", "", null));
@@ -89,7 +100,7 @@ final class SniperAccess {
                 long every = Math.max(2, Math.min(15, link.optInt("interval_s", 3))) * 1000L;
                 main.post(() -> {
                     try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
-                    catch (Exception e) { note = "Discord: no browser to open the sign-in"; linkRun++; linking = false; }
+                    catch (Exception e) { setNote("sniperacc_note_no_browser"); linkRun++; linking = false; }
                 });
                 String body = new JSONObject().put("poll", poll).toString();
                 while (run == linkRun && System.currentTimeMillis() < until) {
@@ -102,25 +113,26 @@ final class SniperAccess {
                     if ("pending".equals(status)) continue;
                     if ("ok".equals(status) && answer.optString("token").length() >= 16) {
                         if (run != linkRun) return;
-                        store(app, answer.getString("token")); note = "";
+                        store(app, answer.getString("token")); clearNote();
                         LiveShare.requestReport();
                         Control.event("shundo-sniper", "discord sign-in ok");
-                        toast(app, "Signed in to Discord.");
+                        toast(app, I18n.t("sniperacc_signed_in_toast"));
                     } else {
                         boolean outsider = "not-member".equals(answer.optString("reason"));
-                        note = outsider ? "Discord: join the PGRazor Discord server, then sign in again" : "Discord: sign-in was not completed";
+                        setNote(outsider ? "sniperacc_note_join_discord" : "sniperacc_note_not_completed");
                         Control.event("shundo-sniper", "discord sign-in denied: " + answer.optString("reason"));
                     }
                     return;
                 }
-                if (run == linkRun) note = "Discord: sign-in timed out. Try again.";
+                if (run == linkRun) setNote("sniperacc_note_timed_out");
             } catch (Status s) {
-                note = s.code == 404 ? "Discord sign-in is not available yet" : s.code == 429 ? "Discord: too many attempts, try again in a few minutes"
-                    : "Discord: sign-in failed (HTTP " + s.code + ")";
+                if (s.code == 404) setNote("sniperacc_note_unavailable");
+                else if (s.code == 429) setNote("sniperacc_note_too_many");
+                else setNote("sniperacc_note_failed_http", s.code);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
-                note = "Discord: sign-in failed (no connection?)";
+                setNote("sniperacc_note_no_connection");
             } finally {
                 if (run == linkRun) linking = false;
             }
@@ -132,7 +144,7 @@ final class SniperAccess {
     static void signOut(Context context) {
         if (context == null) return;
         String old = token(context);
-        linkRun++; linking = false; note = "";
+        linkRun++; linking = false; clearNote();
         store(context, "");
         if (old.isEmpty()) return;
         Thread t = new Thread(() -> { try { request(SERVER + "/v1/sniper/me", "DELETE", null, old); } catch (Exception ignored) { } }, "pgrazor-sniper-sign-out");
@@ -147,7 +159,7 @@ final class SniperAccess {
         catch (Status s) {
             if ((s.code == 401 || s.code == 403) && t.equals(token(context))) {
                 store(context, "");
-                note = s.code == 403 ? "Discord: you are no longer in the PGRazor Discord server" : "Discord: sign in again";
+                setNote(s.code == 403 ? "sniperacc_note_left_server" : "sniperacc_note_signin_again");
                 throw new Denied(s.code == 403);
             }
             throw s;
@@ -168,7 +180,7 @@ final class SniperAccess {
         catch (Status s) {
             if ((s.code == 401 || s.code == 403) && t.equals(token(context))) {
                 store(context, "");
-                note = s.code == 403 ? "Discord: you are no longer in the PGRazor Discord server" : "Discord: sign in again";
+                setNote(s.code == 403 ? "sniperacc_note_left_server" : "sniperacc_note_signin_again");
                 throw new Denied(s.code == 403);
             }
             throw s;

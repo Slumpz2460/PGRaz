@@ -146,7 +146,7 @@ final class ProximityPocketMode implements SensorEventListener {
         root.setBackgroundColor(Color.BLACK);
         root.setClickable(true);
         root.setFocusable(true);
-        root.setContentDescription("Pocket mode active; uncover proximity sensor or tap to restore screen.");
+        root.setContentDescription(I18n.t("pocket_mode_active_desc"));
         root.setOnClickListener(v -> {
             cancelPendingCover();
             setCovered(false);

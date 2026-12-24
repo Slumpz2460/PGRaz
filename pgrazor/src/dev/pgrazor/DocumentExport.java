@@ -32,16 +32,16 @@ final class DocumentExport {
                 .setType(mime).putExtra(Intent.EXTRA_TITLE, name);
             startInDownloads(intent);
             try { activity.startActivityForResult(intent, request); }
-            catch (ActivityNotFoundException | SecurityException e) { Toast.makeText(activity,"Cannot open the file picker.",Toast.LENGTH_LONG).show(); }
+            catch (ActivityNotFoundException | SecurityException e) { Toast.makeText(activity,I18n.t("file_picker_unavailable"),Toast.LENGTH_LONG).show(); }
         };
         if (Build.VERSION.SDK_INT < 29) { picker.run(); return; }
         Context ui = Theme.wrap(activity);
         LinearLayout actions = new LinearLayout(ui);
         actions.setOrientation(LinearLayout.VERTICAL);
-        Button direct = destination(actions, "Save to Downloads/PGRazor");
-        Button browse = destination(actions, "Choose another location…");
-        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("Save " + name)
-            .setView(actions).setNegativeButton("Cancel", null).create();
+        Button direct = destination(actions, I18n.t("export_save_to_downloads"));
+        Button browse = destination(actions, I18n.t("export_choose_location"));
+        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle(I18n.format("export_save_title", name))
+            .setView(actions).setNegativeButton(I18n.t("cancel"), null).create();
         direct.setOnClickListener(v -> { dialog.dismiss(); downloads.run(); });
         browse.setOnClickListener(v -> { dialog.dismiss(); picker.run(); });
         dialog.setOnShowListener(d -> {
@@ -61,12 +61,12 @@ final class DocumentExport {
     }
 
     static VerifiedExport.Destination picked(Context context, Uri uri) throws IOException {
-        if (uri == null || !"content".equals(uri.getScheme())) throw new IOException("Select a document to save.");
+        if (uri == null || !"content".equals(uri.getScheme())) throw new IOException(I18n.t("export_select_document"));
         return document(context.getContentResolver(), uri, false);
     }
 
     static VerifiedExport.Destination downloads(Context context, String name, String mime) throws IOException {
-        if (Build.VERSION.SDK_INT < 29) throw new IOException("Use the file picker on this Android version.");
+        if (Build.VERSION.SDK_INT < 29) throw new IOException(I18n.t("export_picker_required"));
         ContentResolver resolver = context.getContentResolver();
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -75,9 +75,9 @@ final class DocumentExport {
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         try {
             Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) throw new IOException("Could not create a file in Downloads.");
+            if (uri == null) throw new IOException(I18n.t("export_create_failed"));
             return document(resolver, uri, true);
-        } catch (RuntimeException error) { throw new IOException("Downloads is unavailable. Choose another location.", error); }
+        } catch (RuntimeException error) { throw new IOException(I18n.t("export_downloads_unavailable"), error); }
     }
 
     private static VerifiedExport.Destination document(ContentResolver resolver, Uri uri, boolean pending) {
@@ -88,7 +88,7 @@ final class DocumentExport {
                 if (!pending) return;
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                if (resolver.update(uri, values, null, null) != 1) throw new IOException("Could not publish the download.");
+                if (resolver.update(uri, values, null, null) != 1) throw new IOException(I18n.t("export_publish_failed"));
             }
             public boolean discard() throws IOException {
                 return pending ? resolver.delete(uri, null, null) == 1 : DocumentsContract.deleteDocument(resolver, uri);
@@ -97,7 +97,7 @@ final class DocumentExport {
     }
 
     static String failure(IOException error, boolean picked) {
-        String hint = picked && Build.VERSION.SDK_INT >= 29 ? " Try Save to Downloads/PGRazor." : "";
-        return "Save failed. " + error.getMessage() + hint;
+        String hint = picked && Build.VERSION.SDK_INT >= 29 ? I18n.t("export_hint_downloads") : "";
+        return I18n.format("export_save_failed", error.getMessage(), hint);
     }
 }

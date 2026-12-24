@@ -22,15 +22,15 @@ public final class AutoGym {
     private static AutoGymPreferences preferences=new AutoGymPreferences(), session;
     private static long token=System.currentTimeMillis(), lastEvent, route, travelSerial, motionGeneration;
     private static boolean running,stopping;
-    private static String message="Not running";
+    private static String message=I18n.t("ezd_status_not_running");
     private static int defeated,deployed;
     public static AutoGymPreferences preferences(){synchronized(LOCK){return preferences.copy();}}
     public static void configure(AutoGymPreferences value){
         AutoGymPreferences copy=value.copy();copy.validate();
-        synchronized(LOCK){if(running||stopping)throw new IllegalStateException("Stop Auto Gym before changing its settings.");preferences=copy;}
+        synchronized(LOCK){if(running||stopping)throw new IllegalStateException(I18n.t("autorun_gym_config_locked"));preferences=copy;}
         Control.saveSettings();
     }
-    public static void read(Properties p){synchronized(LOCK){preferences=new AutoGymPreferences();preferences.read(p);running=stopping=false;session=null;token++;route=travelSerial=0;message="Not running";}}
+    public static void read(Properties p){synchronized(LOCK){preferences=new AutoGymPreferences();preferences.read(p);running=stopping=false;session=null;token++;route=travelSerial=0;message=I18n.t("ezd_status_not_running");}}
     public static void write(Properties p){synchronized(LOCK){preferences.write(p);}}
     public static boolean running(){synchronized(LOCK){return running||stopping;}}
     /** Placing defenders for the session; Gym automation's own switches still apply otherwise. */
@@ -40,33 +40,33 @@ public final class AutoGym {
     public static boolean pausesVgp(){synchronized(LOCK){return (running||stopping)&&(session==null||!session.walk);}}
     public static String status(){synchronized(LOCK){
         if(session==null)return message;
-        return message+" · "+defeated+(session.maxGyms>0?"/"+session.maxGyms:"")+" won"+(session.deploy?" · "+deployed+" placed":"");
+        return message+(session.maxGyms>0?I18n.format("autorun_gym_progress_won_max",defeated,session.maxGyms):I18n.format("autorun_gym_progress_won",defeated))+(session.deploy?I18n.format("autorun_gym_progress_placed",deployed):"");
     }}
     public static void start(AutoGymPreferences value){start(value,true);}
     static void validateStart(AutoGymPreferences value){
-        if(!Control.desiredEnabled())throw new IllegalStateException(Control.NEEDS_SPOOFING);
-        if(!Control.automationReady())throw new IllegalStateException("Wait for the game and location to be ready.");
+        if(!Control.desiredEnabled())throw new IllegalStateException(I18n.t("qm_needs_spoofing"));
+        if(!Control.automationReady())throw new IllegalStateException(I18n.t("ezd_wait_ready"));
         if(MultiAccount.blocks(MultiAccount.Kind.GYM)||EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||StampRally.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running()||BatchEvolutionSettings.enabled()||ShundoSniper.active())
-            throw new IllegalStateException("Stop the current automation before starting Auto Gym.");
-        if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning())throw new IllegalStateException("Stop the current walk or Route first.");
+            throw new IllegalStateException(I18n.t("autorun_gym_blocked"));
+        if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning())throw new IllegalStateException(I18n.t("stamp_stop_walk"));
         value.validate();
     }
     /** save=false: a multi-account run uses its own settings without writing them into this account's. */
     static void start(AutoGymPreferences value,boolean save){
         AutoGymPreferences copy=value.copy();validateStart(copy);
         if(save)configure(copy);
-        synchronized(LOCK){if(running||stopping)throw new IllegalStateException("Already running.");session=copy.copy();token++;defeated=deployed=0;travelSerial=route=0;motionGeneration=Control.engine.routeGeneration();lastEvent=SystemClock.elapsedRealtime();running=true;stopping=false;message="Looking for gyms";}
+        synchronized(LOCK){if(running||stopping)throw new IllegalStateException(I18n.t("autorun_already_running"));session=copy.copy();token++;defeated=deployed=0;travelSerial=route=0;motionGeneration=Control.engine.routeGeneration();lastEvent=SystemClock.elapsedRealtime();running=true;stopping=false;message=I18n.t("autorun_gym_looking");}
         Control.event("auto-gym-session","Started; within "+AutoGymPreferences.radiusSummary(value.radiusM)+(value.walk?"; walking":"; teleporting")
             +(value.deploy?"; placing defenders":"")+(value.maxGyms>0?"; up to "+value.maxGyms+" gyms":""));
     }
-    public static void stop(){synchronized(LOCK){if(!running&&!stopping)return;running=false;stopping=true;message="Stopping after the current gym";stopMovement();}}
+    public static void stop(){synchronized(LOCK){if(!running&&!stopping)return;running=false;stopping=true;message=I18n.t("autorun_gym_stopping");stopMovement();}}
     private static void stopMovement(){if(route!=0){Control.engine.stopRoute(route);route=0;}}
-    public static void reset(){synchronized(LOCK){stopMovement();running=stopping=false;token++;session=null;travelSerial=0;message="Not running";}}
+    public static void reset(){synchronized(LOCK){stopMovement();running=stopping=false;token++;session=null;travelSerial=0;message=I18n.t("ezd_status_not_running");}}
     /** Called by the main movement loop. Manual movement ends the session's travel. */
     public static void tick(boolean manual){synchronized(LOCK){
         if(!running&&!stopping)return;
-        if(running&&(manual||Control.engine.routeGeneration()!=motionGeneration)){stopMovement();running=false;stopping=true;message="Stopping: movement changed";}
-        if(SystemClock.elapsedRealtime()-lastEvent>45000){stopMovement();running=stopping=false;token++;message="Stopped: Auto Gym stopped responding; check the game before restarting.";}
+        if(running&&(manual||Control.engine.routeGeneration()!=motionGeneration)){stopMovement();running=false;stopping=true;message=I18n.t("autorun_stopping_movement");}
+        if(SystemClock.elapsedRealtime()-lastEvent>45000){stopMovement();running=stopping=false;token++;message=I18n.t("autorun_gym_watchdog");}
     }}
     /** The slot-12 command while a session runs, else null. */
     public static String config(){
@@ -115,7 +115,7 @@ public final class AutoGym {
     // Control holds its state lock first, matching preference reload/export lock order.
     static void travel(long received,long serial,double lat,double lon){synchronized(LOCK){
         if(received!=token||!running||serial!=travelSerial)return;
-        if(!Control.automationReady()){stop();message="Stopping: game unavailable before travel";return;}
+        if(!Control.automationReady()){stop();message=I18n.t("autorun_game_unavailable_travel");return;}
         try{
             if(session.walk){Control.walkRoute(new double[][]{{lat,lon}});route=Control.engine.activeRouteToken();}
             else {Control.teleport(lat,lon);route=0;}

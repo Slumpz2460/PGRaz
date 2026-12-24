@@ -1,5 +1,7 @@
 package dev.pgrazor.events;
 
+import dev.pgrazor.I18n;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
@@ -19,8 +21,8 @@ public final class EventPanel {
     public static void showSelector(Activity activity, boolean dark) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         AlertDialog dialog = dev.pgrazor.ChoiceList.attach(dev.pgrazor.Theme.builder(theme(activity, dark))
-            .setTitle("Events")
-            .setNegativeButton("Close", null).create(), new String[]{"Halloween 2026", "Go Wild November 2026"},
+            .setTitle(I18n.t("event_title"))
+            .setNegativeButton(I18n.t("close"), null).create(), new String[]{I18n.t("event_halloween"), I18n.t("event_go_wild")},
             index -> { if (index == 0) showHalloween(activity, dark); else showGoWild(activity, dark); });
         bind(activity, dialog, () -> {});
         dialog.setOnShowListener(ignored -> { dev.pgrazor.Theme.applyPanelMinimumWidth(dialog); dev.pgrazor.Theme.apply(dialog, null); });
@@ -40,7 +42,7 @@ public final class EventPanel {
         int pad = Math.round(20 * context.getResources().getDisplayMetrics().density);
         content.setPadding(pad, pad / 2, pad, pad / 2);
         TextView description = new TextView(context);
-        description.setText("Opens every visible map box and skips the encounter screen for any Pokemon result.");
+        description.setText(I18n.t("event_halloween_desc"));
         description.setTextSize(15);
         content.addView(description);
         TextView status = new TextView(context);
@@ -48,15 +50,15 @@ public final class EventPanel {
         status.setTextSize(13);
         content.addView(status);
         Switch collector = new Switch(context);
-        collector.setText("Open boxes and skip encounters");
+        collector.setText(I18n.t("event_halloween_switch"));
         collector.setTextSize(15);
         content.addView(collector);
 
         ScrollView scroller = new ScrollView(context);
         scroller.addView(content);
 
-        AlertDialog dialog = dev.pgrazor.Theme.builder(context).setTitle("Halloween 2026")
-            .setView(scroller).setNegativeButton("Close", null).create();
+        AlertDialog dialog = dev.pgrazor.Theme.builder(context).setTitle(I18n.t("event_halloween"))
+            .setView(scroller).setNegativeButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {
             public void run() {
@@ -65,8 +67,8 @@ public final class EventPanel {
                 collector.setEnabled(available);
                 collector.setChecked(EventSettings.boxCollectorEnabled(activity));
                 status.setText(available
-                    ? "Ready to open visible boxes. Encounter screens are skipped without catching."
-                    : "Unavailable: the box collector has not been verified. Collection is off.");
+                    ? I18n.t("event_halloween_ready")
+                    : I18n.t("event_halloween_unavailable"));
                 handler.postDelayed(this, 500);
             }
         };
@@ -88,29 +90,28 @@ public final class EventPanel {
         int pad = Math.round(20 * context.getResources().getDisplayMetrics().density);
         content.setPadding(pad, pad / 2, pad, pad / 2);
         TextView description = new TextView(context);
-        description.setText("Prefer GO Safari Balls for Mighty Pokemon. If Safari Balls are unavailable"
-            + " or not allowed, your normal ball settings apply.");
+        description.setText(I18n.t("event_gowild_desc"));
         description.setTextSize(15);
         content.addView(description);
 
         Switch vgp = new Switch(context);
-        vgp.setText("Use Safari Balls in Autopilot");
+        vgp.setText(I18n.t("event_safari_vgp"));
         vgp.setTextSize(15);
         vgp.setChecked(EventSettings.wildVgpSafari(activity));
         content.addView(vgp);
         TextView vgpHelp = new TextView(context);
-        vgpHelp.setText("Applies while Autopilot is running.");
+        vgpHelp.setText(I18n.t("event_safari_vgp_help"));
         vgpHelp.setTextSize(13);
         vgpHelp.setPadding(0, 0, 0, pad / 2);
         content.addView(vgpHelp);
 
         Switch autoBall = new Switch(context);
-        autoBall.setText("Use Safari Balls in Auto Ball");
+        autoBall.setText(I18n.t("event_safari_auto"));
         autoBall.setTextSize(15);
         autoBall.setChecked(EventSettings.wildAutoBallSafari(activity));
         content.addView(autoBall);
         TextView autoHelp = new TextView(context);
-        autoHelp.setText("Applies while Auto Ball is enabled.");
+        autoHelp.setText(I18n.t("event_safari_auto_help"));
         autoHelp.setTextSize(13);
         content.addView(autoHelp);
 
@@ -122,12 +123,12 @@ public final class EventPanel {
         ScrollView scroller = new ScrollView(context);
         scroller.addView(content);
 
-        AlertDialog dialog = dev.pgrazor.Theme.builder(context).setTitle("Go Wild November 2026")
-            .setView(scroller).setNegativeButton("Close", null).create();
+        AlertDialog dialog = dev.pgrazor.Theme.builder(context).setTitle(I18n.t("event_go_wild"))
+            .setView(scroller).setNegativeButton(I18n.t("close"), null).create();
         vgp.setOnCheckedChangeListener((button, checked) -> {
             if (checked == EventSettings.wildVgpSafari(activity)) return;
             if (!EventSettings.setWildVgpSafari(activity, checked)) {
-                status.setText("Couldn't save that change. Please try again.");
+                status.setText(I18n.t("event_save_failed"));
                 button.setChecked(EventSettings.wildVgpSafari(activity));
                 return;
             }
@@ -137,7 +138,7 @@ public final class EventPanel {
         autoBall.setOnCheckedChangeListener((button, checked) -> {
             if (checked == EventSettings.wildAutoBallSafari(activity)) return;
             if (!EventSettings.setWildAutoBallSafari(activity, checked)) {
-                status.setText("Couldn't save that change. Please try again.");
+                status.setText(I18n.t("event_save_failed"));
                 button.setChecked(EventSettings.wildAutoBallSafari(activity));
                 return;
             }

@@ -46,33 +46,33 @@ public final class LogActivity extends Activity {
             settingsBackup=new SettingsBackup(this);settingsBackup.show();return;
         }
         LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL); layout.setPadding(20,48,20,20);
-        TextView heading = new TextView(this); heading.setText("PGRazor · current run"); heading.setTextSize(22); layout.addView(heading);
+        TextView heading = new TextView(this); heading.setText(I18n.t("log_title")); heading.setTextSize(22); layout.addView(heading);
         ScrollView scroll = new ScrollView(this); text = new TextView(this); text.setTextIsSelectable(true); scroll.addView(text); layout.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        Button refresh = new Button(this); refresh.setText("Refresh log"); refresh.setOnClickListener(v -> refresh()); layout.addView(refresh);
-        TextView detail=new TextView(this);detail.setText("ZIP includes this log, feature settings and the latest multi-account raid history by account number. The settings exclude login tokens, account data and saved locations.");layout.addView(detail);
-        bundle=new Button(this);bundle.setText("Save log + settings (.zip)");layout.addView(bundle);
+        Button refresh = new Button(this); refresh.setText(I18n.t("log_refresh")); refresh.setOnClickListener(v -> refresh()); layout.addView(refresh);
+        TextView detail=new TextView(this);detail.setText(I18n.t("log_detail"));layout.addView(detail);
+        bundle=new Button(this);bundle.setText(I18n.t("log_save_zip"));layout.addView(bundle);
         bundle.setOnClickListener(v -> choose(true));
-        export = new Button(this); export.setText("Save .txt file"); layout.addView(export);
+        export = new Button(this); export.setText(I18n.t("log_save_txt")); layout.addView(export);
         export.setOnClickListener(v -> choose(false));
         saveStatus=new TextView(this);layout.addView(saveStatus);
-        back = new Button(this); back.setText("Back to controls"); back.setOnClickListener(v -> finish()); layout.addView(back);
+        back = new Button(this); back.setText(I18n.t("log_back")); back.setOnClickListener(v -> finish()); layout.addView(back);
         setContentView(layout); refresh();
     }
     private void refresh() {
         File file = Control.currentLog();
-        if(file == null) { text.setText("No log file is available. Android logcat may contain startup errors."); return; }
+        if(file == null) { text.setText(I18n.t("log_no_file")); return; }
         try (RandomAccessFile input = new RandomAccessFile(file,"r")) {
             long start = Math.max(0,input.length()-65536); input.seek(start);
             byte[] bytes = new byte[(int)(input.length()-start)]; input.readFully(bytes);
-            text.setText((start>0 ? "Showing latest 64 KiB. Export saves this run's whole log.\n" : "") + new String(bytes,StandardCharsets.UTF_8));
-        } catch(IOException error) { text.setText("Cannot read log: "+error.getMessage()); }
+            text.setText((start>0 ? I18n.t("log_tail_note") : "") + new String(bytes,StandardCharsets.UTF_8));
+        } catch(IOException error) { text.setText(I18n.format("log_read_failed",error.getMessage())); }
     }
     private static String name(File file,boolean zip) {
         return zip?file.getName().replaceFirst("\\.txt$","")+".zip":file.getName();
     }
     private void choose(boolean zip) {
         File file=Control.currentLog();
-        if(file==null){saveStatus.setText("No log is available.");return;}
+        if(file==null){saveStatus.setText(I18n.t("log_no_log"));return;}
         exportFile=file;
         DocumentExport.choose(this,zip?41:40,name(file,zip),zip?"application/zip":"text/plain",
             ()->save(null,zip));
@@ -81,19 +81,19 @@ public final class LogActivity extends Activity {
         File file=pendingExport();exportFile=null;
         if(saving)return;
         saving=true;bundle.setEnabled(false);export.setEnabled(false);back.setEnabled(false);
-        saveStatus.setText("Saving and verifying…");
+        saveStatus.setText(I18n.t("log_saving_verifying"));
         new Thread(()->{
             String message;
             try {
                 if(uri==null){
-                    if(file==null)throw new IOException("No log is available.");
+                    if(file==null)throw new IOException(I18n.t("log_no_log"));
                     String filename=name(file,zip);
                     LogExport.save(this,DocumentExport.downloads(this,filename,zip?"application/zip":"text/plain"),file,zip);
                     // MediaStore may append a suffix when the same run is exported twice.
-                    message=zip?"Log and settings verified in Downloads/PGRazor.":"Log verified in Downloads/PGRazor.";
+                    message=zip?I18n.t("log_saved_downloads_zip"):I18n.t("log_saved_downloads_txt");
                 }else{
                     LogExport.save(this,uri,file,zip);
-                    message=zip?"Log and settings saved and verified.":"Log saved and verified.";
+                    message=zip?I18n.t("log_saved_zip"):I18n.t("log_saved_txt");
                 }
             }catch(IOException e){message=DocumentExport.failure(e,uri!=null);}
             final String result=message;

@@ -92,7 +92,7 @@ class PokemonCategoriesTests(unittest.TestCase):
     def test_java_filter_contract(self):
         compiler, runtime = java_tools()
         with tempfile.TemporaryDirectory(prefix='pgrazor-categories-') as work:
-            sources = [ROOT/'src/dev/pgrazor/PokemonCategories.java',
+            sources = [ROOT/'src/dev/pgrazor/I18n.java', ROOT/'src/dev/pgrazor/PokemonCategories.java',
                        ROOT/'src/dev/pgrazor/SmartCatchPreferences.java', ROOT/'src/dev/pgrazor/BerryPriority.java', ROOT/'test/PokemonCategoriesTest.java']
             result = subprocess.run([str(compiler), '-encoding', 'UTF-8', '-d', work, *map(str, sources)],
                                     capture_output=True, text=True, timeout=30)

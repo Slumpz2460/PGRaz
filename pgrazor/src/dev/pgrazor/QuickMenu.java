@@ -46,8 +46,18 @@ public final class QuickMenu {
 
     // Append-only order: persisted visibility bits must not follow icon IDs (some are shared).
     static final String[] CUSTOMIZABLE = {"Map", "Walking speed", "Autowalk", "In-game Routes", "Feeds", "Favorites", "Hotspots", "Teleport", "Switch account", "Events", "Automation", "Research", "Hide overlay", "Auto throw", "Game map tap", "Send & Open Gifts", "Autopilot: shinies only", "Transfer catches", "Mini window"};
+    private static final String[] CUSTOMIZABLE_KEYS = {"qm_entry_map", "qm_entry_walk_speed", "qm_entry_autowalk", "qm_entry_routes", "qm_entry_feeds", "qm_entry_favorites", "qm_entry_hotspots", "qm_entry_teleport", "qm_entry_accounts", "qm_entry_events", "qm_entry_automation", "qm_entry_research", "qm_entry_hide", "qm_entry_auto_throw", "qm_entry_map_tap", "qm_entry_gifts", "qm_entry_shiny_only", "qm_entry_transfer", "qm_entry_pip"};
     private static final int AUTO_THROW_BIT = 8192, MAP_TAP_BIT = 16384, GIFTS_BIT = 32768, SHINY_ONLY_BIT = 65536, AUTO_TRANSFER_BIT = 131072, PIP_BIT = 262144;
-    private static final String[] MAP_TAP_LABELS = {"Off", "Walk", "Teleport", "Walk / double tap teleport"};
+    private static final String[] MAP_TAP_KEYS = {"off", "map_tap_walk", "map_tap_teleport", "map_tap_walk_teleport"};
+
+    /** Localized name of a customisable entry (CUSTOMIZABLE stays the stable internal index list). */
+    static String entryLabel(int index) {
+        return I18n.t(CUSTOMIZABLE_KEYS[Math.max(0, Math.min(CUSTOMIZABLE_KEYS.length - 1, index))]);
+    }
+
+    static String mapTapLabel(int mode) {
+        return I18n.t(MAP_TAP_KEYS[Math.max(0, Math.min(MAP_TAP_KEYS.length - 1, mode))]);
+    }
     private final List<View> rows = new ArrayList<>();
     private final List<Integer> visibilityBits = new ArrayList<>();
     private int appliedHidden = -1;
@@ -69,6 +79,7 @@ public final class QuickMenu {
     private boolean copyingBackdrop;
     private TextView walkLabel, autoThrowLabel, mapTapLabel, shinyOnlyLabel, autoTransferLabel;
     private final List<TextView> rowLabels = new ArrayList<>();
+    private final List<String> rowLabelKeys = new ArrayList<>();
     private final List<MenuIcon> rowIcons = new ArrayList<>();
     private final List<Boolean> rowEnabled = new ArrayList<>();
     private static final int CARD_WIDTH = 208;
@@ -101,41 +112,41 @@ public final class QuickMenu {
         card.setDividerDrawable(SettingsUi.hairline(activity));
         card.setDividerPadding(dp(12));
         // Rows are made in entry-ID order (CUSTOMIZABLE), then placed by the saved order in arrange().
-        row(MAP, "Map", true, listener::onMap, 1);
-        LinearLayout walkRow = (LinearLayout) row(WALK, "Walk", true, this::onWalk, 2); walkLabel = (TextView) walkRow.getChildAt(2);
-        row(AUTOWALK, "Autowalk", true, listener::onAutoWalk, 4);
-        row(ROUTES, "In-game Routes", true, listener::onGameRoutes, 8);
-        row(FEEDS, "Feeds", true, listener::onFeeds, 16);
-        row(FAVORITES, "Favorites", true, listener::onFavorites, 32);
-        row(MenuIcon.HOTSPOTS, "Hotspots", true, listener::onHotspots, 64);
-        row(TELEPORT, "Teleport", true, listener::onTeleport, 128);
-        row(ACCOUNTS, "Switch account", true, listener::onAccounts, 256);
-        row(EVENTS, "Events", true, () -> dev.pgrazor.events.EventPanel.showSelector(activity, Control.darkTheme()), 512);
-        row(AUTOMATION, "Automation", true, () -> AutomationPanel.show(activity), 1024);
-        row(RESEARCH, "Research", true, () -> ResearchSettings.show(activity), 2048);
-        row(HIDE, "Hide overlay", true, listener::onHideOverlays, 4096);
-        LinearLayout throwRow = (LinearLayout) row(MenuIcon.CATCH, "Auto throw", true, () -> {
+        row(MAP, "qm_entry_map", true, listener::onMap, 1);
+        LinearLayout walkRow = (LinearLayout) row(WALK, "qm_row_walk", true, this::onWalk, 2); walkLabel = (TextView) walkRow.getChildAt(2);
+        row(AUTOWALK, "qm_entry_autowalk", true, listener::onAutoWalk, 4);
+        row(ROUTES, "qm_entry_routes", true, listener::onGameRoutes, 8);
+        row(FEEDS, "qm_entry_feeds", true, listener::onFeeds, 16);
+        row(FAVORITES, "qm_entry_favorites", true, listener::onFavorites, 32);
+        row(MenuIcon.HOTSPOTS, "qm_entry_hotspots", true, listener::onHotspots, 64);
+        row(TELEPORT, "qm_entry_teleport", true, listener::onTeleport, 128);
+        row(ACCOUNTS, "qm_entry_accounts", true, listener::onAccounts, 256);
+        row(EVENTS, "qm_entry_events", true, () -> dev.pgrazor.events.EventPanel.showSelector(activity, Control.darkTheme()), 512);
+        row(AUTOMATION, "qm_entry_automation", true, () -> AutomationPanel.show(activity), 1024);
+        row(RESEARCH, "qm_entry_research", true, () -> ResearchSettings.show(activity), 2048);
+        row(HIDE, "qm_entry_hide", true, listener::onHideOverlays, 4096);
+        LinearLayout throwRow = (LinearLayout) row(MenuIcon.CATCH, "qm_entry_auto_throw", true, () -> {
             Control.setAutoThrow(!Control.autoThrow()); updateControls();
         }, AUTO_THROW_BIT);
         autoThrowLabel = (TextView) throwRow.getChildAt(1);
-        LinearLayout tapRow = (LinearLayout) row(MenuIcon.MAP_TAP, "Game map tap", true, () -> {
-            Control.setMapTapMode((Control.mapTapMode()+1)%MAP_TAP_LABELS.length); updateControls();
+        LinearLayout tapRow = (LinearLayout) row(MenuIcon.MAP_TAP, "qm_entry_map_tap", true, () -> {
+            Control.setMapTapMode((Control.mapTapMode()+1)%MAP_TAP_KEYS.length); updateControls();
         }, MAP_TAP_BIT);
         mapTapLabel = (TextView) tapRow.getChildAt(1);
-        row(MenuIcon.BOX, "Send & Open Gifts", true, () -> GiftBatchDialog.show(activity), GIFTS_BIT);
+        row(MenuIcon.BOX, "qm_entry_gifts", true, () -> GiftBatchDialog.show(activity), GIFTS_BIT);
         // Autopilot's "Catch only shinies" option (no other catching reads it); it stays open like the other toggles.
-        LinearLayout shinyRow = (LinearLayout) row(MenuIcon.SHINY, "Autopilot shinies only", true, () -> {
+        LinearLayout shinyRow = (LinearLayout) row(MenuIcon.SHINY, "qm_row_shiny_only", true, () -> {
             SmartCatchSettings.setShinyOnly(!SmartCatchSettings.shinyOnly()); updateControls();
         }, SHINY_ONLY_BIT);
         shinyOnlyLabel = (TextView) shinyRow.getChildAt(1);
         // The Pokémon & Transfer "Transfer new catches" switch (not item cleanup); it stays open like the other toggles.
-        LinearLayout transferRow = (LinearLayout) row(MenuIcon.BAG, "Transfer catches", true, () -> {
+        LinearLayout transferRow = (LinearLayout) row(MenuIcon.BAG, "qm_entry_transfer", true, () -> {
             Control.setAutoTransferEnabled(!Control.autoTransferEnabled()); updateControls();
         }, AUTO_TRANSFER_BIT);
         autoTransferLabel = (TextView) transferRow.getChildAt(1);
         // The game in Android's picture-in-picture window; its expand button brings it back.
-        row(MenuIcon.PIP, "Mini window", true, () -> { hide(); PipMode.enter(activity); }, PIP_BIT);
-        row(SETTINGS, "Settings", true, listener::onSettings, 0);
+        row(MenuIcon.PIP, "qm_entry_pip", true, () -> { hide(); PipMode.enter(activity); }, PIP_BIT);
+        row(SETTINGS, "qm_row_settings", true, listener::onSettings, 0);
         arrange();
         viewport=new ScrollView(activity);viewport.setFillViewport(false);
         viewport.addView(card,new ScrollView.LayoutParams(-1,-2));
@@ -167,7 +178,7 @@ public final class QuickMenu {
         r.setGravity(Gravity.CENTER_VERTICAL); r.setMinimumHeight(dp(48)); r.setPadding(dp(12), dp(4), dp(14), dp(4));
         MenuIcon icon = new MenuIcon(activity, kind); icon.disabled = !enabled;
         r.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        TextView t = new TextView(activity); t.setText(label); t.setTextSize(14); t.setPadding(dp(12), 0, dp(8), 0);
+        TextView t = new TextView(activity); t.setText(I18n.t(label)); t.setTextSize(14); t.setPadding(dp(12), 0, dp(8), 0);
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
         if (kind == WALK) {
             TextView speed = new TextView(activity); speed.setTextSize(12); speed.setTypeface(Theme.mono()); speed.setGravity(Gravity.CENTER_VERTICAL);
@@ -178,7 +189,7 @@ public final class QuickMenu {
             r.setBackground(new RippleDrawable(ColorStateList.valueOf(Theme.rippleColor()), null, SettingsUi.rounded(activity, 0xffffffff, 8)));
             r.setOnClickListener(v -> {
                 if(requiresSpoofing(visibilityBit)&&!Control.desiredEnabled()){
-                    Toast.makeText(activity,"Turn on Location spoofing to use this.",Toast.LENGTH_SHORT).show();
+                    Toast.makeText(activity, I18n.t("qm_needs_spoofing"), Toast.LENGTH_SHORT).show();
                     return;
                 }
                 boolean closesMenu=kind!=WALK&&visibilityBit!=AUTO_THROW_BIT&&visibilityBit!=MAP_TAP_BIT&&visibilityBit!=SHINY_ONLY_BIT&&visibilityBit!=AUTO_TRANSFER_BIT;
@@ -189,7 +200,7 @@ public final class QuickMenu {
             });
         }
         rows.add(r); visibilityBits.add(visibilityBit);
-        rowIcons.add(icon); rowLabels.add(t); rowEnabled.add(enabled);
+        rowIcons.add(icon); rowLabels.add(t); rowLabelKeys.add(label); rowEnabled.add(enabled);
         return r;
     }
 
@@ -204,15 +215,23 @@ public final class QuickMenu {
     }
     private void updateWalk() {
         if (walkLabel == null) return;
-        String text = String.format(Locale.US, "%.1f km/h", Control.engine.speedKmh);
+        String text = I18n.format("speed_kmh", Control.engine.speedKmh);
         if (!text.contentEquals(walkLabel.getText())) walkLabel.setText(text);
     }
 
+    private void updateLabels() {
+        for (int i = 0; i < rowLabels.size(); i++) {
+            String text = I18n.t(rowLabelKeys.get(i));
+            if (!text.contentEquals(rowLabels.get(i).getText())) rowLabels.get(i).setText(text);
+        }
+    }
+
     private void updateControls() {
-        String throwing = "Auto throw: " + (Control.autoThrow() ? "On" : "Off");
-        String tapping = "Map tap: " + MAP_TAP_LABELS[Control.mapTapMode()];
-        String shinies = "Autopilot shinies only: " + (SmartCatchSettings.shinyOnly() ? "On" : "Off");
-        String transfer = "Transfer catches: " + (Control.autoTransferEnabled() ? "On" : "Off");
+        updateLabels();
+        String throwing = I18n.format("qm_auto_throw_state", I18n.t(Control.autoThrow() ? "on" : "off"));
+        String tapping = I18n.format("qm_map_tap_state", mapTapLabel(Control.mapTapMode()));
+        String shinies = I18n.format("qm_shinies_state", I18n.t(SmartCatchSettings.shinyOnly() ? "on" : "off"));
+        String transfer = I18n.format("qm_transfer_state", I18n.t(Control.autoTransferEnabled() ? "on" : "off"));
         boolean changed = !throwing.contentEquals(autoThrowLabel.getText()) || !tapping.contentEquals(mapTapLabel.getText()) || !shinies.contentEquals(shinyOnlyLabel.getText())
             || !transfer.contentEquals(autoTransferLabel.getText());
         if(!transfer.contentEquals(autoTransferLabel.getText()))autoTransferLabel.setText(transfer);
@@ -235,12 +254,12 @@ public final class QuickMenu {
             else if(bit==SHINY_ONLY_BIT)icon.setOff(!SmartCatchSettings.shinyOnly());
             else if(bit==AUTO_TRANSFER_BIT)icon.setOff(!Control.autoTransferEnabled());
             if(compact){
-                String description=bit==MAP_TAP_BIT?"Map tap, "+MAP_TAP_LABELS[Control.mapTapMode()]
-                    :bit==AUTO_THROW_BIT?"Auto throw, "+(Control.autoThrow()?"On":"Off")
-                    :bit==SHINY_ONLY_BIT?"Autopilot shinies only, "+(SmartCatchSettings.shinyOnly()?"On":"Off")
-                    :bit==AUTO_TRANSFER_BIT?"Transfer catches, "+(Control.autoTransferEnabled()?"On":"Off")
+                String description=bit==MAP_TAP_BIT?I18n.format("qm_desc_map_tap", mapTapLabel(Control.mapTapMode()))
+                    :bit==AUTO_THROW_BIT?I18n.format("qm_desc_auto_throw", I18n.t(Control.autoThrow()?"on":"off"))
+                    :bit==SHINY_ONLY_BIT?I18n.format("qm_desc_shinies", I18n.t(SmartCatchSettings.shinyOnly()?"on":"off"))
+                    :bit==AUTO_TRANSFER_BIT?I18n.format("qm_desc_transfer", I18n.t(Control.autoTransferEnabled()?"on":"off"))
                     :rowLabels.get(i).getText().toString();
-                String spoken=blocked?description+". Turn on Location spoofing to use this.":description;
+                String spoken=blocked?I18n.format("qm_desc_blocked",description):description;
                 if(!spoken.contentEquals(row.getContentDescription()))row.setContentDescription(spoken);
             }
         }

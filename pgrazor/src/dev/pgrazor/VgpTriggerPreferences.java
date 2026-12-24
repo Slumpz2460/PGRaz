@@ -19,9 +19,23 @@ public final class VgpTriggerPreferences {
     static final String[] METRIC_KEYS = {"Encounters", "Catches", "Stops"};
     static final String[] WINDOW_NAMES = {"1 h", "24 h", "7 d"};
     static final String[] WINDOW_KEYS = {"Hour", "Day", "Week"};
+    private static final String[] METRIC_I18N = {"vgp_metric_encounters", "vgp_metric_catches", "vgp_metric_stops"};
+    private static final String[] WINDOW_I18N = {"vgp_window_hour", "vgp_window_day", "vgp_window_week"};
+    /** Localized metric name for display ("Encounters", "Catches", "PokéStops spun"). */
+    static String metricLabel(int metric) {
+        return I18n.t(METRIC_I18N[Math.max(0, Math.min(METRICS - 1, metric))]);
+    }
+    /** Localized window name for display ("1 h", "24 h", "7 d"). */
+    static String windowLabel(int window) {
+        return I18n.t(WINDOW_I18N[Math.max(0, Math.min(WINDOWS - 1, window))]);
+    }
     private static final String[] LEGACY_KEYS = {"vgpTriggerMetric", "vgpTriggerWindow", "vgpTriggerOff", "vgpTriggerOn"};
     private static final String[] NOUNS = {"encounters", "catches", "PokéStops spun"}, NOUN = {"encounter", "catch", "PokéStop spun"};
     private static final String[] SPANS = {"the last hour", "the last 24 h", "the last 7 d"}, SHORT_SPANS = {"1 h", "24 h", "7 d"};
+    private static final String[] NOUN_I18N_ONE = {"vgp_noun_encounter_one", "vgp_noun_catch_one", "vgp_noun_stop_one"};
+    private static final String[] NOUN_I18N_MANY = {"vgp_noun_encounter_many", "vgp_noun_catch_many", "vgp_noun_stop_many"};
+    private static final String[] SPAN_I18N = {"vgp_span_hour_long", "vgp_span_day_long", "vgp_span_week_long"};
+    private static final String[] LIMIT_NOUN_I18N = {"vgp_limit_encounter", "vgp_limit_catch", "vgp_limit_stop"};
     private boolean enabled;
     private final boolean[][] metricEnabled = new boolean[METRICS][WINDOWS];
     private final int[][] off = new int[METRICS][WINDOWS];
@@ -105,16 +119,16 @@ public final class VgpTriggerPreferences {
     /** Sets one value (e.g. "Enabled", "EncountersDayEnabled", "StopsWeekOff", "CatchesHourOn").
      *  Lowering an off value below its on value lowers the on value with it; an on value above off is refused. */
     public synchronized void set(String suffix, String value) {
-        if (suffix == null || value == null) throw new IllegalArgumentException("Setting key and value are required.");
+        if (suffix == null || value == null) throw new IllegalArgumentException(I18n.t("vgp_err_key_value"));
         Properties p = new Properties(); write(p);
-        if (!p.containsKey("vgpTrigger" + suffix)) throw new IllegalArgumentException("Unknown trigger setting " + suffix);
+        if (!p.containsKey("vgpTrigger" + suffix)) throw new IllegalArgumentException(I18n.format("vgp_err_unknown_setting", suffix));
         String v = value.trim();
         if (suffix.endsWith("On")) {
             String prefix = suffix.substring(0, suffix.length() - 2);
             int currentOff = number(p, prefix + "Off", 1000, 1, MAX);
             try {
                 if (Integer.parseInt(v) > currentOff) {
-                    throw new IllegalArgumentException("Enter a number no higher than the off value (" + currentOff + ").");
+                    throw new IllegalArgumentException(I18n.format("vgp_err_on_le_off", currentOff));
                 }
             } catch (NumberFormatException ignored) {}
         }
@@ -122,19 +136,19 @@ public final class VgpTriggerPreferences {
         VgpTriggerPreferences candidate = new VgpTriggerPreferences(); candidate.read(p);
         Properties normalized = new Properties(); candidate.write(normalized);
         if (!v.equals(normalized.getProperty("vgpTrigger" + suffix))) {
-            if (suffix.endsWith("Off")) throw new IllegalArgumentException("Enter a whole number from 1 to " + MAX + ".");
+            if (suffix.endsWith("Off")) throw new IllegalArgumentException(I18n.format("vgp_err_off_range", MAX));
             if (suffix.endsWith("On")) {
                 String prefix = suffix.substring(0, suffix.length() - 2);
                 int currentOff = number(p, prefix + "Off", 1000, 1, MAX);
-                throw new IllegalArgumentException("Enter a whole number from 0 to " + currentOff + ".");
+                throw new IllegalArgumentException(I18n.format("vgp_err_on_range", currentOff));
             }
-            throw new IllegalArgumentException("Invalid trigger " + suffix);
+            throw new IllegalArgumentException(I18n.format("vgp_err_invalid_suffix", suffix));
         }
         read(normalized);
     }
     public synchronized void set(int metric, int window, String field, String value) {
         if (metric < 0 || metric >= METRICS || window < 0 || window >= WINDOWS || field == null) {
-            throw new IllegalArgumentException("Unknown trigger metric or window");
+            throw new IllegalArgumentException(I18n.t("vgp_err_unknown_metric_window"));
         }
         set(METRIC_KEYS[metric] + WINDOW_KEYS[window] + field, value);
     }
@@ -168,13 +182,20 @@ public final class VgpTriggerPreferences {
     public synchronized boolean holds(int metric, int window, boolean held, long count) {
         return metricEnabled(metric, window) && count >= (held ? on[metric][window] : off[metric][window]);
     }
-    private String counted(int metric, long count) { return String.format(Locale.US, "%,d %s", count, (count == 1 ? NOUN : NOUNS)[metric]); }
+    private static String noun(int metric, long count) {
+        return I18n.t((count == 1 ? NOUN_I18N_ONE : NOUN_I18N_MANY)[metric]);
+    }
     /** "1,000 encounters in the last 24 h". */
-    public synchronized String describe(int metric, int window, long count) { return counted(metric, count) + " in " + SPANS[window]; }
-    private static final String[] LIMIT_NOUNS = {"encounter", "catch", "PokéStop"};
+    public synchronized String describe(int metric, int window, long count) {
+        return I18n.format("vgp_desc", count, noun(metric, count), I18n.t(SPAN_I18N[window]));
+    }
+    /** The reason without the pause prefix: "24 h encounter limit". */
+    public synchronized String heldReason(int metric, int window, long count) {
+        return I18n.format("vgp_held_reason", windowLabel(window), I18n.t(LIMIT_NOUN_I18N[metric]));
+    }
     /** The VGP status while held off, short enough for the two-line overlay: "Paused: 24 h encounter limit". The counts stay in the log and Settings. */
     public synchronized String heldStatus(int metric, int window, long count) {
-        return "Paused: " + SHORT_SPANS[window] + " " + LIMIT_NOUNS[metric] + " limit";
+        return I18n.format("vgp_held_status", heldReason(metric, window, count));
     }
 
     /**
@@ -187,7 +208,7 @@ public final class VgpTriggerPreferences {
         private boolean held, stale;
         private int triggeredMetric = -1, triggeredWindow = -1, lanes;
         private long triggeredCount = -1;
-        private String status = "";
+        private String status = "", reason = "";
 
         public HoldTracker() { reset(); }
 
@@ -205,6 +226,7 @@ public final class VgpTriggerPreferences {
             triggeredWindow = -1;
             triggeredCount = -1;
             status = "";
+            reason = "";
         }
 
         public synchronized boolean evaluate(VgpTriggerPreferences prefs, boolean vgpPlusEnabled, long[][] counts, boolean[] fresh) {
@@ -253,13 +275,16 @@ public final class VgpTriggerPreferences {
             triggeredCount = hitCount;
             if (hitMetric >= 0) {
                 held = true;
-                status = prefs.heldStatus(hitMetric, hitWindow, hitCount);
+                reason = prefs.heldReason(hitMetric, hitWindow, hitCount);
+                status = I18n.format("vgp_held_status", reason);
             } else if (anyStale) {
                 held = true;
-                status = "Paused: waiting for the game's counts";
+                reason = I18n.t("vgp_waiting_counts_reason");
+                status = I18n.format("vgp_held_status", reason);
             } else {
                 held = false;
                 status = "";
+                reason = "";
             }
             return held;
         }
@@ -272,5 +297,7 @@ public final class VgpTriggerPreferences {
         public synchronized int triggeredWindow() { return triggeredWindow; }
         public synchronized long triggeredCount() { return triggeredCount; }
         public synchronized String status() { return held ? status : ""; }
+        /** The held reason without the pause prefix ("24 h encounter limit"). */
+        public synchronized String reason() { return held ? reason : ""; }
     }
 }

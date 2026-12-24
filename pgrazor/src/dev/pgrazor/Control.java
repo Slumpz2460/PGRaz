@@ -51,15 +51,15 @@ public final class Control {
         GiftBatchSettings.reset();Friends.reset();Trade.reset();AccountSwitcher.reset();
         EzDailies.reset();
         BatchPurifySettings.reset();autoPurifyStatus="";
-        gameRoutes.stop("Account switch"); gameRoutesPlanning=false; gameRoutes.setPlanning(false); autoWalkPlanning=false;
+        gameRoutes.stop(I18n.t("ctl_routes_account_switch")); gameRoutesPlanning=false; gameRoutes.setPlanning(false); autoWalkPlanning=false;
         vgp.suspend();
         mapTapEpoch++; invalidateQuickBallOutcome();
         engine.stop(); saveState();
-        if(stateWriteFailed)throw new IOException("Location save did not finish");
+        if(stateWriteFailed)throw new IOException(I18n.t("ctl_location_save_incomplete"));
     }
     static void flushAccountWrites() throws IOException {
         saveState();
-        if(stateWriteFailed)throw new IOException("Location save did not finish");
+        if(stateWriteFailed)throw new IOException(I18n.t("ctl_location_save_incomplete"));
         flushSettings(2500); Cooldown.flush();
     }
     public static boolean adventureSyncDismissAllowed() {
@@ -96,7 +96,7 @@ public final class Control {
         engine, SystemClock::elapsedRealtime, System::currentTimeMillis, Control::mateoEnabled);
     private static volatile boolean gameRoutesPlanning;
     private static String gameRoutesLastStatus="";
-    private static volatile String gameRoutesReadiness="Waiting for Route support";
+    private static volatile String gameRoutesReadiness=I18n.t("ctl_routes_waiting");
     public static void setGameRoutesPlanning(boolean open) { gameRoutesPlanning=open; gameRoutes.setPlanning(open); }
     public static boolean gameRoutesReady() { return gameRoutes.ready(); }
     public static boolean gameRoutesRunning() { return gameRoutes.running(); }
@@ -108,22 +108,22 @@ public final class Control {
     public static String gameRoutesCommand() { return gameRoutes.command(); }
     public static boolean gameRoutesAllowed() { return hostLive() && desiredEnabled && (gameRoutesPlanning || gameRoutes.running()); }
     public static void setGameRoutesReady(boolean value,String reason) {
-        gameRoutesReadiness=reason==null||reason.isEmpty()?"Waiting for Route support":reason;
+        gameRoutesReadiness=reason==null||reason.isEmpty()?I18n.t("ctl_routes_waiting"):reason;
         gameRoutes.setReady(value);
     }
     public static void setGameRoutesSnapshot(String value) { gameRoutes.acceptSnapshot(value); }
     public static void gameRoutesAction(String value) { gameRoutes.acceptAction(value); }
     public static void startGameRoutes(int count) {
-        if(!hostLive()||!canEnable())throw new IllegalArgumentException("Location adapter is not ready");
+        if(!hostLive()||!canEnable())throw new IllegalArgumentException(I18n.t("location_not_ready"));
         gameRoutes.start(count); saveState();
     }
-    public static void stopGameRoutes() { gameRoutes.stop("Stopped"); saveState(); }
+    public static void stopGameRoutes() { gameRoutes.stop(I18n.t("ctl_routes_stopped")); saveState(); }
     public static void tickGameRoutes() {
         gameRoutes.tick(hostLive()&&canEnable());
         String status=gameRoutes.status();
         if(!status.equals(gameRoutesLastStatus)){gameRoutesLastStatus=status;event("game-routes",status);}
     }
-    public static volatile String connection = "PREVIEW - game not connected";
+    public static volatile String connection = I18n.t("ctl_connection_preview");
     public static volatile long latitudeReads, longitudeReads;
     private static PrintWriter log;
     private static File logFile;
@@ -156,7 +156,7 @@ public final class Control {
     private static volatile int transferKeepIv=TRANSFER_KEEP_IV_DEFAULT;
     /** Auto transfer keeps every catch at or above this level (1..50); 0 is off. */
     private static volatile int transferKeepLevel;
-    private static volatile String transferStatus="Waiting for transfer support";
+    private static volatile String transferStatus=I18n.t("ctl_transfer_waiting");
     // Custom keep list (canonical, sorted/de-duplicated positive dex IDs) plus the persistent Keep All
     // overlay. Keep All holds every catch regardless of the other rules; the keep list protects the
     // listed species. Both persist; Keep All active state is a normal saved preference (unlike VGP).
@@ -202,10 +202,10 @@ public final class Control {
     private static volatile double spawnOriginal,spawnEffective;
     public static void setSpawnRange(double original,double effective){if(!spawnBooster||!spawnAllowed()||!Double.isFinite(original)||!Double.isFinite(effective)||original<=0||effective<original)return;spawnOriginal=original;spawnEffective=effective;spawnRangeAt=SystemClock.elapsedRealtime();}
     public static String spawnStatus(){
-        if(!spawnBooster)return "Off";
-        if(!spawnAllowed())return "Waiting for map support";
-        if(spawnRangeAt==0||SystemClock.elapsedRealtime()-spawnRangeAt>5000)return "Waiting for a range check; move a few steps on the map";
-        return String.format(java.util.Locale.US,"Range check: %.0f to %.0f m (local)",spawnOriginal,spawnEffective);
+        if(!spawnBooster)return I18n.t("off");
+        if(!spawnAllowed())return I18n.t("ctl_spawn_map_waiting");
+        if(spawnRangeAt==0||SystemClock.elapsedRealtime()-spawnRangeAt>5000)return I18n.t("ctl_spawn_range_waiting");
+        return I18n.format("ctl_spawn_range_check",spawnOriginal,spawnEffective);
     }
     public static boolean spawnBooster(){return spawnBooster;}
     public static void setSpawnBooster(boolean enabled){spawnRangeAt=0;spawnBooster=enabled;saveSettings();}
@@ -213,7 +213,7 @@ public final class Control {
     public static boolean spawnAllowed(){return spawnReady&&quickSummaryReady()&&hostLive();}
     private static volatile int giftOptions;
     private static volatile boolean giftsReady;
-    private static volatile String giftStatus="Waiting for gift support";
+    private static volatile String giftStatus=I18n.t("ctl_gift_waiting");
     public static int giftOptions(){return giftOptions;}
     // The same preference applies to the friend screen, Send & Open Gifts and EZ Dailies.
     public static boolean giftStickers(){return (giftOptions&4)!=0;}
@@ -305,7 +305,7 @@ public final class Control {
     public static boolean vgpAllowed(){if(!locationKnown())return false;guardVgpCooldown();return vgpEnabled&&vgpReady&&itemAccessAllowed()&&!ShundoSniper.active()&&!AutoRaid.running()&&!AutoRocket.pausesVgp()&&!AutoMax.pausesVgp()&&!AutoGym.pausesVgp()&&!StampRally.pausesVgp()&&!vgpTriggerHoldsAll();}  // Shiny Sniper pauses VGP+; walking Auto Rocket and Auto Max run it between stops; the VGP+ auto off trigger holds it off
     public static void vgpResult(String action,boolean success){vgp.result(action,success);}
     private static volatile boolean autoIncubate, incubateLongest, incubatorReady;
-    private static volatile String incubatorStatus="Waiting for incubation support";
+    private static volatile String incubatorStatus=I18n.t("ctl_incubator_waiting");
     public static boolean autoIncubate(){return autoIncubate;}
     public static boolean incubateLongest(){return incubateLongest;}
     public static void setAutoIncubate(boolean v){autoIncubate=v;saveSettings();}
@@ -318,7 +318,7 @@ public final class Control {
     private static volatile int buddyBerry;
     private static volatile boolean buddyReady;
     private static volatile long buddyMapSample;
-    private static volatile String buddyStatus="Waiting for buddy support";
+    private static volatile String buddyStatus=I18n.t("ctl_buddy_waiting");
     public static int buddyBerry(){return buddyBerry;}
     public static void setBuddyBerry(int id){if(id!=0&&id!=701&&id!=703&&id!=705&&id!=706&&id!=707)return;buddyBerry=id;saveSettings();}
     public static void setBuddyReady(boolean ready,String status){buddyReady=ready;buddyStatus=status;}
@@ -449,7 +449,7 @@ public final class Control {
     public static int berryCount(int id){String c=itemCatalog;CatalogCounts counted=catalogCounts;if(counted.catalog!=c)catalogCounts=counted=new CatalogCounts(c);Integer n=counted.counts.get(id);return n==null?0:n;}
     private static volatile int battleOptions;
     private static volatile boolean battlesReady;
-    private static volatile String battleStatus="Waiting for battle support";
+    private static volatile String battleStatus=I18n.t("ctl_battle_waiting");
     /** What the game uses: the Dynamax auto attacks are on while Auto Max runs, else the user's choice. */
     public static int battleOptions(){return battleOptions|(AutoMax.running()?AutoMax.BATTLE_OPTIONS:0)|(AutoGym.running()?AutoGym.BATTLE_OPTIONS:0);}
     /** The user's own battle choices, for the settings screen. */
@@ -474,7 +474,7 @@ public final class Control {
     public static void setRaidPremiumCatch(boolean enabled){raidPremiumCatch=enabled;saveSettings();event("raid-premium-catch",enabled?"ON":"OFF");}
     private static volatile int rocketOptions;
     private static volatile boolean rocketReady;
-    private static volatile String rocketStatus="Waiting for battle support";
+    private static volatile String rocketStatus=I18n.t("ctl_battle_waiting");
     /** What the game uses: every Rocket attack while Auto Rocket runs, else the user's choice. */
     // Auto Rocket turns every Rocket battle option on; a Team Leader training step (EZ Button Dailies)
     // turns on the charged-attack minigame help (bit 2) for its battle.
@@ -487,7 +487,7 @@ public final class Control {
     public static void setRocketStatus(String status){rocketStatus=status;}
     public static boolean rocketAllowed(){return rocketReady&&quickSummaryReady()&&hostLive();}
     private static volatile boolean itemTransferEnabled,itemTransferReady;
-    private static volatile String itemRules="",itemLimits="",itemCatalog="",itemStatus="Waiting for item bag";
+    private static volatile String itemRules="",itemLimits="",itemCatalog="",itemStatus=I18n.t("ctl_item_waiting");
     public static boolean itemTransferEnabled(){return itemTransferEnabled;}
     public static String itemRules(){return itemRules;}
     public static String itemLimits(){return itemLimits;}
@@ -515,18 +515,18 @@ public final class Control {
         TreeMap<Integer,String> rows=new TreeMap<>();
         for(String row:itemCatalog.split("\n")){String[] bits=row.split("\\|",-1);try{if(bits.length==3)rows.put(Integer.parseInt(bits[0]),bits[0]+"|"+bits[1]+"|0");}catch(NumberFormatException ignored){}}
         for(String row:value.split("\n")){String[] bits=row.split("\\|",-1);try{if(bits.length==3&&Integer.parseInt(bits[0])>0&&Integer.parseInt(bits[2])>=0)rows.put(Integer.parseInt(bits[0]),row);}catch(NumberFormatException ignored){}}
-        itemCatalog=String.join("\n",rows.values());itemStatus="Ready: "+rows.size()+" recyclable item types";
+        itemCatalog=String.join("\n",rows.values());itemStatus=I18n.format("ctl_item_ready",rows.size());
     }
     private static boolean validItemRules(String value){
         if(value==null||value.length()>30000)return false;HashSet<Integer> seen=new HashSet<>();
         for(String row:value.split(";")){if(row.isEmpty())continue;if(!row.matches("[0-9]{1,7}:[0-9]{1,6}"))return false;String[] b=row.split(":");int id=Integer.parseInt(b[0]),cap=Integer.parseInt(b[1]);if(id<=0||cap>100000||!seen.add(id))return false;}return true;
     }
     public static void saveItemRules(boolean enabled,String rules,String limits){
-        if(!validItemRules(rules)||!validItemRules(limits))throw new IllegalArgumentException("Invalid item limit");
+        if(!validItemRules(rules)||!validItemRules(limits))throw new IllegalArgumentException(I18n.t("backup_err_item_limit"));
         itemRules=rules;itemLimits=limits;itemTransferEnabled=enabled;saveSettings();event("item-rules",enabled?"Enabled":"Disabled");
     }
     private static volatile boolean quickSpinEnabled, quickSpinReady;
-    private static volatile String quickSpinStatus="Waiting for game";
+    private static volatile String quickSpinStatus=I18n.t("ctl_quick_spin_waiting");
     public static boolean quickSpinEnabled() { return quickSpinEnabled; }
     public static String quickSpinStatus() { return quickSpinStatus; }
     public static void setQuickSpinEnabled(boolean value) { quickSpinEnabled=value; saveSettings(); event("quick-spin-setting",value?"ON":"OFF"); }
@@ -562,10 +562,10 @@ public final class Control {
     // Explicit export/import block until durable; a shorter bound keeps a background flush from stalling.
     private static final long SETTINGS_FLUSH_MS = 5000, SETTINGS_BACKGROUND_FLUSH_MS = 1000;
     public static void embedded(String status) {
-        setGameRoutesReady(false,"Waiting for game");
+        setGameRoutesReady(false,I18n.t("ctl_waiting_game"));
         engine.pause(); preview = false; backendReady = false; connection = status;
-        setQuickSummaryReady(false,"Waiting for catch summary support");
-        setQuickBallReady(false,"Waiting for ball animation support");
+        setQuickSummaryReady(false,I18n.t("ctl_quick_summary_waiting"));
+        setQuickBallReady(false,I18n.t("ctl_quick_ball_waiting"));
         invalidateCameraHeading("Adapter initializing");
         cameraSampleRequest.set(false);
         cameraDiagnosticRunning = false;
@@ -578,7 +578,7 @@ public final class Control {
         synchronized(quickSummaryLock) {
             wasReady=quickSummaryReady;
             quickSummaryConfigured=configured; quickSummaryReady=false; autoTransferReady=false;
-            quickSummaryStatus=configured ? "Checking catch summary support" : "";
+            quickSummaryStatus=configured ? I18n.t("ctl_quick_summary_checking") : "";
         }
         if(wasReady)event("gameplay-readiness","component=catch-summary ready=false reason=reconfigured configured="+configured);
     }
@@ -597,7 +597,7 @@ public final class Control {
             if(!quickSummaryReady)autoTransferReady=false;
             disabled=quickSummaryEnabled && !quickSummaryReady;
 
-            String text=status==null || status.length()==0 ? (quickSummaryReady ? "Ready" : "Unavailable") : status;
+            String text=status==null || status.length()==0 ? I18n.t(quickSummaryReady ? "ctl_ready" : "ctl_unavailable") : status;
             quickSummaryStatus=quickSummaryConfigured ? text.substring(0,Math.min(text.length(),320)) : "";
         }
         if(changed)event("gameplay-readiness","component=catch-summary ready="+actual+" configured="+configured);
@@ -740,7 +740,7 @@ public final class Control {
     public static void setIvCatchEnabled(boolean enabled){ivCatchEnabled=enabled;saveSettings();event("iv-catch-overlay",enabled?"ON":"OFF");}
     public static void setIvOwnedEnabled(boolean enabled){ivOwnedEnabled=enabled;saveSettings();event("iv-owned-overlay",enabled?"ON":"OFF");}
     public static void setIvOwnedReady(boolean ready){ivOwnedReady=ready;}
-    public static String ivDisplayStatus(){return (quickBallConfigured&&ivOwnedEnabled&&!ivOwnedReady)?"Details overlay unsupported on this app version":"";}
+    public static String ivDisplayStatus(){return (quickBallConfigured&&ivOwnedEnabled&&!ivOwnedReady)?I18n.t("ctl_iv_details_unsupported"):"";}
     public static int storageIvMode(){return storageIvMode;}
     public static void setStorageIvMode(int mode){storageIvMode=mode>=0&&mode<=4?mode:0;if(storageIvMode>0)storageIvFormat=storageIvMode;saveSettings();event("storage-iv-mode",""+storageIvMode);}
     public static boolean storageIvEnabled(){return storageIvMode!=0;}
@@ -983,7 +983,7 @@ public final class Control {
     public static void configureQuickBall(boolean configured) {
         synchronized(quickBallLock) {
             quickBallConfigured=configured; quickBallReady=false; ivOwnedReady=false; setThrowReady(false);setMapTapReady(false);
-            quickBallStatus=configured ? "Checking successful ball animation support" : "";
+            quickBallStatus=configured ? I18n.t("ctl_quick_ball_checking") : "";
         }
         invalidateQuickBallOutcome();
     }
@@ -997,7 +997,7 @@ public final class Control {
             quickBallReady=quickBallConfigured && ready;
             disabled=quickBallEnabled && !quickBallReady;
             if(!quickBallReady){setThrowReady(false);setMapTapReady(false);}
-            String text=status==null || status.length()==0 ? (quickBallReady ? "Ready" : "Unavailable") : status;
+            String text=status==null || status.length()==0 ? I18n.t(quickBallReady ? "ctl_ready" : "ctl_unavailable") : status;
             quickBallStatus=quickBallConfigured ? text.substring(0,Math.min(text.length(),320)) : "";
         }
         if(!ready)invalidateQuickBallOutcome();
@@ -1103,7 +1103,7 @@ public final class Control {
     public static void configureInteractionDiagnostics(boolean configured) {
         interactionDiagnosticsConfigured=configured; interactionDiagnosticRunning=false;
         interactionTraceRequest.set(false); interactionStopRequest.set(false);
-        interactionDiagnosticStatus=configured ? "Catch/spin diagnostics: checking metadata shortly" : "";
+        interactionDiagnosticStatus=configured ? I18n.t("ctl_interaction_checking") : "";
     }
     public static boolean interactionDiagnosticsConfigured() { return interactionDiagnosticsConfigured; }
     public static boolean interactionDiagnosticsReady() { return interactionDiagnosticsConfigured && hostLive(); }
@@ -1118,7 +1118,7 @@ public final class Control {
     public static boolean requestInteractionTrace() {
         if (!interactionDiagnosticsReady() || interactionDiagnosticRunning || interactionTraceRequest.get()) return false;
         engine.stop(); saveState(); interactionStopRequest.set(false); interactionTraceRequest.set(true);
-        interactionDiagnosticStatus="Capture requested; waiting for observer";
+        interactionDiagnosticStatus=I18n.t("ctl_interaction_requested");
         event("interaction-trace-requested","Stationary capture for60s; fasterSummary="+quickSummaryEnabled());
         return true;
     }
@@ -1127,7 +1127,7 @@ public final class Control {
     public static boolean takeInteractionStopRequest() { return interactionStopRequest.getAndSet(false) || (interactionDiagnosticRunning && !interactionDiagnosticsReady()); }
     public static boolean desiredEnabled() { return desiredEnabled; }
     public static synchronized void setLocationSpoofing(boolean enabled) {
-        gameRoutes.stop("Location mode changed");
+        gameRoutes.stop(I18n.t("ctl_routes_location_mode"));
         desiredEnabled=enabled; if(!enabled){realLocation=null;realLatitude=Double.NaN;realLongitude=Double.NaN;} mapTapEpoch++; autoWalkPlanning=false;
         engine.pause(); invalidateCameraHeading("Location mode changed");
         restoreRuntime("location-setting"); saveSettings(); saveState();
@@ -1204,16 +1204,16 @@ public final class Control {
             CameraHeadingState.Sample sample=cameraHeading.sample(SystemClock.elapsedRealtime());
             if (!cameraSteeringRequested() || !sample.valid) {
                 if (cameraRelative()) stopManualMotion();
-                return "Waiting for camera; release and drag again";
+                return I18n.t("ctl_camera_steering_waiting");
             }
-            return String.format(Locale.US,"Camera heading %.0f\u00b0; up follows the view",sample.heading);
+            return I18n.format("ctl_camera_heading",sample.heading);
         }
     }
     public static void configureCameraDiagnostics(boolean configured) {
         cameraDiagnosticsConfigured = configured;
         cameraSampleRequest.set(false);
         cameraDiagnosticRunning = false;
-        cameraDiagnosticStatus = configured ? "Camera diagnostic ready" : "";
+        cameraDiagnosticStatus = configured ? I18n.t("ctl_camera_diag_ready") : "";
     }
     public static boolean cameraDiagnosticsConfigured() { return cameraDiagnosticsConfigured; }
     public static boolean cameraDiagnosticsReady() { return cameraDiagnosticsConfigured && hostLive(); }
@@ -1225,7 +1225,7 @@ public final class Control {
         if (!cameraDiagnosticsReady() || cameraSamplePending()) return false;
         if (engine.walking) event("walk-cancelled", "Camera diagnostic requested");
         engine.stop(); saveState();
-        cameraDiagnosticStatus = "Camera sample requested (10s)";
+        cameraDiagnosticStatus = I18n.t("ctl_camera_sample_requested");
         cameraSampleRequest.set(true);
         event("camera-sample-requested", "Stationary sample; desiredEnabled=" + desiredEnabled + "; location override preference unchanged");
         return true;
@@ -1236,7 +1236,7 @@ public final class Control {
     }
     public static void cameraDiagnostic(String text) {
         if (!cameraDiagnosticsConfigured) return;
-        if (text == null || text.length() == 0) text = "Camera diagnostic ready";
+        if (text == null || text.length() == 0) text = I18n.t("ctl_camera_diag_ready");
         cameraDiagnosticStatus = text.length() > 320 ? text.substring(0, 320) : text;
     }
     public static boolean canEnable() { return desiredEnabled && connected() && (preview || backendReady); }
@@ -1245,19 +1245,19 @@ public final class Control {
         invalidateCameraHeading("Adapter reconnecting");
         preview = false; backendReady = true;
         instrumented = true;
-        connection = "Java location adapter - game acceptance unverified";
+        connection = I18n.t("ctl_connection_java");
         renewLease();
         main.post(() -> restoreRuntime("backend-ready"));
     }
     public static void renewLease() {
         leaseDeadline = android.os.SystemClock.elapsedRealtime() + 8000;
         if(leaseExpired) {
-            leaseExpired=false; connection="Java location adapter - game acceptance unverified";
+            leaseExpired=false; connection=I18n.t("ctl_connection_java");
             main.post(() -> { restoreRuntime("heartbeat-restored"); event("heartbeat-restored","Saved preference restored stationary; desiredEnabled="+desiredEnabled); });
         }
     }
     public static void checkLease() {
-        if(!connected() && !leaseExpired) { leaseExpired=true; cameraSampleRequest.set(false); invalidateQuickBallOutcome(); invalidateCameraHeading("Connection lost"); engine.pause(); saveState(); connection="Adapter heartbeat late - suspended"; event("heartbeat-expired","Runtime suspended; saved enabled preference unchanged"); }
+        if(!connected() && !leaseExpired) { leaseExpired=true; cameraSampleRequest.set(false); invalidateQuickBallOutcome(); invalidateCameraHeading("Connection lost"); engine.pause(); saveState(); connection=I18n.t("ctl_connection_heartbeat"); event("heartbeat-expired","Runtime suspended; saved enabled preference unchanged"); }
     }
     public static boolean connected() { return !instrumented || android.os.SystemClock.elapsedRealtime() <= leaseDeadline; }
     /** Shared host gate: foreground, with a ready backend whose connection lease is still live. */
@@ -1332,14 +1332,14 @@ public final class Control {
     }
     public static void disconnect() {
         engine.pause(); backendReady = false;
-        setQuickSummaryReady(false,"Catch summary support disconnected");
-        setQuickBallReady(false,"Ball animation support disconnected");
+        setQuickSummaryReady(false,I18n.t("ctl_quick_summary_disconnected"));
+        setQuickBallReady(false,I18n.t("ctl_quick_ball_disconnected"));
         invalidateCameraHeading("Adapter disconnected");
         cameraSampleRequest.set(false);
         cameraDiagnosticRunning = false;
-        if (cameraDiagnosticsConfigured) cameraDiagnosticStatus = "Camera diagnostic unavailable: adapter disconnected";
+        if (cameraDiagnosticsConfigured) cameraDiagnosticStatus = I18n.t("ctl_camera_diag_unavailable");
         saveState();
-        connection = "DISCONNECTED - location override off";
+        connection = I18n.t("ctl_connection_disconnected");
         event("disconnected", "Runtime suspended; saved enabled preference unchanged");
     }
 
@@ -1359,13 +1359,13 @@ public final class Control {
         synchronized(stateLock) { StampRally.travel(session,travel,latitude,longitude); }
     }
     public static void teleport(double latitude, double longitude) {
-        gameRoutes.stop("Destination changed");
+        gameRoutes.stop(I18n.t("ctl_routes_destination"));
         engine.position(latitude, longitude); engine.stop();
         engine.enabled = foreground && canEnable();
         saveState();
     }
     public static void walkTo(double latitude, double longitude) {
-        gameRoutes.stop("Manual walking started");
+        gameRoutes.stop(I18n.t("ctl_routes_manual_walk"));
         engine.walkTo(latitude, longitude);
         if (!foreground || !canEnable()) engine.pause();
         saveState();
@@ -1373,14 +1373,14 @@ public final class Control {
     public static void walkRoute(double[][] waypoints) { walkRoute(waypoints, false); }
     /** As {@link #walkRoute(double[][])}, but a looping route repeats from its first stop; same lifecycle/save/readiness. */
     public static void walkRoute(double[][] waypoints, boolean loop) {
-        gameRoutes.stop("Another route started");
+        gameRoutes.stop(I18n.t("ctl_routes_another_route"));
         engine.walkRoute(waypoints, loop);
         if (!foreground || !canEnable()) engine.pause();
         saveState();
     }
     public static void startAutoWalk(double[][] waypoints,boolean loop) {
-        if(!foreground||!canEnable())throw new IllegalArgumentException("Location adapter is not ready");
-        gameRoutes.stop("Autowalk started");
+        if(!foreground||!canEnable())throw new IllegalArgumentException(I18n.t("location_not_ready"));
+        gameRoutes.stop(I18n.t("ctl_routes_autowalk"));
         engine.walkRoute(waypoints,loop);saveState();
         event("autowalk-started","stops="+waypoints.length+" loop="+loop+" speed="+engine.speedKmh);
     }
@@ -1391,7 +1391,7 @@ public final class Control {
     }
     public static void suspendForBackground() {
         TrainerTeam.reset();
-        gameRoutes.stop("App left foreground; check the active in-game Route before restarting");
+        gameRoutes.stop(I18n.t("ctl_routes_background"));
         gameRoutesPlanning=false;gameRoutes.setPlanning(false);
         requestInteractionStop();
         OneShotAutomation.reset();
@@ -1775,7 +1775,7 @@ public final class Control {
     }
     static Properties exportSettings() throws IOException {
         synchronized(stateLock) {
-            if(settingsFile==null)throw new IOException("Settings are not ready");
+            if(settingsFile==null)throw new IOException(I18n.t("ctl_settings_not_ready"));
             // Persist the live snapshot and wait for it so the read reflects current choices; a failed
             // write surfaces synchronously here rather than silently returning stale settings.
             settingsWriter.submit(settingsSnapshot());
@@ -1885,7 +1885,7 @@ public final class Control {
      */
     static void retargetSettings(File file) throws IOException {
         synchronized(stateLock) {
-            if(settingsFile==null)throw new IOException("Settings are not ready");
+            if(settingsFile==null)throw new IOException(I18n.t("ctl_settings_not_ready"));
             settingsWriter.flush(SETTINGS_FLUSH_MS);
             final AtomicFile next=new AtomicFile(file);
             writeSettings(next,settingsSnapshot());
@@ -1901,7 +1901,7 @@ public final class Control {
      */
     static void retargetState(File file) throws IOException {
         synchronized(stateLock) {
-            if(stateFile==null)throw new IOException("Location state is not ready");
+            if(stateFile==null)throw new IOException(I18n.t("ctl_location_state_not_ready"));
             AtomicFile next=new AtomicFile(file);
             String encoded=LocationState.capture(engine,desiredEnabled).encode();
             FileOutputStream out=null;
@@ -2042,10 +2042,10 @@ public final class Control {
             try{org.json.JSONObject o=new org.json.JSONObject(detail);String phase=o.optString("phase");
                 if("error".equals(phase))smartBattleStatus=o.optString("message","");
                 else if("ready".equals(phase))smartBattleStatus="";
-                else if("team".equals(phase))smartBattleStatus="Team set to counter "+o.optInt("foes")+(o.optInt("foes")==1?" opponent":" opponents");
-                else if("filled".equals(phase))smartBattleStatus="Filled the empty party slots";
-                else if("swapped".equals(phase))smartBattleStatus="Swapped to your best counter";
-                else if("swap-refused".equals(phase))smartBattleStatus="The game refused a swap; staying in";
+                else if("team".equals(phase))smartBattleStatus=I18n.format(o.optInt("foes")==1?"ctl_smart_team_counter_one":"ctl_smart_team_counter_many",o.optInt("foes"));
+                else if("filled".equals(phase))smartBattleStatus=I18n.t("ctl_smart_filled");
+                else if("swapped".equals(phase))smartBattleStatus=I18n.t("ctl_smart_swapped");
+                else if("swap-refused".equals(phase))smartBattleStatus=I18n.t("ctl_smart_swap_refused");
             }catch(Exception ignored){}
         }
         if("smart-heal".equals(kind)){
@@ -2053,10 +2053,10 @@ public final class Control {
                 if("error".equals(phase)||"warning".equals(phase))healStatus=o.optString("message","");
                 else if("ready".equals(phase))healStatus="";
                 else if("healed".equals(phase)){
-                    org.json.JSONArray used=o.optJSONArray("used");String[] names={"Potion","Super Potion","Hyper Potion","Max Potion","Revive","Max Revive"};
+                    org.json.JSONArray used=o.optJSONArray("used");String[] names={"ctl_item_potion","ctl_item_super_potion","ctl_item_hyper_potion","ctl_item_max_potion","ctl_item_revive","ctl_item_max_revive"};
                     StringBuilder sb=new StringBuilder();
-                    for(int i=0;used!=null&&i<names.length&&i<used.length();i++){int n=used.optInt(i);if(n>0)sb.append(sb.length()==0?"":", ").append(n).append(' ').append(names[i]);}
-                    healStatus=sb.length()==0?"":"Used this session: "+sb;
+                    for(int i=0;used!=null&&i<names.length&&i<used.length();i++){int n=used.optInt(i);if(n>0)sb.append(sb.length()==0?"":", ").append(n).append(' ').append(I18n.t(names[i]));}
+                    healStatus=sb.length()==0?"":I18n.format("ctl_heal_used",sb);
                 }}
             catch(Exception ignored){}
         }

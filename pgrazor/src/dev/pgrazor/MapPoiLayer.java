@@ -278,7 +278,7 @@ final class MapPoiLayer {
     }
     private String poiShortLabel(JSONObject point) {
         long now = System.currentTimeMillis();
-        if (point.optLong("raidEnd") > now) { String tier = point.optString("tier", ""); return I18n.t("poi_raid") + (tier.isEmpty() ? "" : " " + tier) + (point.optBoolean("egg") ? " (egg)" : ""); }
+        if (point.optLong("raidEnd") > now) { String tier = point.optString("tier", ""); return I18n.t("poi_raid") + (tier.isEmpty() ? "" : " " + tier) + (point.optBoolean("egg") ? I18n.t("mapoi_egg_suffix") : ""); }
         if ("stop".equals(point.optString("kind"))) { String rocket = rocketName(point, now); return rocket == null ? I18n.t("poi_pokestop") : I18n.format("poi_rocket", rocket); }
         String team = point.optString("team", ""); return team.isEmpty() ? I18n.t("poi_gym") : I18n.format("poi_team", team);
     }
@@ -328,8 +328,8 @@ final class MapPoiLayer {
     }
     private static String poiTitle(JSONObject point) {
         long now = System.currentTimeMillis();
-        if (point.optLong("raidEnd") > now) return "Raid";
-        return "stop".equals(point.optString("kind")) ? "PokéStop" : "Gym";
+        if (point.optLong("raidEnd") > now) return I18n.t("poi_raid");
+        return "stop".equals(point.optString("kind")) ? I18n.t("poi_pokestop") : I18n.t("poi_gym");
     }
     /** Read-only; never changes the selected destination. "Unknown"/"unavailable" stay explicit. */
     private String poiDetailsText(JSONObject p, boolean gone) {
@@ -339,37 +339,37 @@ final class MapPoiLayer {
         long now = System.currentTimeMillis();
         boolean stop = "stop".equals(p.optString("kind"));
         if (stop) {
-            sb.append("PokéStop loaded nearby by the game.\n");
+            sb.append(I18n.t("mapoi_stop_loaded")).append('\n');
             int lure = Theme.lureIndex(p.optInt("lure", 0));
-            if (lure >= 0) sb.append('\n').append(Theme.LURE_NAMES[lure]).append(" active\n");
+            if (lure >= 0) sb.append('\n').append(I18n.format("mapoi_lure_active", Theme.lureName(lure))).append('\n');
             String rocket = rocketName(p, now);
-            if (rocket != null) sb.append("\nTeam GO Rocket ").append(rocket).append(" — ends in ").append(countdown(p.optLong("incidentEnd") - now)).append('\n');
+            if (rocket != null) sb.append('\n').append(I18n.format("mapoi_rocket_ends", rocket, countdown(p.optLong("incidentEnd") - now))).append('\n');
         }
         else {
             String team = p.optString("team", "");
-            sb.append("Team: ").append(team.isEmpty() ? "Unknown" : team).append('\n');
+            sb.append(I18n.format("mapoi_team", team.isEmpty() ? I18n.t("mapoi_unknown") : team)).append('\n');
             // Six defenders per gym: official Pokemon GO Help Center, Battling at Gyms (verified 2026-10-21).
             int slots = p.optInt("slots", -1);
-            if (slots >= 0 && slots <= 6) sb.append("Defenders: ").append(6 - slots).append("/6 (" + slots + " slots open)\n");
-            else sb.append("Defenders: unavailable\n");
+            if (slots >= 0 && slots <= 6) sb.append(I18n.format("mapoi_defenders_slots", 6 - slots, slots)).append('\n');
+            else sb.append(I18n.t("mapoi_defenders_unavailable")).append('\n');
         }
         if (p.optLong("raidEnd") > now) {
             sb.append('\n'); boolean egg = p.optBoolean("egg"); String tier = p.optString("tier", "");
-            sb.append("Raid tier: ").append(tier.isEmpty() ? "Unknown" : tier.replace("_", " ").replaceAll("([0-9])([A-Za-z])", "$1 $2").trim()).append('\n');
+            sb.append(I18n.format("mapoi_raid_tier", tier.isEmpty() ? I18n.t("mapoi_unknown") : tier.replace("_", " ").replaceAll("([0-9])([A-Za-z])", "$1 $2").trim())).append('\n');
             if (egg) {
                 long start = p.optLong("raidStart", 0);
-                sb.append("Egg — boss not yet revealed");
-                if (start > now) sb.append("; hatches in ").append(countdown(start - now));
+                sb.append(I18n.t("mapoi_egg_not_revealed"));
+                if (start > now) sb.append(I18n.format("mapoi_hatches_in", countdown(start - now)));
                 sb.append('\n');
             } else {
                 int boss = p.optInt("boss", 0);
                 String name = boss > 0 ? bossName(boss) : null; // base species only; forms (e.g. Mega X/Y) not inferred
-                sb.append("Boss: ").append(boss > 0 ? (name != null ? name : ("#" + boss)) : "unknown").append('\n');
+                sb.append(I18n.format("mapoi_boss", boss > 0 ? (name != null ? name : ("#" + boss)) : I18n.t("mapoi_unknown_lower"))).append('\n');
             }
-            long end = p.optLong("raidEnd", 0); if (end > now) sb.append("Ends in ").append(countdown(end - now)).append('\n');
+            long end = p.optLong("raidEnd", 0); if (end > now) sb.append(I18n.format("mapoi_ends_in", countdown(end - now))).append('\n');
         }
-        if (p.optLong("raidEnd") > 0 && p.optLong("raidEnd") <= now) sb.append("\nRaid ended.\n");
-        if (gone) sb.insert(0, "Last known data - no fresh nearby snapshot.\n\n");
+        if (p.optLong("raidEnd") > 0 && p.optLong("raidEnd") <= now) sb.append('\n').append(I18n.t("mapoi_raid_ended")).append('\n');
+        if (gone) sb.insert(0, I18n.t("mapoi_last_known") + "\n\n");
         return sb.toString().trim();
     }
     /** "Grunt", "Leader" or "Giovanni" for a stop with an unexpired Team GO Rocket invasion, else null.
@@ -377,8 +377,8 @@ final class MapPoiLayer {
     private static String rocketName(JSONObject p, long now) {
         if (p.optLong("incidentEnd") <= now) return null;
         switch (p.optInt("incident", 0)) {
-            case 1: case 4: { int type = rocketType(p); return PokemonTypes.valid(type) ? PokemonTypes.name(type) + " grunt" : "Grunt"; }
-            case 2: return "Leader"; case 3: return "Giovanni"; default: return null;
+            case 1: case 4: { int type = rocketType(p); return PokemonTypes.valid(type) ? I18n.format("mapoi_grunt_type", PokemonTypes.name(type)) : I18n.t("mapoi_grunt"); }
+            case 2: return I18n.t("mapoi_leader"); case 3: return "Giovanni"; default: return null;
         }
     }
     /** A typed grunt's HoloPokemonType (1..18), else 0. */

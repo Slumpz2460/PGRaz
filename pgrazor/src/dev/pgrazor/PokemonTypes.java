@@ -11,6 +11,6 @@ final class PokemonTypes {
         0xff6f35fc, 0xff705746, 0xffd685ad};
 
     static boolean valid(int type) { return type >= 1 && type <= 18; }
-    static String name(int type) { return valid(type) ? NAMES[type] : ""; }
+    static String name(int type) { return valid(type) ? I18n.t("type_" + type) : ""; }
     static int color(int type) { return valid(type) ? COLORS[type] : COLORS[0]; }
 }

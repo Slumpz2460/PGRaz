@@ -19,22 +19,22 @@ public final class GpxRoute {
     private final double[][] points;
 
     public GpxRoute(String name, double[][] points) {
-        if (name == null) throw new IllegalArgumentException("A route needs a name.");
+        if (name == null) throw new IllegalArgumentException(I18n.t("gpxroute_needs_name"));
         name = name.trim();
-        if (name.isEmpty()) throw new IllegalArgumentException("Enter a name for this route.");
-        if (name.length() > NAME_LIMIT) throw new IllegalArgumentException("Route names can contain at most " + NAME_LIMIT + " characters.");
+        if (name.isEmpty()) throw new IllegalArgumentException(I18n.t("gpxroute_enter_name"));
+        if (name.length() > NAME_LIMIT) throw new IllegalArgumentException(I18n.format("gpxroute_name_limit", NAME_LIMIT));
         for (int i = 0; i < name.length(); i++)
-            if (Character.isISOControl(name.charAt(i))) throw new IllegalArgumentException("Use a name without line breaks or control characters.");
-        if (points == null) throw new IllegalArgumentException("A route needs points.");
-        if (points.length == 0) throw new IllegalArgumentException("A route needs at least one point.");
-        if (points.length > GpxCodec.MAX_POINTS) throw new IllegalArgumentException("Routes can contain at most " + GpxCodec.MAX_POINTS + " points.");
+            if (Character.isISOControl(name.charAt(i))) throw new IllegalArgumentException(I18n.t("gpxroute_name_control"));
+        if (points == null) throw new IllegalArgumentException(I18n.t("gpxroute_needs_points"));
+        if (points.length == 0) throw new IllegalArgumentException(I18n.t("gpxroute_needs_point"));
+        if (points.length > GpxCodec.MAX_POINTS) throw new IllegalArgumentException(I18n.format("gpxroute_point_limit", GpxCodec.MAX_POINTS));
         double[][] copy = new double[points.length][];
         for (int i = 0; i < points.length; i++) {
             double[] point = points[i];
-            if (point == null || point.length != 2) throw new IllegalArgumentException("Each point must be a [lat, lon] pair.");
+            if (point == null || point.length != 2) throw new IllegalArgumentException(I18n.t("gpxroute_bad_pair"));
             double lat = point[0], lon = point[1];
             if (!Double.isFinite(lat) || !Double.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
-                throw new IllegalArgumentException("Point " + (i + 1) + " is outside the valid coordinate range.");
+                throw new IllegalArgumentException(I18n.format("gpxroute_point_range", i + 1));
             copy[i] = new double[]{lat, lon};
         }
         this.name = name;

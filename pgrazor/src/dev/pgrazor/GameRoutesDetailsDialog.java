@@ -34,7 +34,7 @@ public final class GameRoutesDetailsDialog {
         int pad = Theme.dp(ctx, 18);
         layout.setPadding(pad, Theme.dp(ctx, 8), pad, 0);
 
-        TextView name = label(ctx, "Route run", 18);
+        TextView name = label(ctx, I18n.t("routes_run_title"), 18);
         layout.addView(name);
         TextView meta = label(ctx, "", 13);
         meta.setPadding(0, Theme.dp(ctx, 6), 0, Theme.dp(ctx, 10));
@@ -49,10 +49,10 @@ public final class GameRoutesDetailsDialog {
         layout.addView(note);
 
         AlertDialog dialog = Theme.builder(ctx)
-            .setTitle("Route run")
+            .setTitle(I18n.t("routes_run_title"))
             .setView(layout)
-            .setNegativeButton("Close", null)
-            .setNeutralButton("Stop", null)
+            .setNegativeButton(I18n.t("close"), null)
+            .setNeutralButton(I18n.t("stop"), null)
             .create();
 
         Controller controller = new Controller(activity, dialog, name, meta, path, note);
@@ -93,27 +93,26 @@ public final class GameRoutesDetailsDialog {
                 JSONObject o = new JSONObject(json == null ? "{}" : json);
                 running = o.optBoolean("running");
                 String routeName = o.optString("name", "");
-                name.setText(routeName.isEmpty() ? (running ? "Route run" : "No Route running") : routeName);
+                name.setText(routeName.isEmpty() ? (running ? I18n.t("routes_run_title") : I18n.t("routes_run_none")) : routeName);
 
                 StringBuilder sb = new StringBuilder();
                 sb.append(phaseText(o.optString("phase", "IDLE")));
                 if (o.has("name")) {
-                    sb.append("  •  ").append(o.optBoolean("reversed") ? "Reverse" : "Forward");
+                    sb.append("  •  ").append(o.optBoolean("reversed") ? I18n.t("routes_run_reverse") : I18n.t("routes_run_forward"));
                     double meters = o.optDouble("distanceMeters", 0);
                     if (meters > 0) sb.append(String.format(Locale.US, "  •  %.0f m", meters));
                 }
-                sb.append("\nCompleted ").append(o.optInt("completions"))
-                  .append(" of ").append(o.optInt("maxCompletions"));
+                sb.append('\n').append(I18n.format("routes_run_completed", o.optInt("completions"), o.optInt("maxCompletions")));
                 sb.append('\n').append(o.optString("status", ""));
                 String reward=o.optString("lastReward", "");
-                if(!reward.isEmpty())sb.append("\nLast rewards received: ").append(reward);
+                if(!reward.isEmpty())sb.append('\n').append(I18n.format("routes_status_rewards", reward));
                 meta.setText(sb.toString());
 
                 path.setData(parsePolyline(o.optJSONArray("points")), parsePoint(o.optJSONArray("currentPosition")));
-                note.setText("Green: start / Red: finish / Ring: you");
+                note.setText(I18n.t("routes_run_legend"));
             } catch (JSONException bad) {
-                name.setText("Route run");
-                meta.setText("Route details are unavailable right now.");
+                name.setText(I18n.t("routes_run_title"));
+                meta.setText(I18n.t("routes_run_unavailable"));
                 path.setData(null, null);
             }
             Button stop = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
@@ -123,7 +122,7 @@ public final class GameRoutesDetailsDialog {
         private void stop() {
             if (closed) return;
             Control.stopGameRoutes();
-            Toast.makeText(activity, "Route automation stopped.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, I18n.t("routes_stopped"), Toast.LENGTH_SHORT).show();
             poll();
         }
 
@@ -136,12 +135,12 @@ public final class GameRoutesDetailsDialog {
 
     private static String phaseText(String phase) {
         switch (phase) {
-            case "WALK_TO_START":  return "Walking to the start";
-            case "AWAIT_START":    return "Starting the Route";
-            case "TRAVERSE":       return "Walking the Route";
-            case "AWAIT_ELIGIBLE": return "Reaching the end";
-            case "AWAIT_COMPLETE": return "Completing the Route";
-            default:               return "Idle";
+            case "WALK_TO_START":  return I18n.t("routes_state_walking_start");
+            case "AWAIT_START":    return I18n.t("routes_state_starting");
+            case "TRAVERSE":       return I18n.t("routes_state_walking");
+            case "AWAIT_ELIGIBLE": return I18n.t("routes_state_reaching_end");
+            case "AWAIT_COMPLETE": return I18n.t("routes_state_completing");
+            default:               return I18n.t("routes_state_idle");
         }
     }
 

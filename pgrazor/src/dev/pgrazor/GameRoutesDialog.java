@@ -148,7 +148,7 @@ public final class GameRoutesDialog {
             for (int i = 0; i < routes.length() && i < 8; i++) {
                 JSONObject r = routes.optJSONObject(i);
                 if (r == null) continue;
-                sb.append("• ").append(r.optString("name", r.optString("id", "Route")));
+                sb.append("• ").append(r.optString("name", r.optString("id", I18n.t("routes_default_name"))));
                 double meters = r.optDouble("distanceMeters", 0);
                 if (meters > 0) sb.append(I18n.format("routes_distance", meters));
                 if (r.optBoolean("reversible")) sb.append(I18n.t("routes_reversible"));

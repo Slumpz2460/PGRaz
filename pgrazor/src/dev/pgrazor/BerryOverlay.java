@@ -26,8 +26,9 @@ final class BerryOverlay extends View {
     void refresh(){
         boolean visible=Control.encounterBerryVisible();setVisibility(visible?VISIBLE:GONE);
         if(!visible)picker.close();
-        int id=Control.autoBerrySelected();
-        setContentDescription("Catch berry: "+NAMES[index(id)]+(id==0?"":", "+Control.berryCount(id)+" available")+". Tap to choose berry priorities.");
+        int id=Control.autoBerrySelected(),pickIndex=index(id);
+        setContentDescription(id==0 ? I18n.format("berryov_desc_none", NAMES[pickIndex])
+            : I18n.format("berryov_desc_count", NAMES[pickIndex], Control.berryCount(id)));
         setEnabled(!Control.encounterBerryBusy());invalidate();picker.refresh();
     }
     void close(){picker.close();}

@@ -111,7 +111,7 @@ public final class LiveFeedClient {
     /** Signs in and stores the returned bearer token encrypted. Call off the UI thread. */
     public void login(String username, String password) throws Exception {
         if (username == null || username.trim().isEmpty() || password == null || password.isEmpty())
-            throw new FeedException("Enter your username and password.");
+            throw new FeedException(I18n.t("livefeed_err_credentials"));
         long requestEpoch; synchronized(requestLock) { requestEpoch = epoch; }
         JSONObject body = new JSONObject();
         body.put("username", username.trim());
@@ -122,7 +122,7 @@ public final class LiveFeedClient {
         JSONObject data = response.optJSONObject("data");
         if (data != null) token = nonEmpty(data.optString("token", ""));
         if (token == null) token = nonEmpty(response.optString("token", ""));
-        if (token == null) throw new FeedException("Sign-in did not return a session. Please try again.");
+        if (token == null) throw new FeedException(I18n.t("livefeed_err_no_session"));
         synchronized(requestLock) { checkActive(requestEpoch); session.save(token); local.reset(); }
     }
 
@@ -164,7 +164,7 @@ public final class LiveFeedClient {
             synchronized (requestLock) {
                 long now = elapsedMs.getAsLong();
                 long wait = local.waitMs(now);
-                if (wait > 0) throw new FeedException("Waiting for the next local refresh.", 0, wait);
+                if (wait > 0) throw new FeedException(I18n.t("livefeed_err_local_refresh_wait"), 0, wait);
                 effectiveKm = local.choose(now);
             }
         }
@@ -185,7 +185,7 @@ public final class LiveFeedClient {
         long requestEpoch; synchronized(requestLock) { requestEpoch = epoch; }
         String token = requireToken();
         if (box == null || box.length != 4 || !(box[0] < box[1]) || !(box[2] < box[3]))
-            throw new FeedException("That location is outside the valid range.");
+            throw new FeedException(I18n.t("livefeed_err_location_range"));
         requireLocation(box[0], box[2]); requireLocation(box[1], box[3]);
         int iv = (int) clamp(minIv, 0, 100);
         JSONObject body = new JSONObject();
@@ -199,13 +199,13 @@ public final class LiveFeedClient {
 
     private String requireToken() throws FeedException {
         String token = session.token();
-        if (token == null) throw new FeedException("Please sign in to load the live map.", 401, 0);
+        if (token == null) throw new FeedException(I18n.t("livefeed_err_signin_required"), 401, 0);
         return token;
     }
 
     private static void requireLocation(double lat, double lon) throws FeedException {
         if (!Double.isFinite(lat) || !Double.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180)
-            throw new FeedException("That location is outside the valid range.");
+            throw new FeedException(I18n.t("livefeed_err_location_range"));
     }
 
     // Issues the POST and, on an expired-session 401 for this still-current request, clears the token so
@@ -275,7 +275,7 @@ public final class LiveFeedClient {
 
     private JSONObject request(String path, JSONObject body, String bearer, long requestEpoch) throws Exception {
         URL url = new URL(BASE + path);
-        if (!"https".equalsIgnoreCase(url.getProtocol())) throw new FeedException("A secure connection is required.");
+        if (!"https".equalsIgnoreCase(url.getProtocol())) throw new FeedException(I18n.t("livefeed_err_secure"));
         HttpURLConnection http = (HttpURLConnection) url.openConnection();
         synchronized(requestLock) { checkActive(requestEpoch); connection = http; }
         try {
@@ -294,15 +294,15 @@ public final class LiveFeedClient {
 
             int code = http.getResponseCode();
             if (code >= 300 && code < 400)
-                throw new FeedException("The service redirected the request; refusing to continue.", code, 0);
+                throw new FeedException(I18n.t("livefeed_err_redirected"), code, 0);
             if (code == 401)
-                throw new FeedException("Your session has expired. Please sign in again.", 401, 0);
+                throw new FeedException(I18n.t("livefeed_err_session_expired"), 401, 0);
             if (code == 403)
-                throw new FeedException("Your account doesn't have access to this feature.", 403, 0);
+                throw new FeedException(I18n.t("livefeed_err_no_access"), 403, 0);
             if (code == 429)
-                throw new FeedException("Too many requests. Please wait before refreshing.", 429, retryAfterMs(http));
+                throw new FeedException(I18n.t("livefeed_err_too_many"), 429, retryAfterMs(http));
             if (code < 200 || code >= 300)
-                throw new FeedException("The live map service is unavailable (HTTP " + code + ").", code, 0);
+                throw new FeedException(I18n.format("livefeed_err_unavailable", code), code, 0);
 
             byte[] bytes;
             try (InputStream in = http.getInputStream()) { bytes = readBounded(in); }
@@ -310,18 +310,18 @@ public final class LiveFeedClient {
             try {
                 json = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
             } catch (JSONException e) {
-                throw new FeedException("The live map service returned an unexpected response.", code, 0);
+                throw new FeedException(I18n.t("livefeed_err_unexpected"), code, 0);
             }
             // A structured failure envelope: report safely without echoing the server's message.
             if (json.has("success") && !json.optBoolean("success", true))
-                throw new FeedException("The live map service could not complete the request.", code, 0);
+                throw new FeedException(I18n.t("livefeed_err_incomplete"), code, 0);
             synchronized(requestLock) { checkActive(requestEpoch); }
             return json;
         } catch (SocketTimeoutException e) {
-            throw new FeedException("The live map service timed out. Please retry.");
+            throw new FeedException(I18n.t("livefeed_err_timeout"));
         } catch (IOException e) {
             synchronized(requestLock) { checkActive(requestEpoch); }
-            throw new FeedException("Could not reach the live map service.");
+            throw new FeedException(I18n.t("livefeed_err_unreachable"));
         } finally {
             try { http.disconnect(); } catch (Exception ignored) { }
             if (connection == http) connection = null;
@@ -329,7 +329,7 @@ public final class LiveFeedClient {
     }
 
     private void checkActive(long requestEpoch) throws FeedException {
-        if(epoch != requestEpoch || Thread.currentThread().isInterrupted()) throw new FeedException("Request cancelled.");
+        if(epoch != requestEpoch || Thread.currentThread().isInterrupted()) throw new FeedException(I18n.t("livefeed_err_cancelled"));
     }
 
     private static long retryAfterMs(HttpURLConnection http) {

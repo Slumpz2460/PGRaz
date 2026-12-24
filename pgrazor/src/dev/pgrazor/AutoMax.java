@@ -23,42 +23,42 @@ public final class AutoMax {
     private static AutoMaxPreferences preferences=new AutoMaxPreferences(), session;
     private static long token=System.currentTimeMillis(), lastEvent, route, travelSerial, motionGeneration;
     private static boolean running,stopping;
-    private static String message="Not running";
+    private static String message=I18n.t("ezd_status_not_running");
     private static int completed;
     public static AutoMaxPreferences preferences(){synchronized(LOCK){return preferences.copy();}}
     public static void configure(AutoMaxPreferences value){
         AutoMaxPreferences copy=value.copy();copy.validate();
-        synchronized(LOCK){if(running||stopping)throw new IllegalStateException("Stop Auto Max before changing its settings.");preferences=copy;}
+        synchronized(LOCK){if(running||stopping)throw new IllegalStateException(I18n.t("autorun_max_config_locked"));preferences=copy;}
         Control.saveSettings();
     }
-    public static void read(Properties p){synchronized(LOCK){preferences=new AutoMaxPreferences();preferences.read(p);running=stopping=false;session=null;token++;route=travelSerial=0;message="Not running";}}
+    public static void read(Properties p){synchronized(LOCK){preferences=new AutoMaxPreferences();preferences.read(p);running=stopping=false;session=null;token++;route=travelSerial=0;message=I18n.t("ezd_status_not_running");}}
     public static void write(Properties p){synchronized(LOCK){preferences.write(p);}}
     public static boolean running(){synchronized(LOCK){return running||stopping;}}
     /** VGP+ stays off for a teleporting session; a walking one lets the native controller run it between Power Spots. */
     public static boolean pausesVgp(){synchronized(LOCK){return (running||stopping)&&(session==null||!session.walk);}}
-    public static String status(){synchronized(LOCK){return message+(session==null?"":" · "+completed+"/"+session.maxBattles+" battles");}}
+    public static String status(){synchronized(LOCK){return message+(session==null?"":I18n.format("autorun_progress_battles",completed,session.maxBattles));}}
     public static void start(AutoMaxPreferences value){start(value,true);}
     /** save=false: a multi-account run uses its own settings without writing them into this account's. */
     static void start(AutoMaxPreferences value,boolean save){
-        if(!Control.desiredEnabled())throw new IllegalStateException(Control.NEEDS_SPOOFING);
-        if(!Control.automationReady())throw new IllegalStateException("Wait for the game and location to be ready.");
+        if(!Control.desiredEnabled())throw new IllegalStateException(I18n.t("qm_needs_spoofing"));
+        if(!Control.automationReady())throw new IllegalStateException(I18n.t("ezd_wait_ready"));
         if(MultiAccount.blocks(MultiAccount.Kind.MAX)||EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoGym.running()||StampRally.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running()||BatchEvolutionSettings.enabled()||ShundoSniper.active()||GymAutomationSettings.running())
-            throw new IllegalStateException("Stop the current automation before starting Auto Max.");
-        if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning())throw new IllegalStateException("Stop the current walk or Route first.");
+            throw new IllegalStateException(I18n.t("autorun_max_blocked"));
+        if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning())throw new IllegalStateException(I18n.t("stamp_stop_walk"));
         AutoMaxPreferences copy=value.copy();copy.validate();
         if(save)configure(copy);
-        synchronized(LOCK){if(running||stopping)throw new IllegalStateException("Already running.");session=copy.copy();token++;completed=0;travelSerial=route=0;motionGeneration=Control.engine.routeGeneration();lastEvent=SystemClock.elapsedRealtime();running=true;stopping=false;message="Looking for Max Battles";}
+        synchronized(LOCK){if(running||stopping)throw new IllegalStateException(I18n.t("autorun_already_running"));session=copy.copy();token++;completed=0;travelSerial=route=0;motionGeneration=Control.engine.routeGeneration();lastEvent=SystemClock.elapsedRealtime();running=true;stopping=false;message=I18n.t("autorun_max_looking");}
         Control.event("auto-max-session","Started; "+AutoMaxPreferences.tierSummary(value.tierMask)+(value.bosses.isEmpty()?"":"; bosses "+value.bosses)
             +"; min trainers "+value.minPlayers+(value.station?"; stationing":"")+(value.collect?"; collecting Max Particles":""));
     }
-    public static void stop(){synchronized(LOCK){if(!running&&!stopping)return;running=false;stopping=true;message="Stopping after the current battle";stopMovement();}}
+    public static void stop(){synchronized(LOCK){if(!running&&!stopping)return;running=false;stopping=true;message=I18n.t("autorun_stopping_battle");stopMovement();}}
     private static void stopMovement(){if(route!=0){Control.engine.stopRoute(route);route=0;}}
-    public static void reset(){synchronized(LOCK){stopMovement();running=stopping=false;token++;session=null;travelSerial=0;message="Not running";}}
+    public static void reset(){synchronized(LOCK){stopMovement();running=stopping=false;token++;session=null;travelSerial=0;message=I18n.t("ezd_status_not_running");}}
     /** Called by the main movement loop. Manual movement ends the session's travel. */
     public static void tick(boolean manual){synchronized(LOCK){
         if(!running&&!stopping)return;
-        if(running&&(manual||Control.engine.routeGeneration()!=motionGeneration)){stopMovement();running=false;stopping=true;message="Stopping: movement changed";}
-        if(SystemClock.elapsedRealtime()-lastEvent>45000){stopMovement();running=stopping=false;token++;message="Stopped: Auto Max stopped responding; check the game before restarting.";}
+        if(running&&(manual||Control.engine.routeGeneration()!=motionGeneration)){stopMovement();running=false;stopping=true;message=I18n.t("autorun_stopping_movement");}
+        if(SystemClock.elapsedRealtime()-lastEvent>45000){stopMovement();running=stopping=false;token++;message=I18n.t("autorun_max_watchdog");}
     }}
     /** The slot-12 command while a session runs, else null. */
     public static String config(){
@@ -106,7 +106,7 @@ public final class AutoMax {
     // Control holds its state lock first, matching preference reload/export lock order.
     static void travel(long received,long serial,double lat,double lon){synchronized(LOCK){
         if(received!=token||!running||serial!=travelSerial)return;
-        if(!Control.automationReady()){stop();message="Stopping: game unavailable before travel";return;}
+        if(!Control.automationReady()){stop();message=I18n.t("autorun_game_unavailable_travel");return;}
         try{
             if(session.walk){Control.walkRoute(new double[][]{{lat,lon}});route=Control.engine.activeRouteToken();}
             else {Control.teleport(lat,lon);route=0;}

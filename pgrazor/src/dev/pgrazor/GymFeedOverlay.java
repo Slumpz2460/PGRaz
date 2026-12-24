@@ -36,8 +36,8 @@ public final class GymFeedOverlay extends View {
     public void refresh(boolean visible){
         boolean on=GymAutomationSettings.running();
         setVisibility(visible&&GymAutomationSettings.overlayEnabled()?VISIBLE:GONE);
-        setContentDescription("Gym Slotter and Berry Feeder "+(on?"on; tap to stop":"off; tap to start")
-            +". Drag to reposition. "+GymAutomationSettings.status());
+        String status=GymAutomationSettings.status();
+        setContentDescription(I18n.format(on?"gymfeed_desc_on":"gymfeed_desc_off",status==null?"":status));
         invalidate();
     }
 
@@ -71,8 +71,11 @@ public final class GymFeedOverlay extends View {
         paint.setColor(Theme.surface());canvas.drawCircle(38,30,13,paint);
         drawIcon(canvas,berryIcon,26,17,50,41);
         paint.setColor(on?Color.rgb(56,181,112):Theme.ink());
+        String state=on?I18n.t("toggle_on"):Cooldown.remaining()>0?I18n.t("gymfeed_cd"):I18n.t("toggle_off");
         paint.setTextSize(11);paint.setTypeface(Typeface.DEFAULT_BOLD);paint.setTextAlign(Paint.Align.CENTER);
-        canvas.drawText(on?"ON":Cooldown.remaining()>0?"CD":"OFF",27,49,paint);
+        float stateWidth=paint.measureText(state);
+        if(stateWidth>48f)paint.setTextSize(Math.max(6f,11f*48f/stateWidth));
+        canvas.drawText(state,27,49,paint);
         canvas.restore();
     }
 }

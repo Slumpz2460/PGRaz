@@ -28,7 +28,7 @@ class GameRoutesJavaTests(unittest.TestCase):
                 target = work / original.name
                 target.write_text(text, encoding='utf-8')
                 sources.append(target)
-            sources += [ROOT / 'src/dev/pgrazor/MotionEngine.java',
+            sources += [ROOT / 'src/dev/pgrazor/I18n.java', ROOT / 'src/dev/pgrazor/MotionEngine.java',
                         ROOT / 'src/dev/pgrazor/GameRoutesController.java',
                         ROOT / 'test/GameRoutesTest.java', ROOT / 'test/GameRoutesBridgeTest.java']
             result = subprocess.run([str(compiler), '-encoding', 'UTF-8', '-d', str(work), *map(str, sources)],

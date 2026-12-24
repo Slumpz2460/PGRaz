@@ -75,6 +75,8 @@ public final class Theme {
     /** Lure module colours by item: 501 normal, 502 glacial, 503 mossy, 504 magnetic, 505 rainy, 506 golden. */
     static final int[] LURE = {0xffff5fa8, 0xff5cc8f2, 0xff6cc24a, 0xff8f9bb0, 0xff3f7fe0, 0xfff2b830};
     static final String[] LURE_NAMES = {"Lure", "Glacial Lure", "Mossy Lure", "Magnetic Lure", "Rainy Lure", "Golden Lure"};
+    /** Localized lure names for overlays and map details (same order as LURE_NAMES). */
+    static String lureName(int index){String[] keys={"reward_item_lure","reward_item_glacial_lure","reward_item_mossy_lure","reward_item_magnetic_lure","reward_item_rainy_lure","reward_item_golden_lure"};return index>=0&&index<keys.length?I18n.t(keys[index]):"";}
     static int lureIndex(int item) { return item >= 501 && item <= 506 ? item - 501 : item > 506 && item <= 599 ? 0 : -1; }
     static final int MARK_POKEMON = 0xff2ea064, MARK_STOP = 0xff1d78e6, MARK_GYM = 0xffdf7c23, MARK_RAID = 0xff9741cd,
         MARK_STATION = 0xff0096a0, MARK_ROCKET = 0xff202020, MARK_ROCKET_FEED = 0xffc8323c, MARK_WEATHER = 0xff5aa0dc, MARK_MAX = 0xffc2185b, MARK_OTHER = 0xff787878;
@@ -569,7 +571,7 @@ public final class Theme {
     }
     private static boolean isDismissLabel(CharSequence text) {
         String t = text == null ? "" : text.toString().trim();
-        return t.equalsIgnoreCase("Close") || t.equalsIgnoreCase("Cancel");
+        return t.equalsIgnoreCase("Close") || t.equalsIgnoreCase("Cancel") || t.equalsIgnoreCase(I18n.t("close")) || t.equalsIgnoreCase(I18n.t("cancel"));
     }
     /**
      * A floating dialog never grows past the screen: it keeps a margin above and below, and its content
@@ -659,7 +661,7 @@ public final class Theme {
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list, new ScrollView.LayoutParams(-1, -2));
         layout.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = builder(context).setTitle(title).setView(layout).setNegativeButton("Close", null).create();
+        AlertDialog dialog = builder(context).setTitle(title).setView(layout).setNegativeButton(I18n.t("close"), null).create();
         list.setBackground(mintBlock(context));
         list.setPadding(dp(context, 12), dp(context, 2), dp(context, 12), dp(context, 2));
         java.util.List<TextView> rows = new java.util.ArrayList<>();

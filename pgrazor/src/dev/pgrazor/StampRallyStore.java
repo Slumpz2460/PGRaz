@@ -74,7 +74,7 @@ public final class StampRallyStore {
 
     public StampRallyData add(String name, double[][] points) throws IOException {
         synchronized (LOCK) {
-            if (rallies.size() >= MAX_RALLIES) throw new IOException("You can keep at most " + MAX_RALLIES + " tours. Delete one first.");
+            if (rallies.size() >= MAX_RALLIES) throw new IOException(I18n.format("stamp_max_tours", MAX_RALLIES));
             StampRallyData r = new StampRallyData(UUID.randomUUID().toString(), name, points, "", 0);
             rallies.add(r);
             try { save(); } catch (IOException e) { rallies.remove(r); throw e; }
@@ -90,7 +90,7 @@ public final class StampRallyStore {
 
     private StampRallyData need(String id) throws IOException {
         StampRallyData r = find(id);
-        if (r == null) throw new IOException("That tour no longer exists.");
+        if (r == null) throw new IOException(I18n.t("stamp_no_tour"));
         return r;
     }
 
@@ -155,9 +155,9 @@ public final class StampRallyStore {
                 out.write(root.toString().getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
-            if (!tmp.renameTo(file)) { tmp.delete(); throw new IOException("Could not save tours."); }
+            if (!tmp.renameTo(file)) { tmp.delete(); throw new IOException(I18n.t("stamp_save_error")); }
         } catch (JSONException e) {
-            throw new IOException("Could not save tours.", e);
+            throw new IOException(I18n.t("stamp_save_error"), e);
         }
     }
 }

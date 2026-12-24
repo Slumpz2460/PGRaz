@@ -26,13 +26,30 @@ final class NewFeatures {
         "Auto-claim weekly, pass and other tasks", "Complete tasks automatically",
         "Evolve a new catch, then transfer", "Shiny Sniper", "LivePokeMap area", "Last 7 days"
     };
+    /** I18n keys for {@link #LABELS}, in the same order. */
+    private static final String[] KEYS = {
+        "newfeat_accounts", "newfeat_import_ptc", "newfeat_setup_accounts",
+        "newfeat_multi_account", "newfeat_auto_raid", "newfeat_auto_gym", "newfeat_unassigned_accounts",
+        "newfeat_world_map", "newfeat_storage_list", "newfeat_auto_off_timer", "newfeat_highest_ball", "newfeat_hide_3d_world",
+        "newfeat_research", "newfeat_claim_special", "newfeat_claim_timed",
+        "newfeat_claim_other", "newfeat_complete_tasks",
+        "newfeat_evolve_transfer", "newfeat_shiny_sniper", "newfeat_livemap_area", "newfeat_last_7_days"
+    };
     /** What the chip adds to a label's text: a no-break space and the placeholder the chip draws over. */
     static final String MARK = " ￼";
 
+    private static boolean matchesOne(String s, String label) {
+        if (s.equals(label) || s.startsWith(label + ":") || s.startsWith(label + "\uFF1A") || s.startsWith(label + " · ")) return true;
+        return false;
+    }
     static boolean matches(CharSequence text) {
         if (text == null) return false;
         String s = plain(text.toString());
-        for (String label : LABELS) if (s.equals(label) || s.startsWith(label + ":") || s.startsWith(label + " · ")) return true;
+        for (int i = 0; i < LABELS.length; i++) {
+            if (matchesOne(s, LABELS[i])) return true;
+            String localized = I18n.t(KEYS[i]);
+            if (!localized.equals(LABELS[i]) && matchesOne(s, localized)) return true;
+        }
         return false;
     }
     static String plain(String text) { return text == null ? "" : text.replace(MARK, ""); }
@@ -57,7 +74,7 @@ final class NewFeatures {
 
     /** A small rounded "NEW" chip in the panel's accent colours, centred on the text line. */
     static final class Chip extends ReplacementSpan {
-        private static final String WORD = "NEW";
+        private static String word() { return I18n.t("newfeat_new"); }
         private final Paint chip = new Paint(Paint.ANTI_ALIAS_FLAG);
         private Paint label(Paint base) {
             Paint p = new Paint(base); p.setTextSize(base.getTextSize() * 0.6f); p.setTypeface(Theme.medium());
@@ -65,11 +82,12 @@ final class NewFeatures {
         }
         @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
             Paint p = label(paint);
-            return Math.round(p.measureText(WORD) + p.getTextSize() * 1.2f);
+            return Math.round(p.measureText(word()) + p.getTextSize() * 1.2f);
         }
         @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
             Paint p = label(paint);
-            float w = p.measureText(WORD) + p.getTextSize() * 1.2f, h = p.getTextSize() * 1.55f;
+            String word = word();
+            float w = p.measureText(word) + p.getTextSize() * 1.2f, h = p.getTextSize() * 1.55f;
             Paint.FontMetrics m = paint.getFontMetrics();
             float mid = y + (m.ascent + m.descent) / 2f;
             RectF r = new RectF(x, mid - h / 2f, x + w, mid + h / 2f);
@@ -77,7 +95,7 @@ final class NewFeatures {
             c.drawRoundRect(r, h / 2f, h / 2f, chip);
             p.setColor(Theme.accent()); p.setTextAlign(Paint.Align.CENTER);
             Paint.FontMetrics lm = p.getFontMetrics();
-            c.drawText(WORD, r.centerX(), mid - (lm.ascent + lm.descent) / 2f, p);
+            c.drawText(word, r.centerX(), mid - (lm.ascent + lm.descent) / 2f, p);
         }
     }
 }

@@ -60,8 +60,8 @@ final class PtcWebAuth implements GameBridgeDispatch.WebAuthHandler {
         final Dialog d = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
         LinearLayout root = new LinearLayout(activity); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Theme.bg());
         LinearLayout bar = new LinearLayout(activity); bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(activity); title.setText("PTC sign-in"); title.setTextColor(Theme.ink()); title.setPadding(Theme.dp(activity, 12), 0, 0, 0);
-        Button cancel = new Button(activity); cancel.setText("Cancel");
+        TextView title = new TextView(activity); title.setText(I18n.t("ptc_sign_in")); title.setTextColor(Theme.ink()); title.setPadding(Theme.dp(activity, 12), 0, 0, 0);
+        Button cancel = new Button(activity); cancel.setText(I18n.t("cancel"));
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1f)); bar.addView(cancel);
         root.addView(bar);
         WebView web = new WebView(activity);

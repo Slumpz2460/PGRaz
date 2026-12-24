@@ -81,7 +81,7 @@ public final class LiveFeedSession {
 
     /** Encrypts and persists the token. Throws on storage/crypto failure. Call off the UI thread. */
     public synchronized void save(String token) throws Exception {
-        if (token == null || token.isEmpty()) throw new IllegalArgumentException("Empty session token.");
+        if (token == null || token.isEmpty()) throw new IllegalArgumentException(I18n.t("livefeed_err_empty_token"));
         Cipher cipher = Cipher.getInstance(TRANSFORMATION);
         cipher.init(Cipher.ENCRYPT_MODE, loadOrCreateKey());
         byte[] iv = cipher.getIV();
@@ -90,7 +90,7 @@ public final class LiveFeedSession {
                 .putString(KEY_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
                 .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                 .commit();
-        if (!ok) throw new java.io.IOException("Could not store the session. Please retry.");
+        if (!ok) throw new java.io.IOException(I18n.t("livefeed_err_store_session"));
         cachedToken = token;
     }
 
@@ -105,7 +105,7 @@ public final class LiveFeedSession {
         keyStore.load(null);
         KeyStore.Entry entry = keyStore.getEntry(keyAlias, null);
         if (entry instanceof KeyStore.SecretKeyEntry) return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
-        throw new IllegalStateException("Missing session key.");
+        throw new IllegalStateException(I18n.t("livefeed_err_missing_key"));
     }
 
     private SecretKey loadOrCreateKey() throws Exception {

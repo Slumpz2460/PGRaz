@@ -32,10 +32,7 @@ public final class AutoRocketDialog {
         final AutoRocketPreferences draft = AutoRocket.preferences();
 
         TextView description = new TextView(ui);
-        description.setText("Goes to the nearest Team GO Rocket stop the game has loaded, battles, catches the shadow Pokémon "
-            + "with its Premier Balls, then moves on to the next. Battles use the Rocket auto attack and shield, Smart battling "
-            + "and Smart healing if they are on. Stops at the battle limit or after two losses in a row; Stop ends the session "
-            + "after the current battle.");
+        description.setText(I18n.t("autodlg_rocket_desc"));
         body.addView(description);
 
         TextView status = new TextView(ui); body.addView(status);
@@ -47,53 +44,52 @@ public final class AutoRocketDialog {
         final TextView distance = button(body, "");
         final TextView catches = button(body, "");
         TextView note = new TextView(ui);
-        note.setText("Leaders need an equipped Rocket Radar. Giovanni is never battled automatically.");
+        note.setText(I18n.t("autodlg_rocket_note"));
         body.addView(note);
 
         final MultiAccountUi multi = MultiAccountUi.add(activity, body, MultiAccount.Kind.ROCKET);
-        final Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
-        final Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
+        final Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("start")); body.addView(start);
+        final Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("stop")); body.addView(stop);
 
         final View[] config = {targets, grunts, maxBattles, travel, distance, catches};
         final Runnable update = () -> {
             boolean running = AutoRocket.running() || multi.running();
             status.setText(multi.status(AutoRocket.status()));
             multi.refresh(running);
-            targets.setText("Battle: " + AutoRocketPreferences.TARGET_LABELS[draft.targets]);
-            grunts.setText("Grunts: " + AutoRocketPreferences.gruntSummary(draft.gruntTypes));
-            maxBattles.setText("Maximum battles: " + draft.maxBattles);
-            travel.setText("Travel to stops: " + (draft.walk ? "Walk" : "Teleport"));
-            distance.setText("Stay within: " + AutoRocketPreferences.distanceSummary(draft.maxDistanceKm));
-            catches.setText("Caught Pokémon: " + (draft.useTransferRules ? "Use my transfer rules" : "Keep all"));
+            targets.setText(I18n.format("autodlg_rocket_battle", targetLabel(draft.targets)));
+            grunts.setText(I18n.format("autodlg_rocket_grunts", gruntSummary(draft.gruntTypes)));
+            maxBattles.setText(I18n.format("autodlg_rocket_max_battles", draft.maxBattles));
+            travel.setText(I18n.format("autodlg_travel_stops", I18n.t(draft.walk ? "map_tap_walk" : "map_tap_teleport")));
+            distance.setText(I18n.format("autodlg_stay_within", distanceSummary(draft.maxDistanceKm)));
+            catches.setText(I18n.format("autodlg_rocket_catches", I18n.t(draft.useTransferRules ? "autodlg_use_transfer_rules" : "autodlg_keep_all")));
             for (View v : config) SettingsUi.enabled(v, !running);
             start.setEnabled(!running);
             stop.setEnabled(running);
         };
 
-        targets.setOnClickListener(v -> choose(activity, "Battle", new String[]{
-            "Grunts only\nRegular grunts at invaded PokéStops",
-            "Grunts and leaders\nAlso Arlo, Cliff and Sierra when a Rocket Radar is equipped"
+        targets.setOnClickListener(v -> choose(activity, I18n.t("autodlg_rocket_battle_title"), new String[]{
+            I18n.t("autodlg_rocket_grunts_only_option"),
+            I18n.t("autodlg_rocket_grunts_leaders_option")
         }, i -> { draft.targets = i; apply(activity, draft, update); }));
         grunts.setOnClickListener(v -> chooseGrunts(activity, draft, update));
-        maxBattles.setOnClickListener(v -> intInput(activity, draft, update, "Maximum battles ("
-            + AutoRocketPreferences.MAX_BATTLES_MIN + "-" + AutoRocketPreferences.MAX_BATTLES_MAX + ")",
+        maxBattles.setOnClickListener(v -> intInput(activity, draft, update, I18n.format("autodlg_rocket_max_battles_title",
+            AutoRocketPreferences.MAX_BATTLES_MIN, AutoRocketPreferences.MAX_BATTLES_MAX),
             AutoRocketPreferences.MAX_BATTLES_MIN, AutoRocketPreferences.MAX_BATTLES_MAX, draft.maxBattles));
-        travel.setOnClickListener(v -> choose(activity, "Travel to stops", new String[]{
-            "Walk\nMove there at walking speed",
-            "Teleport\nJump straight to the stop (waits for cooldown before battling)"
+        travel.setOnClickListener(v -> choose(activity, I18n.t("autodlg_rocket_travel_title"), new String[]{
+            I18n.t("autodlg_travel_walk_option"),
+            I18n.t("autodlg_rocket_teleport_option")
         }, i -> { draft.walk = i == 0; apply(activity, draft, update); }));
         distance.setOnClickListener(v -> {
             final int[] choices = AutoRocketPreferences.DISTANCE_CHOICES_KM;
             String[] labels = new String[choices.length];
             for (int i = 0; i < choices.length; i++)
-                labels[i] = choices[i] == 0 ? "No limit\nGo to the nearest Rocket stop wherever it is"
-                    : choices[i] + " km\nOnly stops within " + choices[i] + " km of where you press Start";
-            choose(activity, "Stay within", labels, i -> { draft.maxDistanceKm = choices[i]; apply(activity, draft, update); });
+                labels[i] = choices[i] == 0 ? I18n.t("autodlg_rocket_distance_no_limit")
+                    : I18n.format("autodlg_rocket_distance_within", choices[i], choices[i]);
+            choose(activity, I18n.t("autodlg_stay_within_title"), labels, i -> { draft.maxDistanceKm = choices[i]; apply(activity, draft, update); });
         });
-        catches.setOnClickListener(v -> choose(activity, "Caught Pokémon", new String[]{
-            "Keep all\nEvery shadow Pokémon caught is kept",
-            "Use my transfer rules\nEach catch goes through your Auto transfer rules (Auto transfer must be on). "
-                + "With Keep shadow Pokémon on in those rules, shadows are always kept"
+        catches.setOnClickListener(v -> choose(activity, I18n.t("autodlg_caught_pokemon_title"), new String[]{
+            I18n.t("autodlg_rocket_keep_all_option"),
+            I18n.t("autodlg_rocket_transfer_option")
         }, i -> { draft.useTransferRules = i == 1; apply(activity, draft, update); }));
 
         start.setOnClickListener(v -> {
@@ -105,8 +101,8 @@ public final class AutoRocketDialog {
 
         update.run();
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Auto Rocket").setView(scroll)
-            .setPositiveButton("Done", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_auto_rocket")).setView(scroll)
+            .setPositiveButton(I18n.t("autodlg_done"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {
             public void run() { if (dialog.isShowing()) { update.run(); handler.postDelayed(this, 1000); } }
@@ -135,7 +131,7 @@ public final class AutoRocketDialog {
 
     private static void choose(Activity a, String title, String[] labels, Chosen chosen) {
         Context ui = Theme.wrap(a);
-        AlertDialog d = Theme.builder(ui).setTitle(title).setNegativeButton("Cancel", null).create();
+        AlertDialog d = Theme.builder(ui).setTitle(title).setNegativeButton(I18n.t("cancel"), null).create();
         ChoiceList.attach(d, labels, chosen::pick);
         DialogLifecycle.bind(a, d, null);
         d.setOnShowListener(x -> { Theme.chrome(d);
@@ -158,7 +154,7 @@ public final class AutoRocketDialog {
         final Runnable refresh = () -> {
             int picked = 0;
             for (int t = 1; t <= 18; t++) { styleTile(ui, tiles[t], ticks[t]); if (ticks[t]) picked++; }
-            note.setText(picked == 0 ? "None picked: battles every grunt" : picked + " picked");
+            note.setText(picked == 0 ? I18n.t("autodlg_rocket_none_picked") : I18n.format("autodlg_rocket_picked", picked));
         };
         list.addView(note);
         LinearLayout row = null;
@@ -178,8 +174,8 @@ public final class AutoRocketDialog {
         }
         refresh.run();
         ScrollView scroll = new ScrollView(ui); scroll.addView(list);
-        AlertDialog d = Theme.builder(ui).setTitle("Grunts (none = all)").setView(scroll)
-            .setPositiveButton("Save", null).setNeutralButton("Clear", null).setNegativeButton("Cancel", null).create();
+        AlertDialog d = Theme.builder(ui).setTitle(I18n.t("autodlg_grunts_title")).setView(scroll)
+            .setPositiveButton(I18n.t("save"), null).setNeutralButton(I18n.t("autodlg_clear"), null).setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(a, d, null);
         d.setOnShowListener(x -> { Theme.chrome(d);
             Theme.card(d);
@@ -197,7 +193,7 @@ public final class AutoRocketDialog {
         tile.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         int p = Theme.dp(ui, 8); tile.setPadding(p, p, p, p);
         tile.setClickable(true); tile.setFocusable(true);
-        tile.setContentDescription(PokemonTypes.name(type) + " grunts");
+        tile.setContentDescription(I18n.format("autodlg_type_grunts", PokemonTypes.name(type)));
         android.widget.ImageView icon = new android.widget.ImageView(ui);
         try (java.io.InputStream in = PgAssets.open(ui, "pgrazor/map-icons/type-" + type + ".png")) {
             icon.setImageBitmap(android.graphics.BitmapFactory.decodeStream(in));
@@ -235,7 +231,7 @@ public final class AutoRocketDialog {
         EditText edit = new EditText(ui); edit.setSingleLine(true); edit.setText(String.valueOf(current));
         edit.setInputType(InputType.TYPE_CLASS_NUMBER);
         AlertDialog d = Theme.builder(ui).setTitle(title).setView(edit)
-            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
+            .setPositiveButton(I18n.t("save"), null).setNegativeButton(I18n.t("cancel"), null).create();
         DialogLifecycle.bind(a, d, null);
         d.setOnShowListener(x -> { Theme.style(edit); Theme.chrome(d);
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w -> {
@@ -243,10 +239,27 @@ public final class AutoRocketDialog {
                     int n = Integer.parseInt(edit.getText().toString().trim());
                     if (n < min || n > max) throw new NumberFormatException();
                     draft.maxBattles = n; apply(a, draft, update); d.dismiss();
-                } catch (NumberFormatException e) { edit.setError("Enter a whole number from " + min + " to " + max + "."); }
+                } catch (NumberFormatException e) { edit.setError(I18n.format("autodlg_number_range_error", min, max)); }
             });
         });
         d.show();
+    }
+
+    private static String targetLabel(int targets) {
+        return I18n.t(targets == AutoRocketPreferences.TARGETS_GRUNTS ? "autodlg_rocket_target_grunts" : "autodlg_rocket_target_leaders");
+    }
+
+    /** "All", the localized type names, or "N types". */
+    private static String gruntSummary(int mask) {
+        if ((mask & AutoRocketPreferences.GRUNTS_ALL) == AutoRocketPreferences.GRUNTS_ALL) return I18n.t("autodlg_all");
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (int t = 1; t <= 18; t++) if ((mask >> t & 1) != 0) names.add(PokemonTypes.name(t));
+        if (names.isEmpty()) return I18n.t("autodlg_all");
+        return names.size() <= 2 ? String.join(", ", names) : I18n.format("autodlg_types_count", names.size());
+    }
+
+    private static String distanceSummary(int km) {
+        return km <= 0 ? I18n.t("autodlg_no_limit") : I18n.format("autodlg_km", km);
     }
 
     private static TextView button(LinearLayout body, String text) {
@@ -254,7 +267,7 @@ public final class AutoRocketDialog {
     }
 
     private static void toast(Activity activity, String message) {
-        Toast.makeText(activity, message == null || message.isEmpty() ? "Could not update Auto Rocket." : message,
+        Toast.makeText(activity, message == null || message.isEmpty() ? I18n.t("autodlg_rocket_update_failed") : message,
             Toast.LENGTH_SHORT).show();
     }
 }

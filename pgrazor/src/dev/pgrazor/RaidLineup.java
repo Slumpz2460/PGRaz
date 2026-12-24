@@ -81,12 +81,11 @@ final class RaidLineup {
     /** A compact suffix for the picker: shiny availability and the weather-boosted catch-CP range. */
     static String detail(Boss boss) {
         StringBuilder out = new StringBuilder();
-        if (boss.shiny) out.append("shiny");
+        if (boss.shiny) out.append(I18n.t("raid_detail_shiny"));
         if (boss.cpNormal != null) {
             if (out.length() > 0) out.append(", ");
-            out.append("CP ").append(boss.cpNormal[0]).append("–").append(boss.cpNormal[1]);
-            if (boss.cpBoosted != null) out.append(" (").append(boss.cpBoosted[0]).append("–")
-                .append(boss.cpBoosted[1]).append(" boosted)");
+            out.append(I18n.format("raid_detail_cp", boss.cpNormal[0], boss.cpNormal[1]));
+            if (boss.cpBoosted != null) out.append(I18n.format("raid_detail_boosted", boss.cpBoosted[0], boss.cpBoosted[1]));
         }
         return out.toString();
     }

@@ -20,21 +20,23 @@ final class BerryPriorityPicker {
     static final String[] NAMES={"Off","Razz Berry","Nanab Berry","Pinap Berry","Golden Razz Berry","Silver Pinap Berry"};
     /** The berries a picker offers, and where it reads and saves their ordered list. */
     static final class Source {
-        final String title;final int[] ids;final String[] names;
+        final String titleKey;final int[] ids;final String[] names;
         private final Supplier<String> load;private final IntPredicate valid;private final IntConsumer select;
-        Source(String title,int[] ids,String[] names,Supplier<String> load,IntPredicate valid,IntConsumer select){
-            this.title=title;this.ids=ids;this.names=names;this.load=load;this.valid=valid;this.select=select;
+        Source(String titleKey,int[] ids,String[] names,Supplier<String> load,IntPredicate valid,IntConsumer select){
+            this.titleKey=titleKey;this.ids=ids;this.names=names;this.load=load;this.valid=valid;this.select=select;
         }
+        String title(){return I18n.t(titleKey);}
         int[] priority(){return BerryPriority.parse(load.get(),valid);}
+        String name(int i){return ids[i]==0?I18n.t("off"):names[i];}
         String summary(){
             StringBuilder out=new StringBuilder();
             for(int id:priority())for(int i=1;i<ids.length;i++)if(ids[i]==id){
-                if(out.length()>0)out.append(" \u2192 ");out.append(names[i]);break;
+                if(out.length()>0)out.append(" \u2192 ");out.append(name(i));break;
             }
-            return out.length()==0?"Off":out.toString();
+            return out.length()==0?I18n.t("off"):out.toString();
         }
     }
-    static final Source CATCH=new Source("Berry priority",IDS,NAMES,Control::berryPriority,BerryPriority::validId,Control::selectBerryPriority);
+    static final Source CATCH=new Source("berry_picker_title",IDS,NAMES,Control::berryPriority,BerryPriority::validId,Control::selectBerryPriority);
     private final Activity activity;
     private final Runnable changed;
     private final Source source;
@@ -64,7 +66,7 @@ final class BerryPriorityPicker {
         density.densityDpi=Math.max(1,Math.round(activity.getResources().getDisplayMetrics().densityDpi*scale));
         ui.applyOverrideConfiguration(density);pickerContext=ui;
         LinearLayout body=new LinearLayout(ui);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(pickerDp(12),pickerDp(4),pickerDp(12),pickerDp(4));
-        TextView help=new TextView(ui);help.setText("Choose up to 3. The next choice starts a new list.");help.setTextSize(12);help.setTextColor(Theme.ink());help.setPadding(pickerDp(6),0,pickerDp(6),pickerDp(8));body.addView(help);
+        TextView help=new TextView(ui);help.setText(I18n.t("berry_help"));help.setTextSize(12);help.setTextColor(Theme.ink());help.setPadding(pickerDp(6),0,pickerDp(6),pickerDp(8));body.addView(help);
         rows=new LinearLayout[source.ids.length];labels=new TextView[source.ids.length];ranks=new TextView[source.ids.length];
         for(int i=0;i<source.ids.length;i++){
             final int id=source.ids[i];LinearLayout row=new LinearLayout(ui);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(pickerDp(8),pickerDp(3),pickerDp(8),pickerDp(3));rows[i]=row;
@@ -76,7 +78,7 @@ final class BerryPriorityPicker {
             row.setOnClickListener(v->{source.select.accept(id);refresh();changed.run();});
         }
         ScrollView scroll=new ScrollView(ui);scroll.addView(body);
-        picker=Theme.builder(ui).setTitle(source.title).setView(scroll).setPositiveButton("Done",null).create();
+        picker=Theme.builder(ui).setTitle(source.title()).setView(scroll).setPositiveButton(I18n.t("berry_done"),null).create();
         DialogLifecycle.bind(activity,picker,()->{handler.removeCallbacks(poll);picker=null;rows=null;labels=null;ranks=null;pickerContext=null;});
         picker.show();
         int baseWidth=Math.min(dp(400),activity.getResources().getDisplayMetrics().widthPixels-dp(48));
@@ -89,11 +91,12 @@ final class BerryPriorityPicker {
         for(int i=0;i<source.ids.length;i++){
             int rank=0;for(int j=0;j<priority.length;j++)if(priority[j]==source.ids[i])rank=j+1;
             boolean selected=rank>0||(source.ids[i]==0&&priority.length==0);
-            labels[i].setText(source.names[i]+(source.ids[i]==0?"":" ("+Math.max(0,Control.berryCount(source.ids[i]))+")"));
+            String display=source.name(i);
+            labels[i].setText(display+(source.ids[i]==0?"":" ("+Math.max(0,Control.berryCount(source.ids[i]))+")"));
             labels[i].setTextColor(Theme.ink());ranks[i].setText(rank==0?"":String.valueOf(rank));ranks[i].setTextColor(Theme.accent());
             GradientDrawable bg=new GradientDrawable();bg.setCornerRadius(pickerDp(10));bg.setColor(Theme.surface());if(selected)bg.setStroke(Math.max(1,pickerDp(1)),Theme.accent());rows[i].setBackground(bg);
             // No stock gating: priorities are retained and become usable when inventory replenishes.
-            rows[i].setContentDescription(source.names[i]+(rank==0?"":", priority "+rank));
+            rows[i].setContentDescription(rank==0?display:I18n.format("berry_priority_desc",display,rank));
         }
     }
 }

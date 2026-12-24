@@ -25,8 +25,8 @@ final class SniperSharing {
 
     String stopReason(long now, long liveRetryAt) {
         long delay = Math.max(nextCheck, waitingForShare ? liveRetryAt : 0) - now;
-        if (delay > RETRY) return "Try again in " + ((delay + 59_999) / 60_000) + " min.";
-        return waitingForShare ? "Check Live map sharing and try again." : "Could not check Shiny Sniper access.";
+        if (delay > RETRY) return I18n.format("sniperacc_try_again_min", (delay + 59_999) / 60_000);
+        return waitingForShare ? I18n.t("sniperacc_check_sharing") : I18n.t("sniperacc_check_failed");
     }
 
     void accepted() {

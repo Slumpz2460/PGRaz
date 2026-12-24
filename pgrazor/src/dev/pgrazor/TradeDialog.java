@@ -25,27 +25,27 @@ public final class TradeDialog {
         LinearLayout body = new LinearLayout(ui); body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
         TextView about = new TextView(ui);
-        about.setText("Trades tagged Pokémon with another saved account. The game restarts to switch accounts.");
+        about.setText(I18n.t("trade_about"));
         body.addView(about);
         List<AccountProfileStore.Profile> partners = Trade.partners();
         String[] chosen = {Trade.lastPartner()};
         if (partners.stream().noneMatch(p -> p.id.equals(chosen[0]))) chosen[0] = partners.isEmpty() ? "" : partners.get(0).id;
         Button partner = new Button(ui); partner.setAllCaps(false); body.addView(partner);
-        EditText tag = new EditText(ui); tag.setHint("Tag"); tag.setSingleLine(true);
+        EditText tag = new EditText(ui); tag.setHint(I18n.t("trade_tag_hint")); tag.setSingleLine(true);
         tag.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         tag.setText("#" + Trade.tag()); body.addView(tag);
         TextView status = new TextView(ui); body.addView(status);
-        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start"); body.addView(start);
-        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop"); body.addView(stop);
+        Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("start")); body.addView(start);
+        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("stop")); body.addView(stop);
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Trade").setView(scroll).setPositiveButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_trade")).setView(scroll).setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable update = () -> {
             boolean busy = Trade.running();
             String name = "";
             for (AccountProfileStore.Profile p : partners) if (p.id.equals(chosen[0])) name = p.trainer;
-            partner.setText(partners.isEmpty() ? "No other account" : "With: " + name);
+            partner.setText(partners.isEmpty() ? I18n.t("trade_no_other_account") : I18n.format("trade_with", name));
             partner.setEnabled(!busy && partners.size() > 1);
             tag.setEnabled(!busy);
             start.setEnabled(!busy && !chosen[0].isEmpty());
@@ -56,7 +56,7 @@ public final class TradeDialog {
         partner.setOnClickListener(v -> {
             String[] labels = new String[partners.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = partners.get(i).trainer;
-            AlertDialog d = Theme.builder(ui).setTitle("Trade with").setNegativeButton("Cancel", null).create();
+            AlertDialog d = Theme.builder(ui).setTitle(I18n.t("trade_with_title")).setNegativeButton(I18n.t("cancel"), null).create();
             ChoiceList.attach(d, labels, i -> { chosen[0] = partners.get(i).id; update.run(); });
             DialogLifecycle.bind(activity, d, null);
             d.setOnShowListener(x -> { Theme.chrome(d); Theme.card(d); });

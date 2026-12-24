@@ -21,15 +21,15 @@ public final class SmartCatchPreferences {
         try{BerryPriority.parse(value,BerryPriority::validVgpId);return value;}catch(IllegalArgumentException e){return "";}
     }
     public static String normalizeSpecies(String value){
-        if(value==null||value.length()>10000)throw new IllegalArgumentException("Enter at most 200 species IDs.");
+        if(value==null||value.length()>10000)throw new IllegalArgumentException(I18n.t("smartpref_species_limit"));
         if(value.trim().isEmpty())return "";
         String[] parts=value.split(",",-1);
-        if(parts.length>200)throw new IllegalArgumentException("Enter at most 200 species IDs.");
+        if(parts.length>200)throw new IllegalArgumentException(I18n.t("smartpref_species_limit"));
         TreeSet<Integer> ids=new TreeSet<>();
         for(String part:parts){
             int id;
-            try{id=Integer.parseInt(part.trim());}catch(NumberFormatException e){throw new IllegalArgumentException("Use comma-separated National Dex IDs (1–2000).");}
-            if(id<1||id>2000)throw new IllegalArgumentException("Species IDs must be 1–2000.");
+            try{id=Integer.parseInt(part.trim());}catch(NumberFormatException e){throw new IllegalArgumentException(I18n.t("smartpref_dex_format"));}
+            if(id<1||id>2000)throw new IllegalArgumentException(I18n.t("smartpref_dex_range"));
             ids.add(id);
         }
         StringBuilder out=new StringBuilder();

@@ -33,14 +33,17 @@ final class NearbyDialog {
 
     private static final int[] SHOW_BITS = {NearbyItem.SHOW_POKEMON, NearbyItem.SHOW_RAIDS, NearbyItem.SHOW_ROCKET,
         NearbyItem.SHOW_MAX, NearbyItem.SHOW_GYMS, NearbyItem.SHOW_STOPS};
-    private static final String[] SHOW_LABELS = {"Pokémon", "Raids", "Rocket", "Max Battles", "Gyms", "PokéStops"};
+    private static String[] showLabels() {
+        return new String[]{I18n.t("feed_pokemon"), I18n.t("pogo_mode_raids"), I18n.t("pogo_mode_rocket"),
+            I18n.t("nearby_show_max"), I18n.t("livefeed_cat_gyms"), I18n.t("nearby_show_stops")};
+    }
 
     static void show(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         Context ui = Theme.wrap(activity);
         LinearLayout root = new LinearLayout(ui);
         root.setOrientation(LinearLayout.VERTICAL);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Nearby").setView(root).setNegativeButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("nearby_title")).setView(root).setNegativeButton(I18n.t("close"), null).create();
         Screen screen = new Screen(activity, ui, dialog, root);
         DialogLifecycle.bind(activity, dialog, screen::close);
         dialog.setOnShowListener(d -> screen.attach());
@@ -80,11 +83,10 @@ final class NearbyDialog {
         private void build() {
             int pad = dp(14);
             root.setPadding(pad, dp(4), pad, 0);
-            root.addView(label("Wild Pokémon, raids and places around you, from the game's own map and the iFlowGo and LivePokeMap feeds. "
-                + "Feeds send your map location, and their numbers are other players' sightings (unverified).", 12));
+            root.addView(label(I18n.t("nearby_intro"), 12));
 
-            showButtons = toggles(SHOW_LABELS, i -> { feeds.setShow(feeds.show() ^ SHOW_BITS[i]); highlight(); render(); });
-            root.addView(row("Show", showButtons, 0, 3));
+            showButtons = toggles(showLabels(), i -> { feeds.setShow(feeds.show() ^ SHOW_BITS[i]); highlight(); render(); });
+            root.addView(row(I18n.t("nearby_show"), showButtons, 0, 3));
             root.addView(row("", showButtons, 3, 6));
 
             minIvButton = button("");
@@ -100,8 +102,8 @@ final class NearbyDialog {
                 feeds.setOverlayTap(feeds.overlayTap() == NearbyFeeds.TAP_TELEPORT ? NearbyFeeds.TAP_WALK : NearbyFeeds.TAP_TELEPORT);
                 highlight();
             });
-            root.addView(row("Min IV", new Button[]{minIvButton}, 0, 1));
-            root.addView(row("Overlay", new Button[]{overlayButton, opacityButton, tapButton}, 0, 3));
+            root.addView(row(I18n.t("pogo_filter_min_iv"), new Button[]{minIvButton}, 0, 1));
+            root.addView(row(I18n.t("nearby_overlay"), new Button[]{overlayButton, opacityButton, tapButton}, 0, 3));
 
             gameStatus = label("", 12); gameStatus.setPadding(0, dp(6), 0, 0); root.addView(gameStatus);
             feedStatus = label("", 12); root.addView(feedStatus);
@@ -110,7 +112,7 @@ final class NearbyDialog {
             ListView list = new ListView(ui);
             list.setAdapter(adapter);
             list.setDividerHeight(0);
-            TextView empty = label("Nothing to list yet.", 14);
+            TextView empty = label(I18n.t("nearby_empty"), 14);
             empty.setGravity(Gravity.CENTER); empty.setPadding(0, dp(24), 0, dp(24));
             FrameLayout listHolder = new FrameLayout(ui);
             listHolder.addView(list, new FrameLayout.LayoutParams(-1, -1));
@@ -146,15 +148,15 @@ final class NearbyDialog {
             int show = feeds.show();
             for (int i = 0; i < showButtons.length; i++) mark(showButtons[i], (show & SHOW_BITS[i]) != 0);
             int minIv = feeds.minIv();
-            minIvButton.setText(minIv <= 0 ? "Any" : minIv + "% or better");
+            minIvButton.setText(minIv <= 0 ? I18n.t("pogo_dlg_any") : I18n.format("nearby_min_iv_or_better", minIv));
             mark(minIvButton, minIv > 0);
             boolean overlay = feeds.overlay() != NearbyFeeds.OVERLAY_OFF;
-            overlayButton.setText(overlay ? "On" : "Off");
+            overlayButton.setText(overlay ? I18n.t("on") : I18n.t("off"));
             mark(overlayButton, overlay);
-            opacityButton.setText("Background " + feeds.overlayAlpha() + "%");
+            opacityButton.setText(I18n.format("nearby_background_percent", feeds.overlayAlpha()));
             mark(opacityButton, false);
             int tap = feeds.overlayTap();
-            tapButton.setText(tap == NearbyFeeds.TAP_TELEPORT ? "Tap: Teleport" : "Tap: Walk");
+            tapButton.setText(tap == NearbyFeeds.TAP_TELEPORT ? I18n.t("nearby_tap_teleport") : I18n.t("nearby_tap_walk"));
             mark(tapButton, true);
         }
 
@@ -166,9 +168,9 @@ final class NearbyDialog {
             String[] labels = new String[NearbyFeeds.MIN_IV_CHOICES.length];
             for (int i = 0; i < labels.length; i++) {
                 int v = NearbyFeeds.MIN_IV_CHOICES[i];
-                labels[i] = v == 0 ? "Any\nPokémon with unknown IVs are listed too" : v + "% or better\nPokémon with unknown IVs are hidden";
+                labels[i] = v == 0 ? I18n.t("nearby_any_iv_unknown") : I18n.format("nearby_min_iv_hidden", v);
             }
-            AlertDialog d = Theme.builder(ui).setTitle("Minimum IV").setNegativeButton("Cancel", null).create();
+            AlertDialog d = Theme.builder(ui).setTitle(I18n.t("nearby_min_iv_title")).setNegativeButton(I18n.t("cancel"), null).create();
             ChoiceList.attach(d, labels, i -> { if (closed) return; feeds.setMinIv(NearbyFeeds.MIN_IV_CHOICES[i]); highlight(); render(); });
             children.add(d); d.setOnDismissListener(x -> children.remove(d));
             d.show();
@@ -180,14 +182,13 @@ final class NearbyDialog {
             boolean on = feeds.overlay() == NearbyFeeds.OVERLAY_OFF;
             feeds.setOverlay(on);
             highlight();
-            if (on) android.widget.Toast.makeText(activity, "Shows the nearest items with these filters. Drag it to move it, "
-                + "drag its bottom-right corner to resize it; ⚙ opens this screen. Long-press On to reset its size.", android.widget.Toast.LENGTH_LONG).show();
+            if (on) android.widget.Toast.makeText(activity, I18n.t("nearby_overlay_toast"), android.widget.Toast.LENGTH_LONG).show();
         }
 
         private boolean resetOverlaySize() {
             if (closed) return true;
             feeds.resetOverlaySize();
-            android.widget.Toast.makeText(activity, "Overlay size reset.", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(activity, I18n.t("nearby_overlay_size_reset"), android.widget.Toast.LENGTH_SHORT).show();
             return true;
         }
 
@@ -199,20 +200,20 @@ final class NearbyDialog {
             android.widget.SeekBar slider = new android.widget.SeekBar(ui);
             slider.setMax(20);  // 5% steps
             slider.setProgress(Math.round(feeds.overlayAlpha() / 5f));
-            slider.setContentDescription("Overlay background opacity");
-            value.setText(feeds.overlayAlpha() + "% opaque");
+            slider.setContentDescription(I18n.t("nearby_opacity_desc"));
+            value.setText(I18n.format("nearby_opaque_percent", feeds.overlayAlpha()));
             slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-                public void onProgressChanged(android.widget.SeekBar bar, int progress, boolean fromUser) { value.setText(progress * 5 + "% opaque"); }
+                public void onProgressChanged(android.widget.SeekBar bar, int progress, boolean fromUser) { value.setText(I18n.format("nearby_opaque_percent", progress * 5)); }
                 public void onStartTrackingTouch(android.widget.SeekBar bar) {}
                 public void onStopTrackingTouch(android.widget.SeekBar bar) {}
             });
             body.addView(value);
             body.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
-            body.addView(label("0% shows only the icons and text over the map; 100% is a solid background.", 12));
-            AlertDialog d = Theme.builder(ui).setTitle("Overlay background").setView(body)
-                .setPositiveButton("Save", (x, w) -> { if (!closed) { feeds.setOverlayAlpha(slider.getProgress() * 5); highlight(); } })
-                .setNeutralButton("Default", (x, w) -> { if (!closed) { feeds.setOverlayAlpha(NearbyFeeds.OVERLAY_ALPHA_DEFAULT); highlight(); } })
-                .setNegativeButton("Cancel", null).create();
+            body.addView(label(I18n.format("nearby_opacity_help"), 12));
+            AlertDialog d = Theme.builder(ui).setTitle(I18n.t("nearby_overlay_bg_title")).setView(body)
+                .setPositiveButton(I18n.t("save"), (x, w) -> { if (!closed) { feeds.setOverlayAlpha(slider.getProgress() * 5); highlight(); } })
+                .setNeutralButton(I18n.t("default_value"), (x, w) -> { if (!closed) { feeds.setOverlayAlpha(NearbyFeeds.OVERLAY_ALPHA_DEFAULT); highlight(); } })
+                .setNegativeButton(I18n.t("cancel"), null).create();
             d.setOnShowListener(x -> { Theme.style(body); Theme.chrome(d); });
             children.add(d); d.setOnDismissListener(x -> children.remove(d));
             d.show();
@@ -236,8 +237,8 @@ final class NearbyDialog {
             feedStatus.setText(feeds.feedStatus(view));
             int loaded = 0, reported = 0, places = 0;
             for (NearbyItem i : items) { if (i.row != null) loaded++; else if (i.feed != null) reported++; else places++; }
-            countLine.setText(items.size() + " shown: " + loaded + " loaded Pokémon, " + reported + " from feeds only, " + places + " places"
-                + (view.enriched > 0 ? " · " + view.enriched + " loaded Pokémon filled from feeds" : ""));
+            countLine.setText(I18n.format("nearby_count", items.size(), loaded, reported, places)
+                + (view.enriched > 0 ? I18n.format("nearby_count_enriched", view.enriched) : ""));
         }
 
         // ------------------------------------------------------------------ rows

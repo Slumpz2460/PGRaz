@@ -92,7 +92,7 @@ final class AccountsDialog {
         reset.setOnClickListener(v->Theme.show(Theme.builder(ui).setTitle(I18n.t("accounts_reset_title"))
             .setMessage(I18n.t("accounts_reset_message"))
             .setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("reset"),(d,w)->AccountProfiles.resetSignIn())));
-        add.setOnClickListener(v->{EditText label=new EditText(ui);label.setSingleLine(true);label.setHint(I18n.t("accounts_account_name"));Theme.show(Theme.builder(ui).setTitle(I18n.t("accounts_add")).setMessage(I18n.t("accounts_add_message")).setView(label).setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("continue"),(d,w)->{try{String name=label.getText().toString().trim();AccountProfiles.add(activity,name.isEmpty()?"New account":name);}catch(Exception error){Toast.makeText(activity,I18n.t("accounts_could_not_add"),Toast.LENGTH_SHORT).show();}}));});
+        add.setOnClickListener(v->{EditText label=new EditText(ui);label.setSingleLine(true);label.setHint(I18n.t("accounts_account_name"));Theme.show(Theme.builder(ui).setTitle(I18n.t("accounts_add")).setMessage(I18n.t("accounts_add_message")).setView(label).setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("continue"),(d,w)->{try{String name=label.getText().toString().trim();AccountProfiles.add(activity,name.isEmpty()?I18n.t("acc_new_account"):name);}catch(Exception error){Toast.makeText(activity,I18n.t("accounts_could_not_add"),Toast.LENGTH_SHORT).show();}}));});
         AlertDialog dialog=Theme.builder(ui).setTitle(I18n.t("accounts_title")).setView(body).setPositiveButton(I18n.t("close"),null).create();
         android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
         Runnable refresh=new Runnable(){public void run(){
@@ -155,18 +155,18 @@ final class AccountsDialog {
             title=I18n.t("accounts_restart_apply");
             boolean usingMain=on&&syncLocation;
             message=usingMain
-                ?"The game restarts and this account uses "+mainName+"'s settings and spoofed location. This account's own settings and location are kept for when global options are off."
-                :"The game restarts to load this account's updated settings and spoofed location.";
+                ?I18n.format("acc_apply_both_main",mainName)
+                :I18n.t("acc_apply_both_other");
         }else if(settingsChange){
             title=I18n.t("accounts_restart_settings");
             message=on
-                ?"The game restarts and this account uses "+mainName+"'s settings and GPX routes. Its own settings are kept for when global settings are off; its GPX routes join the shared list."
-                :"The game restarts with this account's own settings.";
+                ?I18n.format("acc_apply_settings_main",mainName)
+                :I18n.t("acc_apply_settings_other");
         }else{
             title=I18n.t("accounts_restart_location");
             message=syncLocation
-                ?"The game restarts and this account uses "+mainName+"'s spoofed location. This account's own saved location is kept for when sync location is off."
-                :"The game restarts with this account's own saved location.";
+                ?I18n.format("acc_apply_location_main",mainName)
+                :I18n.t("acc_apply_location_other");
         }
         Theme.show(Theme.builder(Theme.wrap(activity)).setTitle(title).setMessage(message)
             .setNegativeButton(I18n.t("cancel"),(d,w)->{if(cancelled!=null)cancelled.run();})

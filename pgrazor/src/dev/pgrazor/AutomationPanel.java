@@ -44,43 +44,43 @@ public final class AutomationPanel {
         final AlertDialog[] holder = new AlertDialog[1];
         final java.util.List<Runnable> recolor = new java.util.ArrayList<>();
         final java.util.List<View> group = new java.util.ArrayList<>();
-        category(ui, body, group, "Daily", recolor);
-        task(ui, group, holder, recolor, "auto-dailies.png", false, "EZ Button Dailies", "Runs your daily tasks in one go",
+        category(ui, body, group, I18n.t("autopanel_cat_daily"), recolor);
+        task(ui, group, holder, recolor, "auto-dailies.png", false, "EZ Button Dailies", I18n.t("autopanel_about_ez_dailies"),
             EzDailies.running(), () -> EzDailiesDialog.show(activity));
-        category(ui, body, group, "Catching", recolor);
-        task(ui, group, holder, recolor, "auto-shundo.png", true, "Shiny Sniper*", "Walks or teleports to spawns and catches the shiny ones",
+        category(ui, body, group, I18n.t("autopanel_cat_catching"), recolor);
+        task(ui, group, holder, recolor, "auto-shundo.png", true, "Shiny Sniper*", I18n.t("autopanel_about_shiny_sniper"),
             ShundoSniper.active(), () -> ShundoSniper.show(activity));
-        task(ui, group, holder, recolor, "auto-shiny-scan.png", true, "Shiny Scanner", "Experimental · checks wild Pokémon within 80 m for shinies",
+        task(ui, group, holder, recolor, "auto-shiny-scan.png", true, "Shiny Scanner", I18n.t("autopanel_about_shiny_scanner"),
             ShinyScanner.enabled(), () -> ShinyScanner.show(activity));
-        category(ui, body, group, "Battles", recolor);
-        task(ui, group, holder, recolor, "auto-raid.png", false, "Auto-Raid*", "Joins nearby raids of the tiers and bosses you pick",
+        category(ui, body, group, I18n.t("autopanel_cat_battles"), recolor);
+        task(ui, group, holder, recolor, "auto-raid.png", false, "Auto-Raid*", I18n.t("autopanel_about_auto_raid"),
             AutoRaid.running(), () -> AutoRaidDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-rocket.png", false, "Auto Rocket*", "Battles Team GO Rocket at nearby PokéStops",
+        task(ui, group, holder, recolor, "auto-rocket.png", false, "Auto Rocket*", I18n.t("autopanel_about_auto_rocket"),
             AutoRocket.running(), () -> AutoRocketDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-max.png", false, "Auto Max*", "Joins Max Battles at nearby Power Spots",
+        task(ui, group, holder, recolor, "auto-max.png", false, "Auto Max*", I18n.t("autopanel_about_auto_max"),
             AutoMax.running(), () -> AutoMaxDialog.show(activity));
-        task(ui, group, holder, recolor, "gym.png", false, "Auto Gym*", "Battles gyms in an area and places defenders",
+        task(ui, group, holder, recolor, "gym.png", false, "Auto Gym*", I18n.t("autopanel_about_auto_gym"),
             AutoGym.running(), () -> AutoGymDialog.show(activity));
-        category(ui, body, group, "Exploring", recolor);
-        task(ui, group, holder, recolor, "auto-tour.png", false, "PokéStop Tour*", "Visits a GPX list of PokéStops to stamp or spin them",
+        category(ui, body, group, I18n.t("autopanel_cat_exploring"), recolor);
+        task(ui, group, holder, recolor, "auto-tour.png", false, "PokéStop Tour*", I18n.t("autopanel_about_pokestop_tour"),
             StampRally.running(), () -> StampRallyDialog.show(activity));
-        category(ui, body, group, "Gyms, Friends & Pokémon", recolor);
-        task(ui, group, holder, recolor, "auto-gym-feed.png", false, "Remote Gym Feeding", "Feeds the gyms you defend with surplus berries",
+        category(ui, body, group, I18n.t("autopanel_cat_gyms_friends"), recolor);
+        task(ui, group, holder, recolor, "auto-gym-feed.png", false, "Remote Gym Feeding", I18n.t("autopanel_about_remote_feed"),
             OneShotAutomation.remoteFeedRunning(), () -> showRemoteFeed(activity));
-        task(ui, group, holder, recolor, "auto-gifts.png", false, "Send & Open Gifts", "Sends gifts to friends, then opens the ones you received",
+        task(ui, group, holder, recolor, "auto-gifts.png", false, "Send & Open Gifts", I18n.t("autopanel_about_gifts"),
             GiftBatchSettings.running(), () -> GiftBatchDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-friends.png", false, "Friends", "Add or prune friends",
+        task(ui, group, holder, recolor, "auto-friends.png", false, "Friends", I18n.t("autopanel_about_friends"),
             Friends.running(), () -> FriendsDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-trade.png", false, "Trade", "Trades tagged Pokémon between your accounts",
+        task(ui, group, holder, recolor, "auto-trade.png", false, "Trade", I18n.t("autopanel_about_trade"),
             Trade.running(), () -> TradeDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-evolve.png", false, "Mass Evolve", "Evolves a tagged group of Pokémon",
+        task(ui, group, holder, recolor, "auto-evolve.png", false, "Mass Evolve", I18n.t("autopanel_about_mass_evolve"),
             BatchEvolutionSettings.enabled(), () -> BatchEvolutionSettings.show(activity));
-        task(ui, group, holder, recolor, "ic_tab_purify.png", false, "Mass Purify", "Purifies Shadow Pokémon, optionally by tag",
+        task(ui, group, holder, recolor, "ic_tab_purify.png", false, "Mass Purify", I18n.t("autopanel_about_mass_purify"),
             BatchPurifySettings.enabled(), () -> BatchPurifySettings.show(activity));
         flush(ui, body, group);
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Automation").setView(scroll)
-            .setPositiveButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("page_automation")).setView(scroll)
+            .setPositiveButton(I18n.t("close"), null).create();
         holder[0] = dialog;
         DialogLifecycle.bind(activity, dialog, null);
         dialog.setOnShowListener(d -> {
@@ -166,10 +166,12 @@ public final class AutomationPanel {
         }
         row.addView(tile, new LinearLayout.LayoutParams(Theme.dp(ui, 36), Theme.dp(ui, 36)));
         LinearLayout texts = new LinearLayout(ui); texts.setOrientation(LinearLayout.VERTICAL); texts.setPadding(Theme.dp(ui, 8), 0, 0, 0);
-        TextView title = new TextView(ui); title.setText(NewFeatures.label(name)); title.setTextSize(14); title.setTypeface(Theme.medium()); title.setMaxLines(2); texts.addView(title);
-        TextView line = new TextView(ui); line.setText(running ? "Running" : "Needs spoofing"); line.setTextSize(11); line.setMaxLines(1);
+        String display = taskTitle(name);
+        CharSequence heading = NewFeatures.matches(name) ? NewFeatures.withChip(display) : display;
+        TextView title = new TextView(ui); title.setText(heading); title.setTextSize(14); title.setTypeface(Theme.medium()); title.setMaxLines(2); texts.addView(title);
+        TextView line = new TextView(ui); line.setText(I18n.t(running ? "autopanel_running" : "autopanel_needs_spoofing")); line.setTextSize(11); line.setMaxLines(1);
         line.setEllipsize(android.text.TextUtils.TruncateAt.END); line.setVisibility(running || off ? View.VISIBLE : View.GONE); texts.addView(line);
-        row.setContentDescription(name + ". " + about);
+        row.setContentDescription(display + ". " + about);
         row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.setTag(title);  // fitWidth() sizes the window to the longest name
         group.add(row);
@@ -178,8 +180,29 @@ public final class AutomationPanel {
             tile.setBackground(SettingsUi.rounded(ui, Theme.accentSoft(), 10));
             line.setTextColor(running ? Theme.accent() : Theme.muted());
         });
-        if (off) { row.setAlpha(0.45f); row.setOnClickListener(v -> Toast.makeText(ui, Control.NEEDS_SPOOFING, Toast.LENGTH_SHORT).show()); return; }
+        if (off) { row.setAlpha(0.45f); row.setOnClickListener(v -> Toast.makeText(ui, I18n.t("qm_needs_spoofing"), Toast.LENGTH_SHORT).show()); return; }
         row.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); open.run(); });
+    }
+
+    /** The task's display name for its stable English identifier. */
+    private static String taskTitle(String label) {
+        switch (label) {
+            case "EZ Button Dailies": return I18n.t("task_ez_dailies");
+            case "Shiny Sniper": return I18n.t("task_shiny_sniper");
+            case "Shiny Scanner": return I18n.t("autopanel_task_shiny_scanner");
+            case "Auto-Raid": return I18n.t("task_auto_raid");
+            case "Auto Rocket": return I18n.t("task_auto_rocket");
+            case "Auto Max": return I18n.t("task_auto_max");
+            case "Auto Gym": return I18n.t("task_auto_gym");
+            case "PokéStop Tour": return I18n.t("task_pokestop_tour");
+            case "Remote Gym Feeding": return I18n.t("remote_gym_feeding");
+            case "Send & Open Gifts": return I18n.t("task_send_open_gifts");
+            case "Friends": return I18n.t("task_friends");
+            case "Trade": return I18n.t("task_trade");
+            case "Mass Evolve": return I18n.t("mass_evolve");
+            case "Mass Purify": return I18n.t("mass_purify");
+            default: return label;
+        }
     }
 
     /** The status overlay's tap: the dialog of the automation it is showing, else this panel. */
@@ -214,22 +237,21 @@ public final class AutomationPanel {
         LinearLayout body = new LinearLayout(ui); body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
         TextView description = new TextView(ui);
-        description.setText("Uses today's Daily Adventure Incense, or the one already running, and walks a straight line "
-            + "at 10.5 km/h until it ends. The walk pauses for Galarian birds and resumes when the map returns.");
+        description.setText(I18n.t("autopanel_incense_description"));
         body.addView(description);
-        CheckBox birdAuto = new CheckBox(ui); birdAuto.setText("Auto-catch Galarian birds"); birdAuto.setChecked(Control.incenseBirdAuto());
+        CheckBox birdAuto = new CheckBox(ui); birdAuto.setText(I18n.t("autopanel_incense_bird_auto")); birdAuto.setChecked(Control.incenseBirdAuto());
         birdAuto.setOnCheckedChangeListener((button, on) -> Control.setIncenseBirdAuto(on)); body.addView(birdAuto);
-        TextView birdHelp = new TextView(ui); birdHelp.setText("Auto Throw uses the best standard ball, an Excellent curveball and a Golden Razz or Razz if available. The walk resumes when the map returns."); body.addView(birdHelp);
-        TextView headingLabel = new TextView(ui); headingLabel.setText("Heading (0–359°)"); body.addView(headingLabel);
+        TextView birdHelp = new TextView(ui); birdHelp.setText(I18n.t("autopanel_incense_bird_help")); body.addView(birdHelp);
+        TextView headingLabel = new TextView(ui); headingLabel.setText(I18n.t("autopanel_heading_label")); body.addView(headingLabel);
         EditText headingInput = new EditText(ui); headingInput.setSingleLine(true);
         headingInput.setInputType(InputType.TYPE_CLASS_NUMBER); headingInput.setText(defaultHeading());
         body.addView(headingInput);
         TextView status = new TextView(ui); status.setText(incenseStatus()); body.addView(status);
-        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start session"); body.addView(start);
-        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop session"); body.addView(stop);
+        Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("autopanel_start_session")); body.addView(start);
+        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("autopanel_stop_session")); body.addView(stop);
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Daily Incense Session").setView(scroll)
-            .setPositiveButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("autopanel_incense_title")).setView(scroll)
+            .setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable update = () -> {
             boolean running = OneShotAutomation.incenseRunning() || EzDailies.running();
@@ -265,24 +287,21 @@ public final class AutomationPanel {
         LinearLayout body = new LinearLayout(ui); body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
         TextView description = new TextView(ui);
-        description.setText("Feeds the gyms you currently defend once, using surplus berries. Nanab is fed down to its "
-            + "reserve, then surplus Razz. Pinap is optional and off by default. A single batch runs now — there is no "
-            + "recurring schedule. The game's own server limits still apply, so some feeds may be declined. No dust or "
-            + "candy payout is promised.");
+        description.setText(I18n.t("autopanel_remotefeed_description"));
         body.addView(description);
         EditText nanab = numberField(ui, "0");
-        TextView nanabLabel = new TextView(ui); nanabLabel.setText("Nanab Berry reserve (0–1000)"); body.addView(nanabLabel); body.addView(nanab);
+        TextView nanabLabel = new TextView(ui); nanabLabel.setText(I18n.t("autopanel_nanab_reserve")); body.addView(nanabLabel); body.addView(nanab);
         EditText razz = numberField(ui, "20");
-        TextView razzLabel = new TextView(ui); razzLabel.setText("Razz Berry reserve (0–1000)"); body.addView(razzLabel); body.addView(razz);
-        CheckBox pinap = new CheckBox(ui); pinap.setText("Also feed surplus Pinap berries"); pinap.setChecked(false); body.addView(pinap);
+        TextView razzLabel = new TextView(ui); razzLabel.setText(I18n.t("autopanel_razz_reserve")); body.addView(razzLabel); body.addView(razz);
+        CheckBox pinap = new CheckBox(ui); pinap.setText(I18n.t("autopanel_pinap_feed")); pinap.setChecked(false); body.addView(pinap);
         EditText pinapReserve = numberField(ui, "50");
-        TextView pinapLabel = new TextView(ui); pinapLabel.setText("Pinap Berry reserve (0–1000)"); body.addView(pinapLabel); body.addView(pinapReserve);
+        TextView pinapLabel = new TextView(ui); pinapLabel.setText(I18n.t("autopanel_pinap_reserve")); body.addView(pinapLabel); body.addView(pinapReserve);
         TextView status = new TextView(ui); status.setText(OneShotAutomation.remoteFeedStatus()); body.addView(status);
-        Button start = new Button(ui); start.setAllCaps(false); start.setText("Start feed"); body.addView(start);
-        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText("Stop feed"); body.addView(stop);
+        Button start = new Button(ui); start.setAllCaps(false); start.setText(I18n.t("autopanel_start_feed")); body.addView(start);
+        Button stop = new Button(ui); stop.setAllCaps(false); stop.setText(I18n.t("autopanel_stop_feed")); body.addView(stop);
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Remote Gym Feeding").setView(scroll)
-            .setPositiveButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("remote_gym_feeding")).setView(scroll)
+            .setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable update = () -> {
             boolean running = OneShotAutomation.remoteFeedRunning();
@@ -337,13 +356,13 @@ public final class AutomationPanel {
     private static int parseHeading(String value) {
         try { int n = Integer.parseInt(value.trim()); if (n >= 0 && n <= 359) return n; }
         catch (NumberFormatException ignored) {}
-        throw new IllegalArgumentException("Enter a heading from 0 to 359.");
+        throw new IllegalArgumentException(I18n.t("autopanel_heading_error"));
     }
 
     private static int parseReserve(String value) {
         try { int n = Integer.parseInt(value.trim()); if (n >= 0 && n <= 1000) return n; }
         catch (NumberFormatException ignored) {}
-        throw new IllegalArgumentException("Enter a whole number from 0 to 1000.");
+        throw new IllegalArgumentException(I18n.t("autopanel_reserve_error"));
     }
 
     private static int reserveOr(String value, int fallback) {
@@ -353,6 +372,6 @@ public final class AutomationPanel {
     }
 
     private static void toast(Activity activity, String message) {
-        Toast.makeText(activity, message == null || message.isEmpty() ? "Could not start." : message, Toast.LENGTH_SHORT).show();
+        Toast.makeText(activity, message == null || message.isEmpty() ? I18n.t("autopanel_could_not_start") : message, Toast.LENGTH_SHORT).show();
     }
 }

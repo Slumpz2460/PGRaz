@@ -87,11 +87,11 @@ public final class LiveFeedFilterDialog {
             populate();
 
             dialog = Theme.builder(ui)
-                .setTitle("Filters")
+                .setTitle(I18n.t("feedx_filters"))
                 .setView(scroll)
-                .setPositiveButton("Apply", null)   // overridden so invalid input does not dismiss
-                .setNeutralButton("Reset", null)     // overridden so Reset does not dismiss
-                .setNegativeButton("Cancel", null)   // default dismiss: no change applied
+                .setPositiveButton(I18n.t("apply"), null)   // overridden so invalid input does not dismiss
+                .setNeutralButton(I18n.t("reset"), null)     // overridden so Reset does not dismiss
+                .setNegativeButton(I18n.t("cancel"), null)   // default dismiss: no change applied
                 .create();
             if (sink != null) sink.track(dialog);
             dialog.setOnShowListener(d -> {
@@ -127,56 +127,56 @@ public final class LiveFeedFilterDialog {
         }
 
         private void generalSection() {
-            header("General");
-            content.addView(checkbox("Show everything (overrides the filters below)", "show_all"));
+            header(I18n.t("pogo_fdf_general"));
+            content.addView(checkbox(I18n.t("pogo_filter_show_all"), "show_all"));
         }
 
         private void ivLevelSection() {
-            header("IV & level");
-            content.addView(numberRow("Min IV", "min_iv", 0, 100));
-            content.addView(numberRow("Max IV", "max_iv", 0, 100));
-            content.addView(numberRow("Min level", "min_level", 0, 50));
-            content.addView(numberRow("Max level", "max_level", 0, 50));
+            header(I18n.t("pogo_fdf_iv_level"));
+            content.addView(numberRow(I18n.t("pogo_filter_min_iv"), "min_iv", 0, 100));
+            content.addView(numberRow(I18n.t("pogo_filter_max_iv"), "max_iv", 0, 100));
+            content.addView(numberRow(I18n.t("pogo_filter_min_level"), "min_level", 0, 50));
+            content.addView(numberRow(I18n.t("pogo_filter_max_level"), "max_level", 0, 50));
         }
 
         private void alwaysShowSection() {
-            header("Always show (exceptions to the filters)");
-            content.addView(checkbox("Perfect (100% IV)", "always_show_perfect"));
-            content.addView(checkbox("Zero (0% IV)", "always_show_zero"));
-            content.addView(checkbox("Rare species", "always_show_rare"));
-            content.addView(checkbox("Notable size", "always_show_size"));
+            header(I18n.t("pogo_fdf_always_show"));
+            content.addView(checkbox(I18n.t("pogo_filter_perfect"), "always_show_perfect"));
+            content.addView(checkbox(I18n.t("pogo_filter_zero"), "always_show_zero"));
+            content.addView(checkbox(I18n.t("pogo_filter_rare"), "always_show_rare"));
+            content.addView(checkbox(I18n.t("pogo_filter_notable_size"), "always_show_size"));
         }
 
         private void sizeSection() {
-            header("Size");
-            content.addView(checkbox("XXS filter", "filter_xxs"));
-            content.addView(checkbox("XXL filter", "filter_xxl"));
+            header(I18n.t("pogo_fdf_size"));
+            content.addView(checkbox(I18n.t("pogo_filter_xxs"), "filter_xxs"));
+            content.addView(checkbox(I18n.t("pogo_filter_xxl"), "filter_xxl"));
         }
 
         private void pvpSection() {
-            header("PvP");
-            content.addView(checkbox("Great League", "show_pvp_great"));
-            content.addView(checkbox("Ultra League", "show_pvp_ultra"));
-            content.addView(checkbox("Little Cup", "show_pvp_little"));
-            content.addView(numberRow("Max PvP rank", "pvp_max_rank", 1, LiveFeedFilters.MAX_PVP_RANK));
-            content.addView(checkbox("PvP only (ignore IV, level and size)", "pvp_only"));
-            content.addView(caption("Lists only Pokémon ranked within the max rank in a ticked league."));
+            header(I18n.t("pogo_fdf_pvp"));
+            content.addView(checkbox(I18n.t("pogo_filter_great_league"), "show_pvp_great"));
+            content.addView(checkbox(I18n.t("pogo_filter_ultra_league"), "show_pvp_ultra"));
+            content.addView(checkbox(I18n.t("pogo_filter_little_cup"), "show_pvp_little"));
+            content.addView(numberRow(I18n.t("pogo_filter_max_pvp_rank"), "pvp_max_rank", 1, LiveFeedFilters.MAX_PVP_RANK));
+            content.addView(checkbox(I18n.t("pogo_filter_pvp_only"), "pvp_only"));
+            content.addView(caption(I18n.t("pogo_filter_pvp_caption_live")));
         }
 
         private void shiniesSection() {
-            header("Shinies & backgrounds");
-            content.addView(checkbox("Shiny only", "shiny_only"));
-            content.addView(checkbox("Show my backgrounds", "show_my_backgrounds"));
-            content.addView(checkbox("Background only", "background_only"));
+            header(I18n.t("pogo_fdf_shinies_backgrounds"));
+            content.addView(checkbox(I18n.t("pogo_filter_shiny_only"), "shiny_only"));
+            content.addView(checkbox(I18n.t("pogo_filter_show_my_backgrounds"), "show_my_backgrounds"));
+            content.addView(checkbox(I18n.t("pogo_filter_background_only"), "background_only"));
         }
 
         private void speciesSection() {
-            header("Species");
+            header(I18n.t("pogo_fdf_species"));
             LinearLayout modeRow = new LinearLayout(ui);
             modeRow.setOrientation(LinearLayout.HORIZONTAL);
             speciesModeButtons = new Button[2];
             final String[] modes = {"off", "allowlist"};
-            final String[] labels = {"All species", "Allowlist"};
+            final String[] labels = {I18n.t("pogo_filter_all_species"), I18n.t("pogo_filter_allowlist")};
             for (int i = 0; i < 2; i++) {
                 final String mode = modes[i];
                 Button b = segButton(labels[i]);
@@ -185,15 +185,15 @@ public final class LiveFeedFilterDialog {
                 speciesModeButtons[i] = b;
             }
             content.addView(modeRow);
-            speciesButton = button("Choose species");
+            speciesButton = button(I18n.t("pogo_filter_choose_species"));
             speciesButton.setOnClickListener(v -> openSpeciesPicker());
             content.addView(speciesButton, new LinearLayout.LayoutParams(-1, dp(44)));
             refreshSpeciesButton();
         }
 
         private void presetsSection() {
-            header("Presets");
-            Button presets = button("Saved presets…");
+            header(I18n.t("pogo_fdf_presets"));
+            Button presets = button(I18n.t("pogo_fdf_saved_presets"));
             presets.setOnClickListener(v -> openPresets());
             content.addView(presets, new LinearLayout.LayoutParams(-1, dp(44)));
         }
@@ -216,7 +216,7 @@ public final class LiveFeedFilterDialog {
             if (speciesButton == null) return;
             JSONArray list = working.optJSONArray("species_filter_list");
             int n = list == null ? 0 : list.length();
-            speciesButton.setText(n == 0 ? "Choose species" : "Choose species (" + n + ")");
+            speciesButton.setText(n == 0 ? I18n.t("pogo_filter_choose_species") : I18n.format("pogo_filter_choose_species_n", n));
         }
 
         // ------------------------------------------------------------------ apply / reset
@@ -224,17 +224,17 @@ public final class LiveFeedFilterDialog {
         private void onApplyClicked() {
             collectNumbers();
             if (onApply != null && onApply.apply(working)) { dialog.dismiss(); return; }
-            status.setText("Some values look off (e.g. min above max). Please review and try again.");
+            status.setText(I18n.t("pogo_filter_values_off"));
         }
 
         private void onResetClicked() {
             JSONObject defaults;
             try {
                 defaults = new LiveFeedFilters().toStoredJson();
-            } catch (JSONException e) { toast("Couldn't reset the filters."); return; }
+            } catch (JSONException e) { toast(I18n.t("pogo_fdf_reset_failed")); return; }
             copyAll(defaults, working); // same 21-key set; overwrite in place
             populate();
-            status.setText("Filters reset to defaults. Apply to use them.");
+            status.setText(I18n.t("pogo_filter_reset_status"));
         }
 
         /** Reads every numeric field into the working copy, clamped to its allowed range. */
@@ -256,9 +256,9 @@ public final class LiveFeedFilterDialog {
 
         /** Opens the shared species allowlist picker, wiring it to the working filter JSON. */
         private void openSpeciesPicker() {
-            PokemonSpeciesDialog.show(activity, "Species allowlist", "species", MAX_SPECIES_ID,
+            PokemonSpeciesDialog.show(activity, I18n.t("pogo_filter_species_allowlist"), I18n.t("species_noun_species"), MAX_SPECIES_ID,
                 this::loadSpeciesCsv, this::saveSpeciesCsv, this::refreshSpeciesMode,
-                "No species selected", sink == null ? null : sink::track);
+                I18n.t("pogo_filter_no_species_selected"), sink == null ? null : sink::track);
         }
 
         /** Canonical sorted comma-separated IDs from the working allowlist, restricted to the selectable range. */
@@ -305,10 +305,10 @@ public final class LiveFeedFilterDialog {
             body.setPadding(pad, dp(8), pad, 0);
 
             final EditText name = new EditText(ui);
-            name.setHint("Name this preset");
+            name.setHint(I18n.t("pogo_fdf_preset_name_hint"));
             name.setSingleLine(true);
             body.addView(name, new LinearLayout.LayoutParams(-1, dp(48)));
-            Button save = button("Save current filters");
+            Button save = button(I18n.t("pogo_fdf_save_current"));
             body.addView(save, new LinearLayout.LayoutParams(-1, dp(44)));
 
             final LinearLayout listCol = new LinearLayout(ui);
@@ -319,23 +319,23 @@ public final class LiveFeedFilterDialog {
             body.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
             AlertDialog manager = Theme.builder(ui)
-                .setTitle("Filter presets")
+                .setTitle(I18n.t("pogo_fdf_presets_title"))
                 .setView(body)
-                .setNegativeButton("Close", null)
+                .setNegativeButton(I18n.t("close"), null)
                 .create();
             if (sink != null) sink.track(manager);
 
             final Runnable[] rebuild = new Runnable[1];
             rebuild[0] = () -> {
                 listCol.removeAllViews();
-                if (names.isEmpty()) { listCol.addView(caption("No saved presets yet.")); }
+                if (names.isEmpty()) { listCol.addView(caption(I18n.t("pogo_fdf_no_presets"))); }
                 for (String n : new ArrayList<>(names)) {
                     LinearLayout row = new LinearLayout(ui);
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     TextView nameView = label(n, 14);
                     row.addView(nameView, new LinearLayout.LayoutParams(0, -2, 1));
-                    Button apply = button("Apply"), del = button("Delete");
+                    Button apply = button(I18n.t("apply")), del = button(I18n.t("delete"));
                     row.addView(apply, new LinearLayout.LayoutParams(-2, dp(40)));
                     row.addView(del, new LinearLayout.LayoutParams(-2, dp(40)));
                     listCol.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -344,7 +344,7 @@ public final class LiveFeedFilterDialog {
                         if (p != null) {
                             try { working.put("pvp_only", false); } catch (JSONException ignored) { } // older presets
                             copyAll(p, working); populate();
-                            status.setText("Preset \"" + n + "\" loaded. Apply to use it.");
+                            status.setText(I18n.format("pogo_fdf_preset_loaded", n));
                         }
                         manager.dismiss();
                     });
@@ -357,21 +357,21 @@ public final class LiveFeedFilterDialog {
             };
             save.setOnClickListener(v -> {
                 String n = name.getText().toString().trim();
-                if (n.isEmpty() || n.length() > 40) { toast("Use a preset name of 1 to 40 characters."); return; }
-                if (!presets.has(n) && presets.length() >= 25) { toast("You can save up to 25 presets."); return; }
+                if (n.isEmpty() || n.length() > 40) { toast(I18n.t("pogo_fdf_name_range")); return; }
+                if (!presets.has(n) && presets.length() >= 25) { toast(I18n.t("pogo_fdf_max_presets")); return; }
                 collectNumbers();
                 try {
                     JSONObject validated = LiveFeedFilters.fromJson(working).toStoredJson();
                     JSONObject next = new JSONObject(presets.toString()); next.put(n, validated);
-                    if (next.toString().length() > 150000) { toast("Saved presets are too large."); return; }
+                    if (next.toString().length() > 150000) { toast(I18n.t("pogo_fdf_presets_too_large")); return; }
                     presets.put(n, validated);
                     writePresets(presets);
                     if (!names.contains(n)) names.add(n);
                     java.util.Collections.sort(names);
                     name.setText("");
                     rebuild[0].run();
-                    toast("Preset saved.");
-                } catch (JSONException e) { toast("Couldn't save that preset."); }
+                    toast(I18n.t("pogo_fdf_preset_saved"));
+                } catch (JSONException e) { toast(I18n.t("pogo_fdf_save_failed")); }
             });
 
             manager.setOnShowListener(d -> { Theme.style(body); Theme.chrome(manager); rebuild[0].run(); });

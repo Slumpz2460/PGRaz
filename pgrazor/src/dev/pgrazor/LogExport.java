@@ -36,7 +36,7 @@ public final class LogExport {
             root.put("speedKmh",speedKmh);root.put("settings",settings);
             root.put("preferences",groups);
             return root.toString().getBytes(StandardCharsets.UTF_8);
-        } catch(JSONException error) { throw new IOException("Cannot capture settings",error); }
+        } catch(JSONException error) { throw new IOException(I18n.t("log_capture_settings_failed"),error); }
     }
     private static JSONObject preferenceGroups(Context context)throws IOException {
         String[] scopes={"pgrazor-map","pgrazor-overlays","pgrazor-livefeed","pgrazor-pogofeed"};
@@ -58,7 +58,7 @@ public final class LogExport {
             events.put("go_wild_november_2026.auto_ball_safari",dev.pgrazor.events.EventSettings.wildAutoBallSafari(context));
             groups.put("pgrazor-events-v1",events);
             return groups;
-        } catch(JSONException error) { throw new IOException("Cannot capture preferences",error); }
+        } catch(JSONException error) { throw new IOException(I18n.t("log_capture_prefs_failed"),error); }
     }
     /**
      * The log to save once the file picker returns: the one picked before it opened, while it is
@@ -140,7 +140,7 @@ public final class LogExport {
         try {
             Control.event("export-start",includeSettings?"zip":"txt");
             long count=VerifiedExport.save(destination,out->{
-                if(file==null)throw new IOException("No log is available.");
+                if(file==null)throw new IOException(I18n.t("log_no_log"));
                 List<File> run=runSegments(file);
                 if(includeSettings) {
                     byte[] settings=settingsJson(Control.diagnosticSettings(),Control.engine.speedKmh,preferenceGroups(context));
@@ -163,10 +163,10 @@ public final class LogExport {
         return copyToExternal(context,file,false);
     }
     public static File copyToExternal(Context context,File file,boolean includeSettings) throws IOException {
-        if(file==null) throw new IOException("No log is available");
+        if(file==null) throw new IOException(I18n.t("log_no_log"));
         File dir=context.getExternalFilesDir("pgrazor-logs");
         if(dir==null) dir=new File(context.getFilesDir(),"pgrazor-logs/exports");
-        if(!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create export folder");
+        if(!dir.isDirectory() && !dir.mkdirs()) throw new IOException(I18n.t("log_cannot_create_folder"));
         // Named after the run's first segment still on disk: the whole run is in it.
         String first=runSegments(file).get(0).getName();
         String name=includeSettings?first.replaceFirst("\\.txt$","")+".zip":first;

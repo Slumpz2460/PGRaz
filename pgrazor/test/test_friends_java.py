@@ -98,7 +98,7 @@ class FriendsJavaTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding='utf-8')
                 sources.append(path)
-            sources += [ROOT / 'src/dev/pgrazor/Friends.java', ROOT / 'test/FriendsTest.java']
+            sources += [ROOT / 'src/dev/pgrazor/I18n.java', ROOT / 'src/dev/pgrazor/Friends.java', ROOT / 'test/FriendsTest.java']
             compiled = subprocess.run([str(compiler), '-encoding', 'UTF-8', '-d', str(work), *map(str, sources)],
                                       capture_output=True, text=True, timeout=45)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)

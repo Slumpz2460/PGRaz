@@ -67,9 +67,9 @@ final class AccountSwitcher {
      * {@code sameLocation} asks for Sync location, for runs where both accounts must stand in one place.
      */
     static String blocker(String otherId, boolean sameLocation) {
-        if (!ready() || trainer(current()).isEmpty()) return "Game not ready.";
-        if (sameLocation && !AccountProfiles.globalLocation()) return "Turn on Sync location in Accounts first.";
-        if (!usable(otherId)) return "Sign in to that account once first.";
+        if (!ready() || trainer(current()).isEmpty()) return I18n.t("accsw_game_not_ready");
+        if (sameLocation && !AccountProfiles.globalLocation()) return I18n.t("accsw_sync_location");
+        if (!usable(otherId)) return I18n.t("accsw_sign_in_once");
         return null;
     }
 

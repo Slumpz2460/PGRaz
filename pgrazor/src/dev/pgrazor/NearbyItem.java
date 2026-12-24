@@ -66,8 +66,8 @@ final class NearbyItem {
         String rocket(long now) {
             if (incidentEnd <= now) return null;
             switch (incident) {
-                case 1: case 4: return PokemonTypes.valid(rocketType) ? PokemonTypes.name(rocketType) + " grunt" : "Grunt";
-                case 2: return "Leader"; case 3: return "Giovanni"; default: return null;
+                case 1: case 4: return PokemonTypes.valid(rocketType) ? I18n.format("nearby_item_typed_grunt", PokemonTypes.name(rocketType)) : I18n.t("nearby_item_grunt");
+                case 2: return I18n.t("nearby_item_leader"); case 3: return "Giovanni"; default: return null;
             }
         }
         boolean stationEnded(long now) { return stationEnd > 0 && stationEnd <= now; }
@@ -84,7 +84,7 @@ final class NearbyItem {
         String tierLabel() {
             String t = raidTier.replace("_", " ").trim();
             if (t.isEmpty()) return "";
-            return t.matches("[0-9]+") ? "Tier " + t : t.substring(0, 1).toUpperCase(Locale.US) + t.substring(1);
+            return t.matches("[0-9]+") ? I18n.format("nearby_item_tier", t) : t.substring(0, 1).toUpperCase(Locale.US) + t.substring(1);
         }
     }
 

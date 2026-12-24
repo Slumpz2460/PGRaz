@@ -69,7 +69,11 @@ final class Updater {
     private static final Object LOCK = new Object();
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile int state = NONE;
-    private static volatile String tag = "", pageUrl = "", apkUrl = "", sumsUrl = "", note = "", notes = "";
+    private static volatile String tag = "", pageUrl = "", apkUrl = "", sumsUrl = "", notes = "";
+    // The current install/download note is stored as an I18n key (and optional args), so a later
+    // language change shows it in the new language instead of stale English text.
+    private static volatile String noteKey = "", noteArgKey = "";
+    private static volatile Object[] noteArgs = new Object[0];
     // The release file this build updates from.
     private static volatile String asset = UpdateRules.assetName(false);
     private static volatile long size, received;
@@ -89,29 +93,41 @@ final class Updater {
 
     static String title() {
         switch (state) {
-            case DOWNLOADING: return "Downloading " + tag;
-            case INSTALLING: return "Installing " + tag;
-            case FAILED: return "Update " + tag + " did not install";
-            case DOWNLOADED: return "Update " + tag + " downloaded";
-            default: return "Update available: " + tag;
+            case DOWNLOADING: return I18n.format("upd_title_downloading", tag);
+            case INSTALLING: return I18n.format("upd_title_installing", tag);
+            case FAILED: return I18n.format("upd_title_failed", tag);
+            case DOWNLOADED: return I18n.format("upd_title_downloaded", tag);
+            default: return I18n.format("upd_title_available", tag);
         }
     }
 
     static String detail() {
         switch (state) {
             case DOWNLOADING:
-                return size > 0 ? Math.min(100, received * 100 / size) + "% of " + UpdateRules.megabytes(size) : "Starting";
-            case INSTALLING: return note.isEmpty() ? "Waiting for Android to install it" : note;
-            case FAILED: return note + (viaDownloads ? " · tap to download it to Downloads and install it from there" : " · tap to try again");
+                return size > 0 ? I18n.format("upd_detail_progress", Math.min(100, received * 100 / size), UpdateRules.megabytes(size)) : I18n.t("set_starting");
+            case INSTALLING: return noteKey.isEmpty() ? I18n.t("upd_detail_waiting_install") : noteText();
+            case FAILED: return noteText() + I18n.t(viaDownloads ? "upd_detail_failed_downloads_suffix" : "upd_detail_failed_retry_suffix");
             case DOWNLOADED:
                 // Downloads lists the file under its download title, "PGRazor <tag>".
-                return PgAssets.rooted() ? "Tap to open PGRazor " + tag + " in Downloads: update the installer, open it and tap Install module"
-                    : "Tap to open PGRazor " + tag + " in Downloads and install it";
+                return I18n.format(PgAssets.rooted() ? "upd_detail_downloaded_rooted" : "upd_detail_downloaded", tag);
             default:
                 String megabytes = UpdateRules.megabytes(size);
-                String what = !notes.isEmpty() && state == AVAILABLE ? "Tap to see what's new" : PgAssets.rooted() ? "Tap to download the Root installer" : installsHere && !viaDownloads ? "Tap to download and install" : "Tap to download";
-                return megabytes.isEmpty() ? what : what + " (" + megabytes + ")";
+                String what = !notes.isEmpty() && state == AVAILABLE ? I18n.t("upd_detail_whats_new") : PgAssets.rooted() ? I18n.t("upd_detail_download_root") : installsHere && !viaDownloads ? I18n.t("upd_detail_download_install") : I18n.t("upd_detail_download");
+                return megabytes.isEmpty() ? what : I18n.format("upd_detail_with_size", what, megabytes);
         }
+    }
+
+    private static String noteText() {
+        String key = noteKey;
+        if (key.isEmpty()) return "";
+        String argKey = noteArgKey;
+        if (!argKey.isEmpty()) return I18n.format(key, I18n.t(argKey));
+        Object[] args = noteArgs;
+        return args.length == 0 ? I18n.t(key) : I18n.format(key, args);
+    }
+
+    private static void setNote(String key, Object... args) {
+        noteKey = key; noteArgKey = ""; noteArgs = args;
     }
 
     private static void changed() {
@@ -119,10 +135,31 @@ final class Updater {
         if (target != null) main.post(target);
     }
 
-    private static void fail(String reason) {
-        note = reason; state = FAILED;
-        Control.event("update", "failed: " + reason);
+    private static void fail(String key, Object... args) {
+        setNote(key, args); state = FAILED;
+        Control.event("update", "failed: " + key + (args.length == 0 ? "" : " " + java.util.Arrays.toString(args)));
         changed();
+    }
+
+    private static void failWithKey(String key, String argKey) {
+        noteKey = key; noteArgKey = argKey; noteArgs = new Object[0]; state = FAILED;
+        Control.event("update", "failed: " + key + " (" + argKey + ")");
+        changed();
+    }
+
+    /** Thrown while downloading/verifying; shown as a localized sentence in the update row. */
+    private static final class MessageException extends IOException {
+        final String key; final Object[] args;
+        MessageException(String key, Object... args) { super(key); this.key = key; this.args = args; }
+    }
+
+    private static void failReason(Exception error) {
+        if (error instanceof MessageException) {
+            MessageException message = (MessageException) error;
+            fail(message.key, message.args);
+        } else {
+            fail("upd_error_download_failed");
+        }
     }
 
     /** Looks for a newer release in the background, at most every few hours. Safe to call often. */
@@ -154,7 +191,7 @@ final class Updater {
                 if (!page.startsWith("https://github.com/jpitty03/PGRazor/")) page = RELEASES;
                 // A release still uploading its files is offered on a later check.
                 if (apk.isEmpty()) return;
-                tag = latest; pageUrl = page; apkUrl = apk; sumsUrl = sums; size = bytes; note = ""; asset = wanted;
+                tag = latest; pageUrl = page; apkUrl = apk; sumsUrl = sums; size = bytes; setNote(""); asset = wanted;
                 notes = UpdateRules.notes(release.optString("body", ""));
                 if (state == NONE || state == AVAILABLE || state == FAILED) state = AVAILABLE;
                 Control.event("update", "available " + latest + " installed=" + BuildVersion.NAME + " file=" + wanted + " inApp=" + installsHere);
@@ -182,7 +219,7 @@ final class Updater {
         if (now == NONE || now == DOWNLOADING || now == INSTALLING) return;
         if (now == DOWNLOADED) {
             try { activity.startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-            catch (Exception unavailable) { Toast.makeText(activity, "Open your Downloads to install " + asset, Toast.LENGTH_LONG).show(); }
+            catch (Exception unavailable) { Toast.makeText(activity, I18n.format("upd_toast_open_downloads", asset), Toast.LENGTH_LONG).show(); }
             return;
         }
         // The first tap on a new release shows what changed; Update there goes on.
@@ -204,8 +241,8 @@ final class Updater {
         TextView text = new TextView(ui); text.setText(shown);
         int pad = Theme.dp(ui, 16); text.setPadding(pad, pad / 2, pad, pad / 2);
         ScrollView scroll = new ScrollView(ui); scroll.addView(text);
-        AlertDialog dialog = Theme.builder(ui).setTitle("What's new in " + tag).setView(scroll)
-            .setPositiveButton("Update", (d, w) -> start(activity)).setNegativeButton("Later", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.format("upd_whats_new_title", tag)).setView(scroll)
+            .setPositiveButton(I18n.t("upd_update"), (d, w) -> start(activity)).setNegativeButton(I18n.t("upd_later"), null).create();
         DialogLifecycle.bind(activity, dialog, null);
         dialog.setOnShowListener(d -> {
             Theme.style(text); Theme.chrome(dialog);
@@ -222,7 +259,7 @@ final class Updater {
         if (inApp && !activity.getPackageManager().canRequestPackageInstalls()) {
             try {
                 activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName())));
-                Toast.makeText(activity, "Allow installs from this app, then tap the update again", Toast.LENGTH_LONG).show();
+                Toast.makeText(activity, I18n.t("upd_toast_allow_installs"), Toast.LENGTH_LONG).show();
             } catch (Exception unavailable) { openPage(activity); }
             return;
         }
@@ -231,22 +268,22 @@ final class Updater {
             if (busy) return;
             busy = true;
         }
-        received = 0; note = ""; state = DOWNLOADING; changed();
+        received = 0; setNote(""); state = DOWNLOADING; changed();
         new Thread(() -> {
             try { if (inApp) downloadAndInstall(app); else downloadWithSystem(app); }
-            catch (Exception e) { fail(e.getMessage() == null || e.getMessage().isEmpty() ? "Download failed" : e.getMessage()); }
+            catch (Exception e) { failReason(e); }
             finally { synchronized (LOCK) { busy = false; } }
         }, "pgrazor-update").start();
     }
 
     private static void openPage(Activity activity) {
         try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pageUrl.isEmpty() ? RELEASES : pageUrl))); }
-        catch (Exception unavailable) { Toast.makeText(activity, "No app available to open the download page", Toast.LENGTH_SHORT).show(); }
+        catch (Exception unavailable) { Toast.makeText(activity, I18n.t("upd_toast_no_app"), Toast.LENGTH_SHORT).show(); }
     }
 
     private static String expectedChecksum(String sums) throws Exception {
         String wanted = sums.isEmpty() ? null : UpdateRules.checksum(new String(read(sums, 64 * 1024), "UTF-8"), asset);
-        if (wanted == null) throw new IOException("This release has no checksum to verify against");
+        if (wanted == null) throw new MessageException("upd_error_no_checksum");
         return wanted;
     }
 
@@ -259,37 +296,37 @@ final class Updater {
     /** The patched app: download into the app's cache, verify, then install through the system installer. */
     private static void downloadAndInstall(Context app) throws Exception {
         String url = apkUrl, sums = sumsUrl, version = tag; long expected = size;
-        if (!UpdateRules.trustedUrl(url)) throw new IOException("Unexpected download address");
-        if (!UpdateRules.sizeAllowed(expected)) throw new IOException("Unexpected download size");
+        if (!UpdateRules.trustedUrl(url)) throw new MessageException("upd_error_unexpected_url");
+        if (!UpdateRules.sizeAllowed(expected)) throw new MessageException("upd_error_unexpected_size");
         // The checksum list is small; without it the download is not trusted.
         String wanted = expectedChecksum(sums);
         File folder = new File(app.getCacheDir(), "pgrazor-update");
         File[] old = folder.listFiles();
         if (old != null) for (File file : old) file.delete();
-        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("No room to save the update");
+        if (!folder.isDirectory() && !folder.mkdirs()) throw new MessageException("upd_error_no_room");
         if (folder.getUsableSpace() < expected + UpdateRules.SPARE_BYTES)
-            throw new IOException("Not enough free space (" + UpdateRules.megabytes(expected + UpdateRules.SPARE_BYTES) + " needed)");
+            throw new MessageException("upd_error_not_enough_space", UpdateRules.megabytes(expected + UpdateRules.SPARE_BYTES));
         File file = new File(folder, "update.apk");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         HttpURLConnection http = open(url);
         try {
-            if (http.getResponseCode() != 200) throw new IOException("Download failed (HTTP " + http.getResponseCode() + ")");
+            if (http.getResponseCode() != 200) throw new MessageException("upd_error_http", http.getResponseCode());
             long total = 0, shown = 0;
             try (InputStream in = http.getInputStream(); OutputStream out = new FileOutputStream(file)) {
                 byte[] buffer = new byte[64 * 1024]; int count;
                 while ((count = in.read(buffer)) != -1) {
                     total += count;
-                    if (total > expected) throw new IOException("Download is larger than the release says");
+                    if (total > expected) throw new MessageException("upd_error_too_large");
                     out.write(buffer, 0, count); digest.update(buffer, 0, count);
                     received = total;
                     if (total - shown >= expected / 100 + 1) { shown = total; changed(); }
                 }
             }
-            if (total != expected) throw new IOException("Download was cut short");
+            if (total != expected) throw new MessageException("upd_error_cut_short");
         } finally { http.disconnect(); }
-        if (!hex(digest).equals(wanted)) { file.delete(); throw new IOException("Download did not match the release checksum"); }
+        if (!hex(digest).equals(wanted)) { file.delete(); throw new MessageException("upd_error_checksum_mismatch"); }
         Control.event("update", "downloaded " + version + " bytes=" + expected + " checksum ok");
-        state = INSTALLING; note = ""; changed();
+        state = INSTALLING; setNote(""); changed();
         install(app, file);
     }
 
@@ -299,11 +336,11 @@ final class Updater {
      */
     private static void downloadWithSystem(Context app) throws Exception {
         String url = apkUrl, sums = sumsUrl, version = tag, name = asset; long expected = size;
-        if (!UpdateRules.trustedUrl(url)) throw new IOException("Unexpected download address");
-        if (!UpdateRules.sizeAllowed(expected)) throw new IOException("Unexpected download size");
+        if (!UpdateRules.trustedUrl(url)) throw new MessageException("upd_error_unexpected_url");
+        if (!UpdateRules.sizeAllowed(expected)) throw new MessageException("upd_error_unexpected_size");
         String wanted = expectedChecksum(sums);
         DownloadManager manager = (DownloadManager) app.getSystemService(Context.DOWNLOAD_SERVICE);
-        if (manager == null) throw new IOException("Downloads are not available on this device");
+        if (manager == null) throw new MessageException("upd_error_no_downloads");
         DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url))
             .setTitle("PGRazor " + version).setDescription(name)
             .setMimeType("application/vnd.android.package-archive")
@@ -322,11 +359,11 @@ final class Updater {
                         soFar = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
                     }
                 }
-                if (status == -1) throw new IOException("Download was cancelled");
-                if (status == DownloadManager.STATUS_FAILED) throw new IOException("Download failed (" + reason + ")");
+                if (status == -1) throw new MessageException("upd_error_cancelled");
+                if (status == DownloadManager.STATUS_FAILED) throw new MessageException("upd_error_reason_code", reason);
                 if (status == DownloadManager.STATUS_SUCCESSFUL) break;
                 if (soFar != received) { received = soFar; changed(); }
-                if (System.currentTimeMillis() > deadline) throw new IOException("Download took too long");
+                if (System.currentTimeMillis() > deadline) throw new MessageException("upd_error_timeout");
                 Thread.sleep(1000);
             }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -335,10 +372,10 @@ final class Updater {
                 byte[] buffer = new byte[64 * 1024]; int count;
                 while ((count = in.read(buffer)) != -1) { total += count; digest.update(buffer, 0, count); }
             }
-            if (total != expected || !hex(digest).equals(wanted)) throw new IOException("Download did not match the release checksum");
+            if (total != expected || !hex(digest).equals(wanted)) throw new MessageException("upd_error_checksum_mismatch");
             kept = true;
             Control.event("update", "downloaded " + version + " " + name + " bytes=" + expected + " checksum ok (system download)");
-            state = DOWNLOADED; note = ""; changed();
+            state = DOWNLOADED; setNote(""); changed();
         } finally {
             // A failed or mismatching download is removed, with its notification, so it cannot be installed.
             if (!kept) manager.remove(id);
@@ -385,9 +422,9 @@ final class Updater {
                     Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                     prompted = true;
                     Control.event("update", "install prompt requested");
-                    note = "Confirm the update in the Android prompt"; changed();
+                    setNote("upd_note_confirm_prompt"); changed();
                     try { if (confirm != null) context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-                    catch (Exception e) { fail("Android could not show the install prompt"); }
+                    catch (Exception e) { fail("upd_error_no_prompt"); }
                     return;
                 }
                 // A successful update replaces this process, so success is rarely seen here.
@@ -404,12 +441,21 @@ final class Updater {
                     File[] cached = new File(context.getApplicationContext().getCacheDir(), "pgrazor-update").listFiles();
                     if (cached != null) for (File file : cached) file.delete();
                 }
-                fail(refused && !prompted ? "Android stopped the in-app install" + (reason == null || reason.isEmpty() ? "" : " (" + reason + ")")
-                    : status == PackageInstaller.STATUS_FAILURE_ABORTED ? "Install cancelled"
-                    : status == PackageInstaller.STATUS_FAILURE_STORAGE ? "Not enough free space to install"
-                    : status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
-                        ? "Android refused the update (" + (reason == null ? "incompatible" : reason) + ")"
-                    : "Android could not install it" + (reason == null || reason.isEmpty() ? "" : " (" + reason + ")"));
+                if (refused && !prompted) {
+                    if (reason == null || reason.isEmpty()) fail("upd_error_stopped_in_app");
+                    else fail("upd_error_stopped_in_app_reason", reason);
+                } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                    fail("upd_error_install_cancelled");
+                } else if (status == PackageInstaller.STATUS_FAILURE_STORAGE) {
+                    fail("upd_error_no_space_install");
+                } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
+                    if (reason == null) failWithKey("upd_error_refused_reason", "upd_reason_incompatible");
+                    else fail("upd_error_refused_reason", reason);
+                } else if (reason == null || reason.isEmpty()) {
+                    fail("upd_error_install_failed");
+                } else {
+                    fail("upd_error_install_failed_reason", reason);
+                }
             }
         };
         IntentFilter filter = new IntentFilter(STATUS_ACTION);

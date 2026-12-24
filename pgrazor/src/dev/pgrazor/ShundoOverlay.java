@@ -17,13 +17,14 @@ import android.widget.TextView;
  * been started; the close button stops the sniper and hides it.
  */
 public final class ShundoOverlay extends LinearLayout {
-    private static final String[] LABELS = {"Visits", "Checked", "Shiny", "Caught", "Missed"};
+    private static final String[] LABEL_KEYS = {"shundoov_visits", "shundoov_checked", "shundoov_shiny", "shundoov_caught", "shundoov_missed"};
+    private static final int LABEL_COUNT = LABEL_KEYS.length;
     private static final int GREEN = Color.rgb(56, 181, 112), GOLD = Color.rgb(240, 190, 60);
 
     private final Activity activity;
     private final View dot;
     private final TextView title, step, dark, toggle, close;
-    private final TextView[] numbers = new TextView[LABELS.length], labels = new TextView[LABELS.length];
+    private final TextView[] numbers = new TextView[LABEL_COUNT], labels = new TextView[LABEL_COUNT];
     private Boolean lastRunning;  // null until first painted while shown
     private String lastStep = "";
     private final int[] lastCounts = {-1, -1, -1, -1, -1};
@@ -43,7 +44,7 @@ public final class ShundoOverlay extends LinearLayout {
         dotLayout.rightMargin = dp(7);
         top.addView(dot, dotLayout);
         title = new TextView(activity);
-        title.setText("Shiny Sniper");
+        title.setText(I18n.t("task_shiny_sniper"));
         title.setTextSize(14);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setSingleLine(true);
@@ -51,7 +52,7 @@ public final class ShundoOverlay extends LinearLayout {
         top.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
         dark = iconButton("☾", 21);
         dark.setIncludeFontPadding(false);
-        dark.setContentDescription("Dark screen to save battery. Tap the black screen to bring the game back.");
+        dark.setContentDescription(I18n.t("shundoov_dark_desc"));
         dark.setOnClickListener(v -> ShundoSniper.setDark(true));
         top.addView(dark, square(dp(32), dp(4)));
         toggle = new TextView(activity);
@@ -64,7 +65,7 @@ public final class ShundoOverlay extends LinearLayout {
         toggleLayout.leftMargin = dp(6);
         top.addView(toggle, toggleLayout);
         close = iconButton("×", 18);
-        close.setContentDescription("Stop Shiny Sniper and hide this card");
+        close.setContentDescription(I18n.t("shundoov_close_desc"));
         close.setOnClickListener(v -> { ShundoSniper.closeOverlay(activity); refresh(true); });
         top.addView(close, square(dp(30), dp(2)));
         addView(top);
@@ -83,7 +84,7 @@ public final class ShundoOverlay extends LinearLayout {
         LayoutParams rowLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         rowLayout.topMargin = dp(8);
         rowLayout.rightMargin = dp(4);
-        for (int i = 0; i < LABELS.length; i++) {
+        for (int i = 0; i < LABEL_COUNT; i++) {
             LinearLayout cell = new LinearLayout(activity);
             cell.setOrientation(VERTICAL);
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -93,7 +94,7 @@ public final class ShundoOverlay extends LinearLayout {
             numbers[i].setSingleLine(true);
             cell.addView(numbers[i]);
             labels[i] = new TextView(activity);
-            labels[i].setText(LABELS[i]);
+            labels[i].setText(I18n.t(LABEL_KEYS[i]));
             labels[i].setTextSize(10);
             labels[i].setSingleLine(true);
             cell.addView(labels[i]);
@@ -128,13 +129,16 @@ public final class ShundoOverlay extends LinearLayout {
         if (lastRunning == null || running != lastRunning) {
             lastRunning = running;
             dot.setBackground(SettingsUi.rounded(activity, running ? GREEN : 0xFF8A8F98, 4));
-            toggle.setText(running ? "Stop" : "Start");
             toggle.setTextColor(running ? Theme.ink() : Color.WHITE);
             toggle.setBackground(SettingsUi.rounded(activity, running ? 0x22808080 : GREEN, 15));
             dark.setVisibility(running ? VISIBLE : GONE);
             dark.setBackground(SettingsUi.rounded(activity, 0x22808080, 16));
-            setContentDescription("Shiny Sniper " + (running ? "running" : "stopped") + ". Drag to reposition.");
         }
+        title.setText(I18n.t("task_shiny_sniper"));
+        toggle.setText(I18n.t(running ? "stop" : "start"));
+        dark.setContentDescription(I18n.t("shundoov_dark_desc"));
+        close.setContentDescription(I18n.t("shundoov_close_desc"));
+        setContentDescription(I18n.t(running ? "shundoov_desc_running" : "shundoov_desc_stopped"));
         title.setTextColor(Theme.ink());
         step.setTextColor(Theme.muted());
         dark.setTextColor(Theme.ink());
@@ -146,6 +150,7 @@ public final class ShundoOverlay extends LinearLayout {
             if (counts[i] != lastCounts[i]) { lastCounts[i] = counts[i]; numbers[i].setText(compact(counts[i])); }
             boolean hit = (i == 2 || i == 3) && counts[i] > 0;  // shiny and caught stand out once there are any
             numbers[i].setTextColor(hit ? GOLD : Theme.ink());
+            labels[i].setText(I18n.t(LABEL_KEYS[i]));
             labels[i].setTextColor(Theme.muted());
         }
     }

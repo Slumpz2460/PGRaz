@@ -27,18 +27,18 @@ final class SettingsBackup {
     void show(){
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         int p=Theme.dp(activity,20);root.setPadding(p,p*3,p,p*2);
-        TextView title=new TextView(activity);title.setText("Settings backup");title.setTextSize(22);root.addView(title);
-        TextView detail=new TextView(activity);detail.setText("Save a backup outside the app to keep settings through reinstalls. Includes Favorites and gym list coordinates. Login tokens, current location, cooldown history and active routes are excluded.\n\nImport replaces the included settings and favorites. Autopilot stays off.");detail.setPadding(0,p,0,p);root.addView(detail);
-        export=new Button(activity);export.setText("Export settings");root.addView(export);
-        restore=new Button(activity);restore.setText("Import settings");root.addView(restore);
+        TextView title=new TextView(activity);title.setText(I18n.t("backup_title"));title.setTextSize(22);root.addView(title);
+        TextView detail=new TextView(activity);detail.setText(I18n.t("backup_detail"));detail.setPadding(0,p,0,p);root.addView(detail);
+        export=new Button(activity);export.setText(I18n.t("backup_export"));root.addView(export);
+        restore=new Button(activity);restore.setText(I18n.t("backup_import"));root.addView(restore);
         status=new TextView(activity);status.setPadding(0,p,0,p);root.addView(status);
-        back=new Button(activity);back.setText("Back to game");back.setOnClickListener(v->{if(dialog!=null)dialog.dismiss();else activity.finish();});root.addView(back);
+        back=new Button(activity);back.setText(I18n.t("backup_back"));back.setOnClickListener(v->{if(dialog!=null)dialog.dismiss();else activity.finish();});root.addView(back);
         export.setOnClickListener(v->pick(EXPORT));restore.setOnClickListener(v->pick(IMPORT));
         ScrollView scroll=new ScrollView(activity);scroll.addView(root);Theme.style(scroll);
         // The standalone activity can have a light window behind the dark PGRazor theme.
         scroll.setBackgroundColor(Theme.surface());
         if(PgAssets.rooted()){
-            detail.append("\n\nRoot uses a fixed file in the game's external files folder. Copy it elsewhere before uninstalling the game; to import, place your backup at this path:\n"+rootedFile());
+            detail.append(I18n.format("backup_rooted_note",rootedFile()));
             dialog=Theme.builder(Theme.wrap(activity)).setView(scroll).create();
             dialog.setCancelable(false);dialog.setOnShowListener(d->Theme.chrome(dialog));dialog.show();
         }else{
@@ -52,10 +52,10 @@ final class SettingsBackup {
     private void pick(int code){
         if(PgAssets.rooted()){
             File file=rootedFile();
-            if(file==null){status.setText("External storage is unavailable.");return;}
+            if(file==null){status.setText(I18n.t("backup_storage_unavailable"));return;}
             Theme.show(Theme.builder(Theme.wrap(activity))
-                .setMessage(code==EXPORT?"Replace the settings backup at "+file+"?":"Replace settings with the backup at "+file+"? Autopilot will stay off.")
-                .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,w)->result(code,Activity.RESULT_OK,new Intent().setData(Uri.fromFile(file)))));
+                .setMessage(code==EXPORT?I18n.format("backup_confirm_export",file):I18n.format("backup_confirm_import",file))
+                .setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("continue"),(d,w)->result(code,Activity.RESULT_OK,new Intent().setData(Uri.fromFile(file)))));
             return;
         }
         if(code==EXPORT){
@@ -64,7 +64,7 @@ final class SettingsBackup {
         }
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
         DocumentExport.startInDownloads(i);
-        try{activity.startActivityForResult(i,code);}catch(android.content.ActivityNotFoundException | SecurityException e){status.setText("Cannot open the file picker.");}
+        try{activity.startActivityForResult(i,code);}catch(android.content.ActivityNotFoundException | SecurityException e){status.setText(I18n.t("file_picker_unavailable"));}
     }
     void result(int request,int result,Intent data){
         if((request!=EXPORT&&request!=IMPORT)||result!=Activity.RESULT_OK||data==null||data.getData()==null)return;
@@ -72,7 +72,7 @@ final class SettingsBackup {
     }
     private void run(int request, Uri uri){
         if(busy)return;busy=true;
-        export.setEnabled(false);restore.setEnabled(false);back.setEnabled(false);status.setText(request==EXPORT?"Saving backup...":"Restoring backup...");
+        export.setEnabled(false);restore.setEnabled(false);back.setEnabled(false);status.setText(request==EXPORT?I18n.t("backup_saving"):I18n.t("backup_restoring"));
         new Thread(()->{
             String message;
             try{
@@ -86,26 +86,26 @@ final class SettingsBackup {
                     long bytes=VerifiedExport.save(dest, out->{
                         try { writeBackup(snapshot(activity),out,skipped); }
                         catch(IOException e){throw e;}
-                        catch(Exception e){throw new IOException("Could not prepare settings.",e);}
+                        catch(Exception e){throw new IOException(I18n.t("backup_prepare_failed"),e);}
                     });
-                    message=uri==null?"Saved to Downloads/PGRazor/"+name:"Settings exported and verified.";
-                    if(!skipped.isEmpty())message+="\nSkipped settings: "+String.join(", ",skipped);
+                    message=uri==null?I18n.format("backup_saved_downloads",name):I18n.t("backup_exported");
+                    if(!skipped.isEmpty())message+=I18n.format("backup_skipped",String.join(", ",skipped));
                     Control.event("settings-backup","verifiedBytes="+bytes+" skipped="+String.join(",",skipped));
                 }else{
                     JSONObject document;
                     try(InputStream in=activity.getContentResolver().openInputStream(uri)){
-                        if(in==null)throw new IOException("Cannot open backup");
+                        if(in==null)throw new IOException(I18n.t("backup_open_failed"));
                         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
-                        while((n=in.read(buf))!=-1){if(out.size()+n>LIMIT)throw new IOException("Backup is too large");out.write(buf,0,n);}
+                        while((n=in.read(buf))!=-1){if(out.size()+n>LIMIT)throw new IOException(I18n.t("backup_too_large"));out.write(buf,0,n);}
                         document=new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
                     }
-                    restore(activity,document);message="Settings restored. Return to the game to use them. Autopilot is off.";
+                    restore(activity,document);message=I18n.t("backup_restored");
                 }
             }catch(Exception e){
                 Control.event("settings-backup","failed: "+e+" cause="+e.getCause());
                 message=request==EXPORT && e instanceof IOException
                     ? DocumentExport.failure((IOException)e, uri!=null&&!PgAssets.rooted())
-                    : "Backup failed: "+(e.getMessage()==null?"Invalid file or storage unavailable":e.getMessage());
+                    : I18n.format("backup_failed",e.getMessage()==null?I18n.t("backup_failed_invalid"):e.getMessage());
             }
             final String text=message;activity.runOnUiThread(()->{busy=false;if(activity.isFinishing()||activity.isDestroyed())return;status.setText(text);export.setEnabled(true);restore.setEnabled(true);back.setEnabled(true);});
         },"pgrazor-settings-backup").start();
@@ -114,7 +114,7 @@ final class SettingsBackup {
         skipped.addAll(SettingsBackupRules.removeInvalid(backup));
         SettingsBackupRules.validate(backup);
         byte[] bytes=backup.toString(2).getBytes(StandardCharsets.UTF_8);
-        if(bytes.length>LIMIT)throw new IOException("Backup is too large.");
+        if(bytes.length>LIMIT)throw new IOException(I18n.t("backup_too_large"));
         out.write(bytes);
     }
     boolean isBusy(){return busy;}
@@ -135,7 +135,7 @@ final class SettingsBackup {
             if(value instanceof Boolean)edit.putBoolean(key,(Boolean)value);
             else if(value instanceof Number){if(scope.equals("pgrazor-overlays"))edit.putFloat(key,((Number)value).floatValue());else edit.putInt(key,((Number)value).intValue());}
             else edit.putString(key,(String)value);
-        }if(!edit.commit())throw new IOException("Could not save settings");
+        }if(!edit.commit())throw new IOException(I18n.t("backup_save_failed"));
     }
     private static synchronized void restore(Context context,JSONObject document)throws Exception{
         SettingsBackupRules.validate(document);JSONObject previous=snapshot(context),prefs=document.getJSONObject("preferences");

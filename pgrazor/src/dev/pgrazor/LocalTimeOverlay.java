@@ -41,10 +41,8 @@ final class LocalTimeOverlay extends TextView {
         lastRefresh = elapsed;
         String label = clock.label(Control.engine.latitude, Control.engine.longitude,
                 System.currentTimeMillis(), DateFormat.is24HourFormat(getContext()), Locale.getDefault());
-        if (!label.contentEquals(getText())) {
-            setText(label);
-            setContentDescription("Local time at spoofed location: " + label + ". Drag to move.");
-        }
+        if (!label.contentEquals(getText())) setText(label);
+        setContentDescription(I18n.format("localtime_desc", label));
     }
 
     void close() { closed = true; setVisibility(GONE); }

@@ -120,7 +120,7 @@ final class VgpController {
         if(cooldownRemaining.getAsLong()<=0)return;
         boolean tripped=false;
         synchronized(lock){
-            if(enabled.getAsBoolean()&&stopOnCooldown.getAsBoolean()){enabledWriter.accept(false);targetAt=0;guardReason="Paused for active cooldown; tap Autopilot to resume once it clears";tripped=true;}
+            if(enabled.getAsBoolean()&&stopOnCooldown.getAsBoolean()){enabledWriter.accept(false);targetAt=0;guardReason=I18n.t("vgp_cooldown_paused");tripped=true;}
         }
         if(tripped)event.accept("vgp-cooldown-guard","Autopilot switched off; cooldown active");
     }
@@ -170,9 +170,9 @@ final class VgpController {
         Application app=application;if(!enabled.getAsBoolean()||(options.getAsInt()&4)==0||app==null)return;
         if(android.os.Build.VERSION.SDK_INT>=33&&app.checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
         try{android.app.NotificationManager manager=(android.app.NotificationManager)app.getSystemService(android.content.Context.NOTIFICATION_SERVICE);
-            manager.createNotificationChannel(new android.app.NotificationChannel("pgrazor-vgp","PGRazor Autopilot",android.app.NotificationManager.IMPORTANCE_LOW));
+            manager.createNotificationChannel(new android.app.NotificationChannel("pgrazor-vgp",I18n.t("autopilot"),android.app.NotificationManager.IMPORTANCE_LOW));
             String message=action.equals("catch")?(success?I18n.t("vgp_caught"):I18n.t("vgp_not_caught")):(success?I18n.t("vgp_spun"):I18n.t("vgp_spin_unsuccessful"));
-            manager.notify(7301,new android.app.Notification.Builder(app,"pgrazor-vgp").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("PGRazor Autopilot").setContentText(message).setAutoCancel(true).build());
+            manager.notify(7301,new android.app.Notification.Builder(app,"pgrazor-vgp").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("PGRazor " + I18n.t("autopilot")).setContentText(message).setAutoCancel(true).build());
         }catch(RuntimeException error){event.accept("vgp-notification-error",error.toString());}
     }
     /** Losing the foreground switches VGP off, clears any target, and never auto-resumes. */

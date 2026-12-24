@@ -30,6 +30,15 @@ public final class MultiAccount {
         RAID("raid", "Auto-Raid"), GYM("gym", "Auto Gym"), ROCKET("rocket", "Auto Rocket"), MAX("max", "Auto Max"), DAILIES("dailies", "Dailies");
         final String key, label;
         Kind(String key, String label) { this.key = key; this.label = label; }
+        String localized() {
+            switch (this) {
+                case RAID: return I18n.t("task_auto_raid");
+                case GYM: return I18n.t("task_auto_gym");
+                case ROCKET: return I18n.t("task_auto_rocket");
+                case MAX: return I18n.t("task_auto_max");
+                default: return I18n.t("multiacc_kind_dailies");
+            }
+        }
         static Kind of(String key) { for (Kind k : values()) if (k.key.equals(key)) return k; return null; }
     }
 
@@ -193,8 +202,8 @@ public final class MultiAccount {
         synchronized (LOCK) {
             load();
             if (kind == null) return message;
-            if (!running) return kind.label + " | " + message;
-            return kind.label + " " + Math.min(index + 1, ids.size()) + "/" + ids.size() + " | " + progress();
+            if (!running) return kind.localized() + " | " + message;
+            return kind.localized() + " " + Math.min(index + 1, ids.size()) + "/" + ids.size() + " | " + progress();
         }
     }
 
@@ -213,24 +222,24 @@ public final class MultiAccount {
      * account). Throws with a short reason when it can't start.
      */
     public static void start(Kind k, Properties prefs) {
-        if (TrainerTeam.pending() != null) throw new IllegalStateException("Finish the current team check first.");
-        if (!AccountProfiles.globalLocation()) throw new IllegalStateException("Turn on Sync location in Accounts first.");
-        if (!AccountSwitcher.ready() || AccountSwitcher.trainer(AccountSwitcher.current()).isEmpty()) throw new IllegalStateException("Game not ready.");
-        if (Trade.running() || otherRunning(null)) throw new IllegalStateException("Stop the current automation first.");
+        if (TrainerTeam.pending() != null) throw new IllegalStateException(I18n.t("multiacc_finish_team_check_first"));
+        if (!AccountProfiles.globalLocation()) throw new IllegalStateException(I18n.t("multiacc_sync_location_first"));
+        if (!AccountSwitcher.ready() || AccountSwitcher.trainer(AccountSwitcher.current()).isEmpty()) throw new IllegalStateException(I18n.t("multiacc_game_not_ready"));
+        if (Trade.running() || otherRunning(null)) throw new IllegalStateException(I18n.t("multiacc_stop_current_automation"));
         if (k == Kind.GYM) {
             AutoGymPreferences g = new AutoGymPreferences(); g.read(prefs);
-            if (g.maxGyms <= 0) throw new IllegalStateException("Set Gyms to take down for multi-account.");
+            if (g.maxGyms <= 0) throw new IllegalStateException(I18n.t("multiacc_set_gyms"));
         }
         List<String> chosen = selected(k);
         String cur = AccountSwitcher.current();
-        for (String id : chosen) if (!id.equals(cur) && !AccountSwitcher.usable(id)) throw new IllegalStateException("Sign in to " + AccountSwitcher.trainer(id) + " once first.");
+        for (String id : chosen) if (!id.equals(cur) && !AccountSwitcher.usable(id)) throw new IllegalStateException(I18n.format("multiacc_sign_in_account", AccountSwitcher.trainer(id)));
         List<String> order = new ArrayList<>();
         if (chosen.contains(cur)) order.add(cur);
         for (String id : chosen) if (!id.equals(cur)) order.add(id);
-        if (!enabled(k)) throw new IllegalStateException("Pick another account.");
+        if (!enabled(k)) throw new IllegalStateException(I18n.t("multiacc_pick_another_account"));
         synchronized (LOCK) {
             load();
-            if (running) throw new IllegalStateException("A multi-account run is already going.");
+            if (running) throw new IllegalStateException(I18n.t("multiacc_already_going"));
             Properties frozen = new Properties(); frozen.putAll(prefs);
             if (TrainerTeam.required(k)) frozen.setProperty("unassignedTeam", teamMode(k).name());
             kind = k; home = cur; settings = write(frozen); ids.clear(); ids.addAll(order); results.clear();
@@ -240,7 +249,7 @@ public final class MultiAccount {
                 openRaidLog();
             }
             index = 0; cooldownMode = cooldownMode(k); running = true; endedAt = 0; AccountSwitcher.cancel(OWNER);
-            enter(order.get(0).equals(cur) ? "wait" : "switch", "Starting");
+            enter(order.get(0).equals(cur) ? "wait" : "switch", I18n.t("multiacc_starting"));
             save();
         }
         Control.event("multi-account", "Started " + k.label + " on " + count(order.size()));
@@ -254,7 +263,7 @@ public final class MultiAccount {
             load();
             if (!running || kind != k) return false;
             active = "active".equals(phase);
-            end("Stopped");
+            end(I18n.t("multiacc_stopped"));
         }
         if (active) stopAutomation(k);
         return true;
@@ -276,10 +285,10 @@ public final class MultiAccount {
     private static void advance(String result) {
         noteRaid("advance " + result);
         String who = AccountSwitcher.trainer(ids.get(Math.min(index, ids.size() - 1)));
-        results.add((who.isEmpty() ? "Account " + (index + 1) : who) + ": " + result);
+        results.add((who.isEmpty() ? I18n.format("multiacc_account_number", index + 1) : who) + ": " + result);
         index++;
-        if (index >= ids.size()) enter("home", "Back to " + AccountSwitcher.trainer(home));
-        else enter("switch", "Next: " + AccountSwitcher.trainer(ids.get(index)));
+        if (index >= ids.size()) enter("home", I18n.format("multiacc_back_to", AccountSwitcher.trainer(home)));
+        else enter("switch", I18n.format("multiacc_next", AccountSwitcher.trainer(ids.get(index))));
         save();
     }
 
@@ -289,9 +298,9 @@ public final class MultiAccount {
             if (!raidManual) return;
             if (index < 0 || index >= ids.size() || !AccountSwitcher.current().equals(ids.get(index)) || !AccountSwitcher.ready()
                     || !Control.automationReady() || Control.catchScreenVisible() || !Control.vgpMapVisible())
-                throw new IllegalStateException("Finish the raid and return to the map on this account first.");
+                throw new IllegalStateException(I18n.t("multiacc_finish_raid_map"));
             Control.event("multi-account", "Player confirmed raid review on account " + (index + 1));
-            advance("Manually reviewed");
+            advance(I18n.t("multiacc_manually_reviewed"));
         }
     }
 
@@ -313,42 +322,42 @@ public final class MultiAccount {
             long wall = System.currentTimeMillis(), inPhase = wall - phaseWall;
             String cur = AccountSwitcher.current();
             // Each account must start where the run began: never go on without Sync location.
-            if (!AccountProfiles.globalLocation() && !"active".equals(phase)) { end("Stopped: Sync location is off"); return; }
+            if (!AccountProfiles.globalLocation() && !"active".equals(phase)) { end(I18n.t("multiacc_stopped_sync_off")); return; }
             // A switch restarts the game and would cut off any other automation: wait for it to finish.
             if (("home".equals(phase) || "switch".equals(phase) || "wait".equals(phase)) && otherRunning(null)) {
-                phaseWall = wall; message = "Waiting for another automation to stop"; return;
+                phaseWall = wall; message = I18n.t("multiacc_waiting_stop"); return;
             }
             switch (phase) {
                 case "home":
-                    if (cur.equals(home)) { end("Done: " + count(ids.size())); return; }
-                    if (!go(home, inPhase)) end("Couldn't switch back to " + AccountSwitcher.trainer(home));
+                    if (cur.equals(home)) { end(I18n.format("multiacc_done", count(ids.size()))); return; }
+                    if (!go(home, inPhase)) end(I18n.format("multiacc_couldnt_back", AccountSwitcher.trainer(home)));
                     return;
                 case "switch":
                 case "wait": {
                     String target = ids.get(index), name = AccountSwitcher.trainer(target);
                     if (!cur.equals(target)) {
-                        if (!go(target, inPhase)) advance("couldn't switch");
+                        if (!go(target, inPhase)) advance(I18n.t("multiacc_couldnt_switch"));
                         return;
                     }
-                    if ("switch".equals(phase)) { enter("wait", "Waiting for " + name); save(); return; }
+                    if ("switch".equals(phase)) { enter("wait", I18n.format("multiacc_waiting_for", name)); save(); return; }
                     if (!AccountSwitcher.ready() || !Control.automationReady()) {
-                        if (inPhase > READY_MS) advance("game not ready");
-                        else message = "Waiting for " + name;
+                        if (inPhase > READY_MS) advance(I18n.t("multiacc_adv_game_not_ready"));
+                        else message = I18n.format("multiacc_waiting_for", name);
                         return;
                     }
                     if (!Control.mapShown()) {
                         if (readyAt == 0) readyAt = now;
-                        if (now - readyAt < LOAD_MS) { message = "Waiting for " + name; return; }
-                        if (restarts >= RESTARTS || Control.accountActivity() == null) { advance("game stuck loading"); return; }
-                        restarts++; readyAt = 0; phaseWall = wall; message = name + ": restarting the game"; save();
+                        if (now - readyAt < LOAD_MS) { message = I18n.format("multiacc_waiting_for", name); return; }
+                        if (restarts >= RESTARTS || Control.accountActivity() == null) { advance(I18n.t("multiacc_adv_game_stuck")); return; }
+                        restarts++; readyAt = 0; phaseWall = wall; message = I18n.format("multiacc_restarting", name); save();
                         Control.event("multi-account", name + ": stuck loading; restarting the game");
                         restart = true;
                         break;
                     }
                     long cooldown = Cooldown.remaining();
                     if (cooldown > 0 && kind != Kind.DAILIES) {
-                        if (cooldownMode == COOLDOWN_SKIP) { advance("skipped (cooldown " + clock(cooldown) + ")"); return; }
-                        message = name + ": cooldown " + clock(cooldown);
+                        if (cooldownMode == COOLDOWN_SKIP) { advance(I18n.format("multiacc_skipped_cooldown", clock(cooldown))); return; }
+                        message = I18n.format("multiacc_cooldown", name, clock(cooldown));
                         return;
                     }
                     if (TrainerTeam.required(kind)) {
@@ -357,9 +366,9 @@ public final class MultiAccount {
                             validateTeamStart(kind, config);
                             TrainerTeam.begin(kind, TrainerTeam.Mode.read(config.getProperty("unassignedTeam")), null);
                         } catch (IllegalArgumentException | IllegalStateException e) {
-                            advance("not started: " + e.getMessage()); return;
+                            advance(I18n.format("multiacc_not_started", e.getMessage())); return;
                         }
-                        enter("team", name + ": checking team"); save(); return;
+                        enter("team", I18n.format("multiacc_checking_team", name)); save(); return;
                     }
                     noteRaid("starting");
                     startKind = kind; startPrefs = read(settings); startWho = name;
@@ -368,7 +377,7 @@ public final class MultiAccount {
                 case "team": {
                     TrainerTeam check = TrainerTeam.pending();
                     if (check == null || check.kind != kind || !cur.equals(ids.get(index)) || otherRunning(null)) {
-                        end("Stopped: team check interrupted"); return;
+                        end(I18n.t("multiacc_stopped_team_interrupted")); return;
                     }
                     check.poll();
                     message = check.trainer + ": " + check.message;
@@ -377,7 +386,7 @@ public final class MultiAccount {
                     if (check.state != TrainerTeam.State.READY) return;
                     check.release();
                     if (!Control.mapShown() || Cooldown.remaining() > 0) {
-                        enter("wait", check.trainer + ": waiting for map"); save(); return;
+                        enter("wait", I18n.format("multiacc_waiting_map", check.trainer)); save(); return;
                     }
                     noteRaid("starting");
                     startKind = kind; startPrefs = read(settings); startWho = check.trainer;
@@ -386,47 +395,47 @@ public final class MultiAccount {
                 case "active": {
                     if (automationRunning(kind)) return;
                     // A stopped walk can still have an open bird encounter. Don't restart the game over it.
-                    if (kind == Kind.DAILIES && OneShotAutomation.birdPending()) { message = AccountSwitcher.trainer(cur) + ": Galarian bird. Catch it to continue."; return; }
+                    if (kind == Kind.DAILIES && OneShotAutomation.birdPending()) { message = I18n.format("multiacc_galarian_bird", AccountSwitcher.trainer(cur)); return; }
                     String result = automationStatus(kind);
                     // A reset or restart loses the controller's last result. Never replay a pass or
                     // treat this as completion. Other automations retain their stop-on-reset policy.
                     boolean interrupted = !startedHere || result.isEmpty() || result.startsWith("Not running");
                     if (kind == Kind.RAID && (interrupted || !AutoRaid.rotationSafe() || Control.catchScreenVisible())) {
-                        if (interrupted) result = "Raid interrupted before the result was saved.";
+                        if (interrupted) result = I18n.t("multiacc_raid_interrupted");
                         noteRaid("manual review " + result);
-                        enter("manual", "Paused. Check the raid, then continue from the map. " + result);
+                        enter("manual", I18n.format("multiacc_paused_review", result));
                         AccountSwitcher.cancel(OWNER);
                         save();
                         Control.event("multi-account", "Paused on account " + (index + 1) + ". " + result);
                         return;
                     }
                     if (interrupted) {
-                        end("Stopped: " + AccountSwitcher.trainer(cur) + " was interrupted"); return;
+                        end(I18n.format("multiacc_stopped_interrupted", AccountSwitcher.trainer(cur))); return;
                     }
                     advance(result);
                     return;
                 }
                 default:
-                    end("Stopped"); return;
+                    end(I18n.t("multiacc_stopped")); return;
             }
         }
         if (restart) {
             // Same account, so no switch: the saved run carries on in "wait" in the new process.
             if (!AccountRestartActivity.launch(Control.accountActivity(), false)) {
-                synchronized (LOCK) { if (running) advance("game stuck loading"); }
+                synchronized (LOCK) { if (running) advance(I18n.t("multiacc_adv_game_stuck")); }
             }
             return;
         }
         // Outside LOCK: the automations take their own locks (and Control's).
         String refused = null;
         try { startAutomation(startKind, startPrefs); }
-        catch (RuntimeException e) { refused = e.getMessage() == null ? "couldn't start" : e.getMessage(); }
+        catch (RuntimeException e) { refused = e.getMessage() == null ? I18n.t("multiacc_couldnt_start") : e.getMessage(); }
         boolean orphan;
         synchronized (LOCK) {
             orphan = !running || kind != startKind;
             if (!orphan) {
-                if (refused != null) advance("not started: " + refused);
-                else { enter("active", startWho + ": started"); startedHere = true; save(); }
+                if (refused != null) advance(I18n.format("multiacc_not_started", refused));
+                else { enter("active", I18n.format("multiacc_started", startWho)); startedHere = true; save(); }
             }
         }
         if (orphan && refused == null) stopAutomation(startKind);  // stopped meanwhile
@@ -435,20 +444,20 @@ public final class MultiAccount {
     /** Asks for (or keeps waiting on) a switch to {@code id}; false once the switch has taken too long. */
     private static boolean go(String id, long inPhase) {
         if (kind == Kind.RAID && Control.catchScreenVisible()) {
-            message = "Waiting for the encounter to close";
+            message = I18n.t("multiacc_waiting_encounter_close");
             phaseWall = System.currentTimeMillis();
             return true;
         }
         if (inPhase > SWITCH_MS) return false;
-        if (AccountSwitcher.pending(OWNER)) { AccountSwitcher.tick(); message = "Switching to " + AccountSwitcher.trainer(id); return true; }
-        if (!AccountSwitcher.ready()) { message = "Waiting to switch"; return true; }
+        if (AccountSwitcher.pending(OWNER)) { AccountSwitcher.tick(); message = I18n.format("multiacc_switching", AccountSwitcher.trainer(id)); return true; }
+        if (!AccountSwitcher.ready()) { message = I18n.t("multiacc_waiting_switch"); return true; }
         if (!AccountSwitcher.request(OWNER, id)) return false;
-        message = "Switching to " + AccountSwitcher.trainer(id);
+        message = I18n.format("multiacc_switching", AccountSwitcher.trainer(id));
         Control.event("multi-account", message);
         return true;
     }
 
-    private static String count(int n) { return n + (n == 1 ? " account" : " accounts"); }
+    private static String count(int n) { return n == 1 ? I18n.format("multiacc_account_one", n) : I18n.format("multiacc_account_many", n); }
 
     private static String clock(long ms) { long s = (ms + 999) / 1000; return s / 60 + ":" + String.format(java.util.Locale.US, "%02d", s % 60); }
 

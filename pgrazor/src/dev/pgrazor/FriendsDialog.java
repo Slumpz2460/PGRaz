@@ -32,44 +32,44 @@ public final class FriendsDialog {
         LinearLayout body = new LinearLayout(ui); body.setOrientation(LinearLayout.VERTICAL);
         int pad = Theme.dp(ui, 16); body.setPadding(pad, pad, pad, pad);
 
-        heading(ui, body, "Your friend code");
+        heading(ui, body, I18n.t("friends_your_code"));
         TextView discord = text(ui, body, "");
-        Button signIn = button(ui, body, "Sign in with Discord");
-        CheckBox share = new CheckBox(ui); share.setText("Share my friend code"); body.addView(share);
+        Button signIn = button(ui, body, I18n.t("friends_sign_in_discord"));
+        CheckBox share = new CheckBox(ui); share.setText(I18n.t("friends_share_code")); body.addView(share);
         TextView shareStatus = text(ui, body, "");
 
-        heading(ui, body, "PGRazor pool");
-        Button pool = button(ui, body, "Add from pool");
+        heading(ui, body, I18n.t("friends_pool_heading"));
+        Button pool = button(ui, body, I18n.t("friends_add_from_pool"));
 
-        heading(ui, body, "Add by friend code");
+        heading(ui, body, I18n.t("friends_add_by_code"));
         EditText codes = new EditText(ui);
-        codes.setHint("Paste friend codes");
+        codes.setHint(I18n.t("friends_paste_codes"));
         codes.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         codes.setMinLines(3); codes.setMaxLines(6); codes.setGravity(Gravity.TOP | Gravity.START);
         body.addView(codes);
-        Button add = button(ui, body, "Add");
+        Button add = button(ui, body, I18n.t("friends_add"));
 
-        heading(ui, body, "Friend requests");
-        CheckBox accept = new CheckBox(ui); accept.setText("Auto-accept requests"); body.addView(accept);
+        heading(ui, body, I18n.t("friends_requests"));
+        CheckBox accept = new CheckBox(ui); accept.setText(I18n.t("friends_auto_accept")); body.addView(accept);
 
-        heading(ui, body, "Prune");
+        heading(ui, body, I18n.t("friends_prune"));
         Button inactive = button(ui, body, "");
         Button level = button(ui, body, "");
-        text(ui, body, "Keeps Lucky and nicknamed friends.");
-        Button scan = button(ui, body, "Scan friends");
+        text(ui, body, I18n.t("friends_keeps_lucky"));
+        Button scan = button(ui, body, I18n.t("friends_scan_friends"));
         Button review = button(ui, body, "");
 
         TextView status = text(ui, body, "");
-        Button stop = button(ui, body, "Stop");
+        Button stop = button(ui, body, I18n.t("stop"));
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Friends").setView(scroll).setPositiveButton("Close", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("friends_title")).setView(scroll).setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         boolean[] updating = {false};
         Runnable update = () -> {
             updating[0] = true;
             boolean signedIn = SniperAccess.signedIn(activity), busy = Friends.running();
-            discord.setText(signedIn ? "Discord: signed in" : SniperAccess.linking() ? "Discord: waiting for sign-in…" : "Discord: not signed in");
+            discord.setText(signedIn ? I18n.t("friends_discord_signed_in") : SniperAccess.linking() ? I18n.t("friends_discord_waiting") : I18n.t("friends_discord_not_signed"));
             signIn.setVisibility(signedIn ? android.view.View.GONE : android.view.View.VISIBLE);
             signIn.setEnabled(!SniperAccess.linking());
             share.setChecked(Friends.shareEnabled());
@@ -77,12 +77,12 @@ public final class FriendsDialog {
             shareStatus.setText(Friends.shareStatus());
             pool.setEnabled(signedIn && Friends.codeShared() && !busy);
             add.setEnabled(!busy);
-            inactive.setText("Inactive: " + inactiveLabel(Friends.pruneInactive()));
-            level.setText("Level: " + levelLabel(Friends.pruneBelow()));
+            inactive.setText(I18n.format("friends_inactive_label", inactiveLabel(Friends.pruneInactive())));
+            level.setText(I18n.format("friends_level_label", levelLabel(Friends.pruneBelow())));
             inactive.setEnabled(!busy); level.setEnabled(!busy); scan.setEnabled(!busy);
             int n = Friends.scanned() ? Friends.candidates().size() : -1;
             review.setVisibility(n < 0 ? android.view.View.GONE : android.view.View.VISIBLE);
-            review.setText("Review " + Math.max(0, n));
+            review.setText(I18n.format("friends_review", Math.max(0, n)));
             review.setEnabled(!busy && n > 0);
             accept.setChecked(Friends.autoAcceptEnabled());
             stop.setEnabled(busy && !Friends.stopPending());
@@ -101,14 +101,14 @@ public final class FriendsDialog {
             update.run();
         });
         add.setOnClickListener(v -> {
-            try { int n = Friends.startCodes(codes.getText().toString()); codes.setText(""); toast(activity, "Adding " + n + (n == 1 ? " friend" : " friends")); }
+            try { int n = Friends.startCodes(codes.getText().toString()); codes.setText(""); toast(activity, n == 1 ? I18n.format("friends_adding_one", n) : I18n.format("friends_adding_many", n)); }
             catch (IllegalArgumentException | IllegalStateException refused) { toast(activity, refused.getMessage()); }
             update.run();
         });
         stop.setOnClickListener(v -> { Friends.stop(); update.run(); });
-        inactive.setOnClickListener(v -> pick(activity, "Inactive", Friends.INACTIVE_CHOICES, FriendsDialog::inactiveLabel,
+        inactive.setOnClickListener(v -> pick(activity, I18n.t("friends_inactive_title"), Friends.INACTIVE_CHOICES, FriendsDialog::inactiveLabel,
             d -> { Friends.setPrune(d, Friends.pruneBelow()); update.run(); }));
-        level.setOnClickListener(v -> pick(activity, "Level", Friends.BELOW_CHOICES, FriendsDialog::levelLabel,
+        level.setOnClickListener(v -> pick(activity, I18n.t("friends_level_title"), Friends.BELOW_CHOICES, FriendsDialog::levelLabel,
             b -> { Friends.setPrune(Friends.pruneInactive(), b); update.run(); }));
         scan.setOnClickListener(v -> {
             try { Friends.startScan(); } catch (IllegalStateException refused) { toast(activity, refused.getMessage()); }
@@ -127,13 +127,13 @@ public final class FriendsDialog {
         dialog.show();
     }
 
-    static String inactiveLabel(int days) { return days == 0 ? "Any" : days + "+ days"; }
-    static String levelLabel(int below) { return below == 0 ? "Any" : "Below " + Friends.LEVELS[below]; }
+    static String inactiveLabel(int days) { return days == 0 ? I18n.t("friends_any") : I18n.format("friends_days_plus", days); }
+    static String levelLabel(int below) { return below == 0 ? I18n.t("friends_any") : I18n.format("friends_below", Friends.levelName(below)); }
 
     private static void pick(Activity activity, String title, int[] choices, java.util.function.IntFunction<String> label,
                              java.util.function.IntConsumer chosen) {
         Context ui = Theme.wrap(activity);
-        AlertDialog d = Theme.builder(ui).setTitle(title).setNegativeButton("Cancel", null).create();
+        AlertDialog d = Theme.builder(ui).setTitle(title).setNegativeButton(I18n.t("cancel"), null).create();
         String[] labels = new String[choices.length];
         for (int i = 0; i < choices.length; i++) labels[i] = label.apply(choices[i]);
         ChoiceList.attach(d, labels, i -> chosen.accept(choices[i]));
@@ -155,8 +155,8 @@ public final class FriendsDialog {
             list.addView(box); boxes.add(box);
         }
         ScrollView scroll = new ScrollView(ui); scroll.addView(list);
-        AlertDialog d = Theme.builder(ui).setTitle("Remove friends").setView(scroll)
-            .setNegativeButton("Cancel", null).setPositiveButton("Remove", (x, w) -> {
+        AlertDialog d = Theme.builder(ui).setTitle(I18n.t("friends_remove_title")).setView(scroll)
+            .setNegativeButton(I18n.t("cancel"), null).setPositiveButton(I18n.t("friends_remove_button"), (x, w) -> {
                 List<Friends.Row> chosen = new ArrayList<>();
                 for (int i = 0; i < rows.size(); i++) if (boxes.get(i).isChecked()) chosen.add(rows.get(i));
                 try { Friends.startRemove(chosen); } catch (IllegalArgumentException | IllegalStateException refused) { toast(activity, refused.getMessage()); }
@@ -184,6 +184,6 @@ public final class FriendsDialog {
     }
 
     private static void toast(Activity activity, String message) {
-        Toast.makeText(activity, message == null || message.isEmpty() ? "Could not start." : message, Toast.LENGTH_SHORT).show();
+        Toast.makeText(activity, message == null || message.isEmpty() ? I18n.t("friends_could_not_start") : message, Toast.LENGTH_SHORT).show();
     }
 }

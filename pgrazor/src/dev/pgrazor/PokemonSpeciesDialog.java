@@ -72,9 +72,15 @@ final class PokemonSpeciesDialog {
 
     private static String categoryHelp(int category, boolean raid) {
         if (category == PokemonCategories.STAGE_2 || category == PokemonCategories.STAGE_3)
-            return "Stages count from the first species, including babies. Stage 2: evolved once; Stage 3: evolved twice.";
-        return raid ? "Groups can include unreleased forms, not today's raid lineup. Use Raid tiers to require Mega/Primal raids."
-            : "Choose a group, then select Pokemon individually or use Select shown. Groups can include unreleased forms.";
+            return I18n.t("pogo_mf_help_stages");
+        return raid ? I18n.t("species_help_raids_unreleased")
+            : I18n.t("species_help_groups");
+    }
+
+    /** Localized display name for a {@link PokemonCategories} category index. */
+    static String categoryLabel(int index) {
+        int safe = Math.max(0, Math.min(9, index));
+        return I18n.t("species_cat_" + safe);
     }
 
     private static final class Picker {
@@ -98,7 +104,7 @@ final class PokemonSpeciesDialog {
         private int category = PokemonCategories.ALL;   // view-only filter; never persisted
         private int lineupMask = -1;                    // tiers for the raid lineup; -1 = no lineup
         private volatile java.util.Map<Integer, RaidLineup.Boss> lineup;   // dex -> boss, in lineup order
-        private String lineupNote = "Loading raid lineup…";
+        private String lineupNote = I18n.t("species_loading_lineup");
         private EditText search;
         private AlertDialog dialog, categoryDialog;
         private boolean closed;
@@ -106,7 +112,9 @@ final class PokemonSpeciesDialog {
         Picker(Activity activity, String title, String noun, int max, java.util.function.Supplier<String> load,
                java.util.function.Consumer<String> save, Runnable onSaved, String emptyLabel, boolean raid, java.util.function.Consumer<AlertDialog> track) {
             this.activity = activity; this.ui = Theme.wrap(activity); this.onSaved = onSaved;
-            this.title = title; this.noun = noun; this.max = max; this.load = load; this.save = save;
+            this.title = "Species allowlist".equals(title) ? I18n.t("pogo_filter_species_allowlist") : title;
+            this.noun = "species".equals(noun) ? I18n.t("species_noun_species") : noun;
+            this.max = max; this.load = load; this.save = save;
             this.emptyLabel = emptyLabel; this.raid = raid; this.track = track;
         }
 
@@ -129,7 +137,7 @@ final class PokemonSpeciesDialog {
             int pad = dp(14); body.setPadding(pad, dp(8), pad, 0);
 
             categoryButton = new android.widget.Button(ui); categoryButton.setAllCaps(false);
-            categoryButton.setText("Category: " + label(category));
+            categoryButton.setText(I18n.format("pogo_mf_category", label(category)));
             categoryButton.setOnClickListener(v -> openCategoryPicker());
             body.addView(categoryButton);
             TextView help = new TextView(ui); help.setTextSize(12);
@@ -137,16 +145,16 @@ final class PokemonSpeciesDialog {
             help.setText(help(category));
             body.addView(help);
 
-            search = new EditText(ui); search.setHint("Search name or #dex"); search.setSingleLine(true);
+            search = new EditText(ui); search.setHint(I18n.t("species_search_hint")); search.setSingleLine(true);
             search.setInputType(InputType.TYPE_CLASS_TEXT);
             body.addView(search, new LinearLayout.LayoutParams(-1, dp(48)));
             count = new TextView(ui); count.setTextSize(12); count.setPadding(0, dp(4), 0, dp(4)); body.addView(count);
 
             LinearLayout bulk = new LinearLayout(ui); bulk.setOrientation(LinearLayout.HORIZONTAL);
             android.widget.Button selectBtn = new android.widget.Button(ui); selectBtn.setAllCaps(false);
-            selectBtn.setText("Select shown"); selectBtn.setOnClickListener(v -> selectShown());
+            selectBtn.setText(I18n.t("pogo_mf_select_shown")); selectBtn.setOnClickListener(v -> selectShown());
             android.widget.Button clearBtn = new android.widget.Button(ui); clearBtn.setAllCaps(false);
-            clearBtn.setText("Clear shown"); clearBtn.setOnClickListener(v -> clearShown());
+            clearBtn.setText(I18n.t("pogo_mf_clear_shown")); clearBtn.setOnClickListener(v -> clearShown());
             bulk.addView(selectBtn, new LinearLayout.LayoutParams(0, -2, 1f));
             bulk.addView(clearBtn, new LinearLayout.LayoutParams(0, -2, 1f));
             body.addView(bulk);
@@ -157,7 +165,7 @@ final class PokemonSpeciesDialog {
             list.setOnItemClickListener((parent, view, position, rowId) -> {
                 int id = shown.get(position);
                 if (!selected.remove(id)) {
-                    if(selected.size()>=max){android.widget.Toast.makeText(activity,"Choose at most "+max+" "+noun+".",android.widget.Toast.LENGTH_SHORT).show();return;}
+                    if(selected.size()>=max){android.widget.Toast.makeText(activity,I18n.format("species_max_choose",max,noun),android.widget.Toast.LENGTH_SHORT).show();return;}
                     selected.add(id);
                 }
                 onSelectionChanged();
@@ -179,9 +187,9 @@ final class PokemonSpeciesDialog {
             dialog = Theme.builder(ui)
                 .setTitle(title)
                 .setView(body)
-                .setPositiveButton("Save", (d, w) -> commit())
-                .setNeutralButton("Clear all", null)   // click overridden below so it does not dismiss
-                .setNegativeButton("Cancel", null)
+                .setPositiveButton(I18n.t("save"), (d, w) -> commit())
+                .setNeutralButton(I18n.t("species_clear_all"), null)   // click overridden below so it does not dismiss
+                .setNegativeButton(I18n.t("cancel"), null)
                 .create();
             DialogLifecycle.bind(activity, dialog, () -> {
                 closed = true;
@@ -201,7 +209,7 @@ final class PokemonSpeciesDialog {
             if (lineupMask >= 0) { refreshShown(); loadLineup(); }
         }
 
-        private String label(int index) { return index == LINEUP ? "Raid lineup" : PokemonCategories.LABELS[index]; }
+        private String label(int index) { return index == LINEUP ? I18n.t("species_raid_lineup") : categoryLabel(index); }
         private String help(int index) { return index == LINEUP ? lineupNote : categoryHelp(index, raid); }
 
         /** Fetches the raid lineup off the main thread; the Raid lineup view fills in when it arrives. */
@@ -214,10 +222,10 @@ final class PokemonSpeciesDialog {
                     java.util.LinkedHashMap<Integer, RaidLineup.Boss> map = new java.util.LinkedHashMap<>();
                     if (result != null) for (RaidLineup.Boss b : result.forTiers(lineupMask)) map.put(b.dex, b);
                     lineup = map;
-                    lineupNote = result == null ? "Couldn't load the raid lineup."
-                        : map.isEmpty() ? "No bosses for these tiers."
-                        : result.live ? "Raids now and in the next 3 days."
-                        : "Offline: lineup from " + day(result.fetchedMs) + ".";
+                    lineupNote = result == null ? I18n.t("species_lineup_failed")
+                        : map.isEmpty() ? I18n.t("species_lineup_none")
+                        : result.live ? I18n.t("species_lineup_live")
+                        : I18n.format("species_lineup_offline", day(result.fetchedMs));
                     if (category == LINEUP) categoryHelp.setText(lineupNote);
                     refreshShown();
                 });
@@ -259,8 +267,7 @@ final class PokemonSpeciesDialog {
         private void selectShown() {
             TreeSet<Integer> union = new TreeSet<>(selected); union.addAll(shown);
             if (union.size() > max) {
-                android.widget.Toast.makeText(activity, "That would exceed " + max + " " + noun
-                    + "; narrow the list first.", android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(activity, I18n.format("species_toast_exceed", max, noun), android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
             selected.clear(); selected.addAll(union);
@@ -273,15 +280,15 @@ final class PokemonSpeciesDialog {
         }
 
         private void openCategoryPicker() {
-            AlertDialog d = Theme.builder(ui).setTitle("Browse by category")
-                .setNegativeButton("Cancel", null).create();
+            AlertDialog d = Theme.builder(ui).setTitle(I18n.t("pogo_mf_browse_title"))
+                .setNegativeButton(I18n.t("cancel"), null).create();
             final int offset = lineupMask >= 0 ? 1 : 0;
             String[] labels = new String[PokemonCategories.LABELS.length + offset];
             if (offset == 1) labels[0] = label(LINEUP);
-            System.arraycopy(PokemonCategories.LABELS, 0, labels, offset, PokemonCategories.LABELS.length);
+            for (int i = 0; i < PokemonCategories.LABELS.length; i++) labels[i + offset] = categoryLabel(i);
             ChoiceList.attach(d, labels, index -> {
                 category = index - offset;
-                categoryButton.setText("Category: " + label(category));
+                categoryButton.setText(I18n.format("pogo_mf_category", label(category)));
                 categoryHelp.setText(help(category));
                 refreshShown();
             });
@@ -294,9 +301,9 @@ final class PokemonSpeciesDialog {
         }
 
         private void updateCount() {
-            String results = shown.isEmpty() ? "No matches" : shown.size() + " shown";
+            String results = shown.isEmpty() ? I18n.t("pogo_mf_no_matches") : I18n.format("pogo_mf_shown", shown.size());
             String picked = selected.isEmpty() && emptyLabel != null ? emptyLabel
-                : selected.size() + "/" + max + " " + noun + " selected";
+                : I18n.format("species_picked", selected.size(), max, noun);
             count.setText(results + " \u00b7 " + picked);
         }
 
@@ -342,7 +349,7 @@ final class PokemonSpeciesDialog {
                 RaidLineup.Boss boss = map == null ? null : map.get(id);
                 if (boss != null) name = boss.name;
                 String text = name.isEmpty() ? ("#" + id) : (name + "  (#" + id + ")");
-                if (boss != null) text += "  · " + (boss.from == 0 ? "now" : day(boss.from));
+                if (boss != null) text += "  · " + (boss.from == 0 ? I18n.t("species_now") : day(boss.from));
                 cb.setText(text);
                 cb.setChecked(selected.contains(id));
                 return cb;

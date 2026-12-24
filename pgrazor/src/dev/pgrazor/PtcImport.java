@@ -130,7 +130,7 @@ final class PtcImport {
             load();
             long remaining = phaseWall - System.currentTimeMillis();
             if (running && index > 0 && index < ids.size() && remaining > 0 && remaining <= BETWEEN_ACCOUNTS_MS)
-                return "Next account " + (index + 1) + "/" + ids.size() + " in " + ((remaining + 999) / 1000) + "s";
+                return I18n.format("ptc_next_account", index + 1, ids.size(), (remaining + 999) / 1000);
             return message;
         }
     }
@@ -217,9 +217,9 @@ final class PtcImport {
                 bytes = buffer.toByteArray();
             }
             PtcCsv.Result parsed = PtcCsv.parse(new String(bytes, StandardCharsets.UTF_8));
-            if (parsed.error != null) { toast(activity, parsed.error); return; }
+            if (parsed.error != null) { toast(activity, parsed.errorKey == null ? parsed.error : I18n.t(parsed.errorKey)); return; }
             AccountProfileStore store = AccountProfiles.store();
-            if (store == null) { toast(activity, "Accounts unavailable"); return; }
+            if (store == null) { toast(activity, I18n.t("ptc_accounts_unavailable")); return; }
             List<String> queue = new ArrayList<>();
             int known = 0, full = 0, added = 0;
             for (String[] account : parsed.accounts) {
@@ -237,17 +237,17 @@ final class PtcImport {
                 catch (java.io.IOException notSaved) { try { store.remove(created.id); } catch (Exception ignored) {} full++; continue; }
                 queue.add(created.id); added++;
             }
-            note = "Imported " + added + (known > 0 ? ", " + known + " known" : "")
-                + (parsed.skipped + full > 0 ? ", " + (parsed.skipped + full) + " skipped" : "");
+            note = I18n.format("ptc_imported_count", added) + (known > 0 ? I18n.format("ptc_imported_known_suffix", known) : "")
+                + (parsed.skipped + full > 0 ? I18n.format("ptc_imported_skipped_suffix", parsed.skipped + full) : "");
             Control.event("ptc-import", "file read: new=" + added + " toSignIn=" + queue.size() + " known=" + known + " skipped=" + (parsed.skipped + full));
             if (!queue.isEmpty()) synchronized (LOCK) {
                 load();
-                if (running) { toast(activity, "Import already running"); return; }
+                if (running) { toast(activity, I18n.t("ptc_import_running")); return; }
                 ids = queue; index = 0; failed = 0; tries = 0; counted = false; origin = AccountProfiles.currentId(); onboard = doOnboarding;
-                running = true; message = "Signing in 1/" + ids.size(); phaseWall = System.currentTimeMillis();
+                running = true; message = I18n.format("ptc_signing_in", 1, ids.size()); phaseWall = System.currentTimeMillis();
                 save();
             }
-        } catch (Exception error) { note = "Import failed"; Control.event("ptc-import", "failed: " + error.getClass().getSimpleName()); }
+        } catch (Exception error) { note = I18n.t("ptc_import_failed"); Control.event("ptc-import", "failed: " + error.getClass().getSimpleName()); }
         toast(activity, note);
     }
 
@@ -289,8 +289,8 @@ final class PtcImport {
             AccountProfileStore store = AccountProfiles.store();
             boolean away = !AccountProfiles.currentId().equals(origin) && store != null && store.get(origin) != null;
             // Stopped on an imported account: the run's last step, going back, still happens.
-            if (away) { index = ids.size(); message = "Returning"; phaseWall = System.currentTimeMillis(); tries = 0; counted = false; }
-            else { running = false; message = "Import stopped"; }
+            if (away) { index = ids.size(); message = I18n.t("ptc_returning"); phaseWall = System.currentTimeMillis(); tries = 0; counted = false; }
+            else { running = false; message = I18n.t("ptc_import_stopped"); }
             save();
             if (!away) AccountSwitcher.cancel(OWNER);
         }
@@ -354,7 +354,7 @@ final class PtcImport {
                         setupName = candidate(cur, p == null ? 0 : p.getInt("refused:" + cur, 0)); setupSince = now;
                         // Setup has its own, longer limit, counted from its start and kept across its restart.
                         if (p != null && !p.getBoolean("setup:" + cur, false)) { p.edit().putBoolean("setup:" + cur, true).commit(); phaseWall = wall; }
-                        message = "Setting up " + (index + 1) + "/" + ids.size(); save();
+                        message = I18n.format("ptc_setting_up", index + 1, ids.size()); save();
                         Control.event("ptc-import", "account " + (index + 1) + " signed in; setting it up");
                     }
                 }
@@ -383,12 +383,12 @@ final class PtcImport {
         index++; tries = 0; counted = false; setupName = ""; setupDone = false; verifiedAt = 0;
         // Start the next account's timeout after the pause. Returning home needs no delay.
         phaseWall = wall + (index < ids.size() ? BETWEEN_ACCOUNTS_MS : 0);
-        message = index < ids.size() ? "Signing in " + (index + 1) + "/" + ids.size() : "Returning";
+        message = index < ids.size() ? I18n.format("ptc_signing_in", index + 1, ids.size()) : I18n.t("ptc_returning");
         save();
     }
     private static void finish() {
         running = false;
-        message = "Imported " + (ids.size() - failed) + "/" + ids.size();
+        message = I18n.format("ptc_import_result", ids.size() - failed, ids.size());
         save();
         Control.event("ptc-import", "done: ok=" + (ids.size() - failed) + " failed=" + failed);
     }

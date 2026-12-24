@@ -73,8 +73,8 @@ public final class AutoWalkPlanner {
      * The route is never padded to {@code count}: it holds only POIs that were actually loaded.
      */
     public static Plan plan(double originLat, double originLon, double[][] points, int count) {
-        if (!valid(originLat, originLon)) throw new IllegalArgumentException("Avatar position is not a valid coordinate.");
-        if (count < 1 || count > MAX_STOPS) throw new IllegalArgumentException("Choose between 1 and " + MAX_STOPS + " stops.");
+        if (!valid(originLat, originLon)) throw new IllegalArgumentException(I18n.t("autowalk_bad_origin"));
+        if (count < 1 || count > MAX_STOPS) throw new IllegalArgumentException(I18n.format("autowalk_stop_count", MAX_STOPS));
         double[][] pool = filter(points);
         int target = Math.min(count, pool.length);
         double[][] route = new double[target][];

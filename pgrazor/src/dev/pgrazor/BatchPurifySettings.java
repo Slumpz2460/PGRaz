@@ -34,7 +34,7 @@ public final class BatchPurifySettings {
     private static boolean skipHighIv=true,skipPvp=true,skipCostume=true;
     private static long maxPurify=10,minDustReserve,minCandyReserve;
     private static String phase="idle";
-    private static String message="Choose options, then preview the batch.";
+    private static String message="";
     private static long total,completed,skipped,elapsedMs;
     private static long dustCost=-1,candyCost=-1;
     private static List<String> purifiedLines=new ArrayList<>();
@@ -192,7 +192,7 @@ public final class BatchPurifySettings {
         purifiedLines=new ArrayList<>();purifiableLines=new ArrayList<>();skipLines=new ArrayList<>();
     }
     private static void invalidate() {
-        token=0;mode=0;phase="idle";message="Choose options, then preview the batch.";
+        token=0;mode=0;phase="idle";message="";
         total=completed=skipped=elapsedMs=0;dustCost=candyCost=-1;
         clearResults();
     }
@@ -207,10 +207,10 @@ public final class BatchPurifySettings {
         if(value.startsWith("#"))value=value.substring(1).trim();
         if(value.isEmpty())return "";
         int bytes=value.getBytes(StandardCharsets.UTF_8).length;
-        if(bytes>64)throw new IllegalArgumentException("Enter a tag of at most 64 UTF-8 bytes.");
+        if(bytes>64)throw new IllegalArgumentException(I18n.t("batch_tag_too_long"));
         for(int i=0;i<value.length();i++) {
             char c=value.charAt(i);
-            if(c=='|'||Character.isISOControl(c))throw new IllegalArgumentException("Tag cannot contain a pipe or control character.");
+            if(c=='|'||Character.isISOControl(c))throw new IllegalArgumentException(I18n.t("batch_tag_invalid"));
         }
         return value;
     }
@@ -221,7 +221,7 @@ public final class BatchPurifySettings {
         try {return Math.max(1,Math.min(MAX_PURIFY,Long.parseLong(text)));}
         catch(NumberFormatException e) {
             if(text.matches("[0-9]+"))return MAX_PURIFY;
-            input.setError("Enter a whole number from 1 to "+MAX_PURIFY+".");
+            input.setError(I18n.format("batch_p_range1",MAX_PURIFY));
             return -1;
         }
     }
@@ -234,7 +234,7 @@ public final class BatchPurifySettings {
             if(!Control.validAutoPurifyReserve(value))throw new NumberFormatException();
             return value;
         } catch(NumberFormatException e) {
-            input.setError("Enter a whole number from 0 to "+Control.AUTO_PURIFY_MAX_RESERVE+".");
+            input.setError(I18n.format("batch_p_reserve",Control.AUTO_PURIFY_MAX_RESERVE));
             return -1;
         }
     }
@@ -251,29 +251,29 @@ public final class BatchPurifySettings {
         LinearLayout body=new LinearLayout(ui);body.setOrientation(LinearLayout.VERTICAL);
         int pad=Theme.dp(ui,16);body.setPadding(pad,pad,pad,pad);
         TextView explanation=new TextView(ui);
-        explanation.setText("Preview Shadow Pokemon to purify, then confirm. Favorites, your buddy, deployed Pokemon and eggs are always skipped. Stardust and candy are checked before each purification. Optionally limit the batch to one tag.");
+        explanation.setText(I18n.t("batch_p_explain"));
         body.addView(explanation);
-        EditText tagInput=new EditText(ui);tagInput.setSingleLine(true);tagInput.setHint("Optional tag name");
-        CheckBox highIv=new CheckBox(ui);highIv.setText("Skip high-IV Pokemon");
-        CheckBox pvp=new CheckBox(ui);pvp.setText("Skip PvP-relevant Pokemon");
-        CheckBox costume=new CheckBox(ui);costume.setText("Skip costume Pokemon");
+        EditText tagInput=new EditText(ui);tagInput.setSingleLine(true);tagInput.setHint(I18n.t("batch_p_tag_hint"));
+        CheckBox highIv=new CheckBox(ui);highIv.setText(I18n.t("batch_p_skip_high_iv"));
+        CheckBox pvp=new CheckBox(ui);pvp.setText(I18n.t("batch_p_skip_pvp"));
+        CheckBox costume=new CheckBox(ui);costume.setText(I18n.t("batch_p_skip_costume"));
         EditText max,dust,candy;
         synchronized(LOCK) {
             tagInput.setText(tag);
             highIv.setChecked(skipHighIv);pvp.setChecked(skipPvp);costume.setChecked(skipCostume);
-            max=numberInput(ui,"Maximum to purify",maxPurify);
-            dust=numberInput(ui,"Stardust to keep in reserve",minDustReserve);
-            candy=numberInput(ui,"Candy to keep in reserve",minCandyReserve);
+            max=numberInput(ui,I18n.t("batch_p_max_title"),maxPurify);
+            dust=numberInput(ui,I18n.t("batch_p_dust_title"),minDustReserve);
+            candy=numberInput(ui,I18n.t("batch_p_candy_title"),minCandyReserve);
         }
         body.addView(tagInput);body.addView(highIv);body.addView(pvp);body.addView(costume);
         body.addView(max);body.addView(dust);body.addView(candy);
         TextView status=new TextView(ui);body.addView(status);
-        Button preview=new Button(ui);preview.setAllCaps(false);preview.setText("Preview batch");body.addView(preview);
-        Button start=new Button(ui);start.setAllCaps(false);start.setText("Start batch");body.addView(start);
-        Button stop=new Button(ui);stop.setAllCaps(false);stop.setText("Stop (current purification may finish)");body.addView(stop);
+        Button preview=new Button(ui);preview.setAllCaps(false);preview.setText(I18n.t("batch_p_preview"));body.addView(preview);
+        Button start=new Button(ui);start.setAllCaps(false);start.setText(I18n.t("batch_p_start"));body.addView(start);
+        Button stop=new Button(ui);stop.setAllCaps(false);stop.setText(I18n.t("batch_p_stop"));body.addView(stop);
         ScrollView scroll=new ScrollView(ui);scroll.addView(body);
-        AlertDialog dialog=new AlertDialog.Builder(ui).setTitle("Batch purify").setView(scroll)
-            .setPositiveButton("Close",null).setNegativeButton("Clear",null).create();
+        AlertDialog dialog=new AlertDialog.Builder(ui).setTitle(I18n.t("batch_p_title")).setView(scroll)
+            .setPositiveButton(I18n.t("close"),null).setNegativeButton(I18n.t("autodlg_clear"),null).create();
         Handler handler=new Handler(Looper.getMainLooper());
         EditText[] fields={tagInput,max,dust,candy};
         CheckBox[] boxes={highIv,pvp,costume};
@@ -296,7 +296,7 @@ public final class BatchPurifySettings {
             refreshControls(status,fields,boxes,preview,start,stop);
         });
         preview.setOnClickListener(v->{
-            if(EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running()||BatchEvolutionSettings.enabled()){android.widget.Toast.makeText(activity,"Stop the current Automation task first.",android.widget.Toast.LENGTH_SHORT).show();return;}
+            if(EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running()||OneShotAutomation.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running()||BatchEvolutionSettings.enabled()){android.widget.Toast.makeText(activity,I18n.t("ezd_stop_first"),android.widget.Toast.LENGTH_SHORT).show();return;}
             String value;
             try {value=normalizedTag(tagInput.getText().toString());}
             catch(IllegalArgumentException e){tagInput.setError(e.getMessage());return;}
@@ -307,7 +307,7 @@ public final class BatchPurifySettings {
                 skipHighIv=highIv.isChecked();skipPvp=pvp.isChecked();skipCostume=costume.isChecked();
                 maxPurify=maxValue;minDustReserve=dustValue;minCandyReserve=candyValue;
                 token=freshToken();mode=1;phase="scanning";
-                message="Scanning"+(tag.isEmpty()?"":" #"+tag)+"...";
+                message=tag.isEmpty()?I18n.t("batch_p_scanning"):I18n.format("batch_p_scanning_tag",tag);
             }
             refreshControls(status,fields,boxes,preview,start,stop);
         });
@@ -320,14 +320,14 @@ public final class BatchPurifySettings {
                 expectedToken=token;count=total;dustSpend=dustCost;candySpend=candyCost;
             }
             String cost=(dustSpend>=0&&candySpend>=0)
-                ?"Up to "+dustSpend+" stardust and "+candySpend+" candy may be spent. Reserves are checked before each purification."
-                :"Stardust and candy totals are unavailable; reserves are checked before each purification.";
-            AlertDialog confirm=new AlertDialog.Builder(Theme.wrap(activity)).setTitle("Start batch purify?")
-                .setMessage(count+" Shadow Pokemon will be purified. "+cost)
-                .setNegativeButton("Cancel",null).setPositiveButton("Start batch",(d,which)->{
+                ?I18n.format("batch_p_up_to",dustSpend,candySpend)
+                :I18n.t("batch_p_cost_unknown");
+            AlertDialog confirm=new AlertDialog.Builder(Theme.wrap(activity)).setTitle(I18n.t("batch_p_start_title"))
+                .setMessage(I18n.format("batch_p_start_message",count,cost))
+                .setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("batch_p_start"),(d,which)->{
                     synchronized(LOCK) {
                         if(token==expectedToken&&mode==1&&"ready".equals(phase)&&total>0) {
-                            mode=2;phase="running";message="Starting batch...";clearResults();
+                            mode=2;phase="running";message=I18n.t("batch_starting");clearResults();
                         }
                     }
                     refreshControls(status,fields,boxes,preview,start,stop);
@@ -339,7 +339,7 @@ public final class BatchPurifySettings {
             synchronized(LOCK) {
                 if(mode==0||token==0)return;
                 mode=0;phase="stopping";
-                message="Stopping. The current purification may finish before the batch stops.";
+                message=I18n.t("batch_p_stopping");
             }
             refreshControls(status,fields,boxes,preview,start,stop);
         });
@@ -374,7 +374,7 @@ public final class BatchPurifySettings {
             if(i>0)out.append(", ");
             out.append(lines.get(i));
         }
-        if(lines.size()>max)out.append(", ... +").append(lines.size()-max).append(" more");
+        if(lines.size()>max)out.append(I18n.format("batch_more",lines.size()-max));
         return out.toString();
     }
     private static String summary() {
@@ -383,12 +383,11 @@ public final class BatchPurifySettings {
         StringBuilder text=new StringBuilder();
         text.append(shownPhase);
         if(!"ready".equals(phase)&&!message.isEmpty())text.append(": ").append(message);
-        text.append("\nEligible: ").append(total)
-            .append("   Completed: ").append(completed).append("   Skipped: ").append(skipped)
-            .append("\nTime: ").append(String.format(Locale.US,"%d:%02d",seconds/60,seconds%60));
-        if(!purifiedLines.isEmpty())text.append("\nPurified: ").append(capped(purifiedLines,20));
-        if(!purifiableLines.isEmpty())text.append("\nReady: ").append(capped(purifiableLines,12));
-        if(!skipLines.isEmpty())text.append("\nSkipped: ").append(capped(skipLines,3));
+        text.append(I18n.format("batch_total_line",total,completed,skipped))
+            .append(I18n.format("batch_time",String.format(Locale.US,"%d:%02d",seconds/60,seconds%60)));
+        if(!purifiedLines.isEmpty())text.append(I18n.format("batch_purified",capped(purifiedLines,20)));
+        if(!purifiableLines.isEmpty())text.append(I18n.format("batch_ready",capped(purifiableLines,12)));
+        if(!skipLines.isEmpty())text.append(I18n.format("batch_skipped",capped(skipLines,3)));
         return text.toString();
     }
 }

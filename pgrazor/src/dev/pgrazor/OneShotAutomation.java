@@ -11,7 +11,7 @@ public final class OneShotAutomation {
     private static boolean incense,remote,hold;
     private static int nanab,razz,pinapReserve;
     private static boolean pinap;
-    private static String incenseMessage="Not running",remoteMessage="Ready";
+    private static String incenseMessage="",remoteMessage="";
     public static synchronized boolean incenseRunning(){return incense;}
     public static synchronized boolean remoteFeedRunning(){return remote;}
     public static synchronized boolean idleBlocked(){return incense||hold;}
@@ -34,7 +34,7 @@ public final class OneShotAutomation {
         long now=SystemClock.elapsedRealtime();
         if(Control.catchScreenVisible()){
             birdScreenSeen();
-            incenseMessage=autoBird?"Galarian bird encounter open":"Catch the bird manually to continue";
+            incenseMessage=I18n.t(autoBird?"oneshot_bird_open":"oneshot_catch_manual");
             return true;
         }
         if(!Control.incenseMapReady()||!Control.automationReady()){birdMapAt=0;return true;}
@@ -44,7 +44,7 @@ public final class OneShotAutomation {
         if(awaitingBird&&!birdSeen&&!retried&&openRequested&&!openFailed&&now<deadline){
             // Mode 3 is consumed once on the Unity thread. It rechecks the original encounter ID.
             retried=true;retryCommand=true;gameError=false;birdMapAt=0;
-            incenseMessage="Checking whether the same bird is still on the map";
+            incenseMessage=I18n.t("oneshot_checking_bird");
             Control.event("incense-walk","No catch screen. Rechecking the same bird once");
             return true;
         }
@@ -58,38 +58,38 @@ public final class OneShotAutomation {
         if(incense){
             long seconds=Math.max(0,(deadline-SystemClock.elapsedRealtime())/1000);
             long meters=Math.round(Math.max(0,incenseMeters-Control.engine.routeProgress().remainingMeters));
-            return "Incense "+(seconds/60)+":"+String.format(java.util.Locale.US,"%02d",seconds%60)+" · "+meters+" m";
+            return I18n.format("oneshot_incense_progress",(seconds/60)+":"+String.format(java.util.Locale.US,"%02d",seconds%60),meters);
         }
-        return remote?remoteMessage:incenseMessage;
+        return remote?(remoteMessage.isEmpty()?I18n.t("oneshot_ready"):remoteMessage):(incenseMessage.isEmpty()?I18n.t("ezd_status_not_running"):incenseMessage);
     }
     public static synchronized String incenseStatus(){
         if(!incense)return incenseMessage;
         long seconds=Math.max(0,(deadline-SystemClock.elapsedRealtime())/1000);
-        return incenseMessage+" · "+(seconds/60)+":"+String.format(java.util.Locale.US,"%02d",seconds%60)+" remaining";
+        return I18n.format("oneshot_remaining",incenseMessage.isEmpty()?I18n.t("ezd_status_not_running"):incenseMessage,(seconds/60)+":"+String.format(java.util.Locale.US,"%02d",seconds%60));
     }
     public static synchronized String remoteFeedStatus(){return remoteMessage;}
     private static void ready(){ready(false);}
     /** forDailies: EZ Button Dailies itself starts the walk as its incense step. */
     private static void ready(boolean forDailies){
-        if(!Control.automationReady())throw new IllegalStateException("Wait for the game and location to be ready.");
+        if(!Control.automationReady())throw new IllegalStateException(I18n.t("stamp_wait_ready"));
         if((!forDailies&&EzDailies.running())||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running()||incense||remote||BatchEvolutionSettings.enabled()||GiftBatchSettings.running()||Friends.running()||Trade.running())throw new IllegalStateException("Finish or stop the current automation first.");
     }
     public static synchronized void startIncense(double heading){startIncense(heading,15);}
     /** Walks a straight line at 10.5 km/h for 15 or 30 minutes (30 for events that double the incense). */
     public static synchronized void startIncense(double heading,int minutes){
-        if(minutes!=15&&minutes!=30)throw new IllegalArgumentException("A session is 15 or 30 minutes.");
+        if(minutes!=15&&minutes!=30)throw new IllegalArgumentException(I18n.t("oneshot_session_len"));
         startIncense(heading,minutes*60000L,false,Control.incenseBirdAuto());
     }
     /** EZ Button Dailies' incense step: the incense is already active and has `ms` left (from the game). */
     public static synchronized void startDailiesIncense(double heading,long ms,boolean catchBirds){
-        if(ms<1000||ms>3600000L)throw new IllegalArgumentException("The incense has under a second left.");
+        if(ms<1000||ms>3600000L)throw new IllegalArgumentException(I18n.t("oneshot_incense_under_second"));
         startIncense(heading,ms,true,catchBirds);
     }
     private static void startIncense(double heading,long ms,boolean forDailies,boolean catchBirds){
-        if(!Double.isFinite(heading)||heading<0||heading>=360)throw new IllegalArgumentException("Heading must be 0–359 degrees.");
-        if(!Control.desiredEnabled())throw new IllegalStateException(Control.NEEDS_SPOOFING);
+        if(!Double.isFinite(heading)||heading<0||heading>=360)throw new IllegalArgumentException(I18n.t("oneshot_heading_range"));
+        if(!Control.desiredEnabled())throw new IllegalStateException(I18n.t("qm_needs_spoofing"));
         ready(forDailies);
-        if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning())throw new IllegalStateException("Stop your current walk or Route first.");
+        if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning())throw new IllegalStateException(I18n.t("stamp_stop_walk"));
         double lat=Math.toRadians(Control.currentLatitude()),lon=Math.toRadians(Control.currentLongitude());
         double b=Math.toRadians(heading),meters=10500.0*ms/3600000.0,d=meters/6371008.8;
         double target=Math.asin(Math.sin(lat)*Math.cos(d)+Math.cos(lat)*Math.sin(d)*Math.cos(b));
@@ -99,7 +99,7 @@ public final class OneShotAutomation {
         Control.engine.speed(10.5);route=Control.engine.activeRouteToken();
         token++;hold=false;incense=true;birdAt=0;autoBird=catchBirds;awaitingBird=false;
         incenseMeters=meters;deadline=SystemClock.elapsedRealtime()+ms;
-        incenseMessage="Walking; starting bird observer";
+        incenseMessage=I18n.t("oneshot_walking_observer");
         Control.event("incense-walk","Started autoBird="+autoBird+" remainingMs="+ms);
     }
     private static void finishIncense(String message,boolean birdHold){
@@ -109,15 +109,15 @@ public final class OneShotAutomation {
         }
         incense=false;awaitingBird=false;hold=birdHold;incenseMessage=message;Control.saveState();
     }
-    public static synchronized void stopIncense(){finishIncense("Session stopped",false);}
+    public static synchronized void stopIncense(){finishIncense(I18n.t("oneshot_stopped"),false);}
     public static synchronized void startRemoteFeed(int n,int r,boolean p,int pr){
-        if(n<0||r<0||pr<0||n>1000||r>1000||pr>1000)throw new IllegalArgumentException("Reserves must be 0–1000.");
+        if(n<0||r<0||pr<0||n>1000||r>1000||pr>1000)throw new IllegalArgumentException(I18n.t("oneshot_reserves"));
         ready();
-        if(GymAutomationSettings.running()||SmartCatchSettings.gymSpinActive())throw new IllegalStateException("Stop Gym automation and Autopilot gym spinning before starting this batch.");
+        if(GymAutomationSettings.running()||SmartCatchSettings.gymSpinActive())throw new IllegalStateException(I18n.t("oneshot_stop_gym"));
         token++;nanab=n;razz=r;pinap=p;pinapReserve=pr;remote=true;remoteDeadline=SystemClock.elapsedRealtime()+1800000;
-        remoteMessage="Finding your deployed defenders";
+        remoteMessage=I18n.t("oneshot_finding_defenders");
     }
-    public static synchronized void stopRemoteFeed(){remote=false;remoteMessage="Stopping; any submitted feed will finish once.";}
+    public static synchronized void stopRemoteFeed(){remote=false;remoteMessage=I18n.t("oneshot_stopping_feed");}
     public static synchronized String config(){
         tick(false);
         int mode=!incense?0:awaitingBird&&retryCommand?3:autoBird?2:1;
@@ -125,31 +125,31 @@ public final class OneShotAutomation {
     }
     public static synchronized void tick(boolean manual){
         if(incense){
-            if(manual||Control.engine.routeGeneration()!=route)finishIncense("Session stopped: movement changed",false);
+            if(manual||Control.engine.routeGeneration()!=route)finishIncense(I18n.t("oneshot_stopped_movement"),false);
             else if(awaitingBird){
                 // The incense clock keeps running. Never walk away, or switch accounts, during a throw.
                 if(birdPending())return;
                 awaitingBird=false;
                 if(SystemClock.elapsedRealtime()>=deadline){finishIncense("Session complete",true);return;}
-                if(Control.engine.speedKmh!=10.5){finishIncense("Session stopped: speed changed",false);return;}
+                if(Control.engine.speedKmh!=10.5){finishIncense(I18n.t("oneshot_stopped_speed"),false);return;}
                 token++;
                 Control.event("incense-walk",(birdSeen?"Encounter ended":"No catch screen confirmed")+
                     ". Resuming walk with "+(deadline-SystemClock.elapsedRealtime())+" ms left");
-                incenseMessage="Walking; watching for Galarian birds";
+                incenseMessage=I18n.t("oneshot_walking_watching");
             }
-            else if(!Control.automationReady())finishIncense("Session stopped: game or location unavailable",true);
+            else if(!Control.automationReady())finishIncense(I18n.t("oneshot_stopped_unavailable"),true);
             else if(SystemClock.elapsedRealtime()>=deadline||!Control.engine.walking)finishIncense("Session complete",true);
-            else if(Control.engine.speedKmh!=10.5)finishIncense("Session stopped: speed changed",false);
+            else if(Control.engine.speedKmh!=10.5)finishIncense(I18n.t("oneshot_stopped_speed"),false);
         }else if(manual)hold=false;
         if(remote&&(!Control.automationReady()||SystemClock.elapsedRealtime()>=remoteDeadline))stopRemoteFeed();
     }
-    public static synchronized void reset(){if(incense)finishIncense("Session stopped",false);remote=false;hold=false;birdAt=0;token++;remoteMessage="Ready";}
+    public static synchronized void reset(){if(incense)finishIncense(I18n.t("oneshot_stopped"),false);remote=false;hold=false;birdAt=0;token++;remoteMessage="";}
     public static synchronized void publish(String kind,String detail){
         try{
             JSONObject data=new JSONObject(detail);
             if(!Long.toString(token).equals(data.optString("token")))return;
             if("remote-gym".equals(kind)){
-                remoteMessage=data.optString("message","Waiting");
+                remoteMessage=data.optString("message",I18n.t("buddy_waiting"));
                 String phase=data.optString("phase");
                 if("done".equals(phase)||"stopped".equals(phase)||"error".equals(phase))remote=false;
             }else if("incense-open".equals(kind)&&awaitingBird&&birdAt!=0){
@@ -161,17 +161,17 @@ public final class OneShotAutomation {
                     openFailed="error".equals(phase)||"missing".equals(phase);
                     birdMapAt=0;
                 }
-                incenseMessage=data.optString("message","Waiting for the encounter");
+                incenseMessage=data.optString("message",I18n.t("oneshot_waiting_encounter"));
             }else if(incense&&!awaitingBird&&"incense-bird".equals(kind)){
                 birdAt=SystemClock.elapsedRealtime();birdSeen=false;birdMapAt=0;
                 awaitingBird=true;openRequested=openFailed=gameError=retried=retryCommand=false;
                 boolean automatic=autoBird&&data.optBoolean("auto");
                 if(!automatic)Control.setVgpEnabled(false);
-                incenseMessage=automatic?"Opening Galarian bird for Auto Throw":"Opening Galarian bird for a manual catch";
+                incenseMessage=I18n.t(automatic?"oneshot_opening_auto":"oneshot_opening_manual");
                 notifyBird(automatic);
             }else if(incense&&"incense-session".equals(kind)){
-                if("error".equals(data.optString("phase"))){Control.setVgpEnabled(false);finishIncense(data.optString("message","Observer unavailable"),true);}
-                else if(!awaitingBird)incenseMessage="Walking; watching for Galarian birds";
+                if("error".equals(data.optString("phase"))){Control.setVgpEnabled(false);finishIncense(data.optString("message",I18n.t("oneshot_observer_unavailable")),true);}
+                else if(!awaitingBird)incenseMessage=I18n.t("oneshot_walking_watching");
             }
         }catch(Exception ignored){}
     }
@@ -179,7 +179,7 @@ public final class OneShotAutomation {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{
             android.app.Activity activity=Control.accountActivity();
             if(activity==null||activity.isFinishing())return;
-            if(!Control.overlaysHidden())android.widget.Toast.makeText(activity,auto?"Galarian bird found — opening for Auto Throw":"Galarian bird found — walking and Autopilot stopped",android.widget.Toast.LENGTH_LONG).show();
+            if(!Control.overlaysHidden())android.widget.Toast.makeText(activity,I18n.t(auto?"oneshot_bird_found_auto":"oneshot_bird_found_stop"),android.widget.Toast.LENGTH_LONG).show();
             try{
                 final android.media.ToneGenerator tone=new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION,90);
                 tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2,1000);

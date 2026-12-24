@@ -91,18 +91,18 @@ public final class AutoRaidPreferences {
      * null input, a non-integer token, an ID outside 1-2000, or more than {@link #MAX_BOSSES} entries.
      */
     public static String normalizeBosses(String value) {
-        if (value == null) throw new IllegalArgumentException("Enter comma-separated boss Dex IDs, or leave blank for any.");
-        if (value.length() > 20000) throw new IllegalArgumentException("Enter at most " + MAX_BOSSES + " boss IDs.");
+        if (value == null) throw new IllegalArgumentException(I18n.t("prefs_bosses_hint"));
+        if (value.length() > 20000) throw new IllegalArgumentException(I18n.format("prefs_bosses_max", MAX_BOSSES));
         String trimmed = value.trim();
         if (trimmed.isEmpty()) return "";
         String[] parts = trimmed.split(",", -1);
-        if (parts.length > MAX_BOSSES) throw new IllegalArgumentException("Enter at most " + MAX_BOSSES + " boss IDs.");
+        if (parts.length > MAX_BOSSES) throw new IllegalArgumentException(I18n.format("prefs_bosses_max", MAX_BOSSES));
         TreeSet<Integer> ids = new TreeSet<>();
         for (String part : parts) {
             int id;
             try { id = Integer.parseInt(part.trim()); }
-            catch (NumberFormatException e) { throw new IllegalArgumentException("Use comma-separated National Dex IDs (1-2000)."); }
-            if (id < MIN_BOSS_ID || id > MAX_BOSS_ID) throw new IllegalArgumentException("Boss IDs must be 1-2000.");
+            catch (NumberFormatException e) { throw new IllegalArgumentException(I18n.t("prefs_bosses_format")); }
+            if (id < MIN_BOSS_ID || id > MAX_BOSS_ID) throw new IllegalArgumentException(I18n.t("prefs_bosses_range"));
             ids.add(id);
         }
         StringBuilder out = new StringBuilder();
@@ -116,8 +116,8 @@ public final class AutoRaidPreferences {
      * with null, any dex 1-2000 is accepted. Throws {@link IllegalArgumentException} when malformed.
      */
     public static String normalizeBossLimits(String value, String bosses) {
-        if (value == null) throw new IllegalArgumentException("Invalid boss limits.");
-        if (value.length() > 4000) throw new IllegalArgumentException("Too many boss limits.");
+        if (value == null) throw new IllegalArgumentException(I18n.t("prefs_limits_invalid"));
+        if (value.length() > 4000) throw new IllegalArgumentException(I18n.t("prefs_limits_too_many"));
         TreeSet<Integer> allowed = null;
         if (bosses != null) {
             allowed = new TreeSet<>();
@@ -127,13 +127,13 @@ public final class AutoRaidPreferences {
         String trimmed = value.trim();
         if (!trimmed.isEmpty()) for (String part : trimmed.split(",")) {
             String[] kv = part.trim().split(":");
-            if (kv.length != 2) throw new IllegalArgumentException("Invalid boss limits.");
+            if (kv.length != 2) throw new IllegalArgumentException(I18n.t("prefs_limits_invalid"));
             int id, n;
             try { id = Integer.parseInt(kv[0].trim()); n = Integer.parseInt(kv[1].trim()); }
-            catch (NumberFormatException e) { throw new IllegalArgumentException("Invalid boss limits."); }
+            catch (NumberFormatException e) { throw new IllegalArgumentException(I18n.t("prefs_limits_invalid")); }
             if (id < MIN_BOSS_ID || id > MAX_BOSS_ID || n < MAX_RAIDS_MIN || n > MAX_RAIDS_MAX || limits.containsKey(id))
-                throw new IllegalArgumentException("Invalid boss limits.");
-            if (limits.size() >= MAX_BOSSES) throw new IllegalArgumentException("Too many boss limits.");
+                throw new IllegalArgumentException(I18n.t("prefs_limits_invalid"));
+            if (limits.size() >= MAX_BOSSES) throw new IllegalArgumentException(I18n.t("prefs_limits_too_many"));
             if (allowed == null || allowed.contains(id)) limits.put(id, n);
         }
         StringBuilder out = new StringBuilder();
@@ -186,21 +186,21 @@ public final class AutoRaidPreferences {
     /** Throws {@link IllegalArgumentException} describing the first field that cannot be launched. */
     public synchronized void validate() {
         if (tierMask < 0 || (tierMask & ~TIER_MASK_ALL) != 0)
-            throw new IllegalArgumentException("Choose raid tiers to include, or none for any tier.");
+            throw new IllegalArgumentException(I18n.t("prefs_raid_tiers_required"));
         if (bosses == null || !normalizeBosses(bosses).equals(bosses))
-            throw new IllegalArgumentException("Boss list must be comma-separated Dex IDs (1-2000), sorted and unique.");
+            throw new IllegalArgumentException(I18n.t("prefs_bosses_canonical"));
         if (bossLimits == null || !normalizeBossLimits(bossLimits, bosses).equals(bossLimits))
-            throw new IllegalArgumentException("Boss limits must be for chosen bosses, 1-" + MAX_RAIDS_MAX + " each.");
+            throw new IllegalArgumentException(I18n.format("prefs_raid_limits_canonical", MAX_RAIDS_MAX));
         if (maxRaids < MAX_RAIDS_MIN || maxRaids > MAX_RAIDS_MAX)
-            throw new IllegalArgumentException("Maximum raids must be " + MAX_RAIDS_MIN + "-" + MAX_RAIDS_MAX + ".");
+            throw new IllegalArgumentException(I18n.format("prefs_raid_max_raids", MAX_RAIDS_MIN, MAX_RAIDS_MAX));
         if (minPlayers < MIN_PLAYERS_MIN || minPlayers > MIN_PLAYERS_MAX)
-            throw new IllegalArgumentException("Minimum players must be " + MIN_PLAYERS_MIN + "-" + MIN_PLAYERS_MAX + ".");
+            throw new IllegalArgumentException(I18n.format("prefs_raid_min_players", MIN_PLAYERS_MIN, MIN_PLAYERS_MAX));
         if (waitSeconds < WAIT_MIN || waitSeconds > WAIT_MAX)
-            throw new IllegalArgumentException("Lobby wait must be " + WAIT_MIN + "-" + WAIT_MAX + " seconds.");
+            throw new IllegalArgumentException(I18n.format("prefs_raid_lobby_wait", WAIT_MIN, WAIT_MAX));
         if (!validDistance(maxDistanceKm))
-            throw new IllegalArgumentException("Choose a distance limit of 1, 2, 5 or 10 km, or no limit.");
+            throw new IllegalArgumentException(I18n.t("prefs_distance_choice"));
         if (!freePass && !premiumPass)
-            throw new IllegalArgumentException("Allow the free daily pass or Premium passes before starting.");
+            throw new IllegalArgumentException(I18n.t("prefs_raid_pass_required"));
     }
 
     private static int number(Properties p, String key, int fallback, int min, int max) {

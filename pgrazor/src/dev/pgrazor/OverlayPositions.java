@@ -18,19 +18,19 @@ final class OverlayPositions {
 
     private static String title(String key){
         switch(key){
-            case "automation":return "Running tasks";
-            case "buddy-emotion":return "Buddy emotion";
-            case "catch-chance":return "Catch chance";
-            case "cooldown":return "Cooldown timer";
-            case "encounters":return "Encounter counter";
-            case "game-routes":return "In-game Routes";
-            case "gym-feed":return "Gym feeder";
-            case "local-time":return "Local time";
-            case "nearby":return "Nearby";
-            case "shiny":return "Shiny Scanner";
-            case "shundo":return "Shiny Sniper";
-            case "transfer":return "Keep All";
-            case "vgp":return "VGP";
+            case "automation":return I18n.t("ovlpos_title_automation");
+            case "buddy-emotion":return I18n.t("ovlpos_title_buddy");
+            case "catch-chance":return I18n.t("ovlpos_title_catch_chance");
+            case "cooldown":return I18n.t("ovlpos_title_cooldown");
+            case "encounters":return I18n.t("group_encounter_counter");
+            case "game-routes":return I18n.t("ovlpos_title_routes");
+            case "gym-feed":return I18n.t("ovlpos_title_gym_feed");
+            case "local-time":return I18n.t("summary_local_time");
+            case "nearby":return I18n.t("ovlpos_title_nearby");
+            case "shiny":return I18n.t("ovlpos_title_shiny");
+            case "shundo":return I18n.t("task_shiny_sniper");
+            case "transfer":return I18n.t("ovlpos_title_transfer");
+            case "vgp":return I18n.t("ovlpos_title_vgp");
             default:return key;
         }
     }
@@ -41,14 +41,14 @@ final class OverlayPositions {
         int pad=Theme.dp(ui,16);
         LinearLayout panel=new LinearLayout(ui);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(pad,pad,pad,pad);
-        panel.addView(SettingsUi.title(ui,"Overlay positions"));
-        TextView about=SettingsUi.caption(ui,"Reset a moved overlay to its starting position. Sizes, visibility and running tasks stay the same.");
+        panel.addView(SettingsUi.title(ui,I18n.t("overlay_positions")));
+        TextView about=SettingsUi.caption(ui,I18n.t("ovlpos_about"));
         about.setPadding(0,pad/2,0,pad);panel.addView(about);
         LinearLayout list=new LinearLayout(ui);list.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll=new ScrollView(ui);scroll.addView(list);
         panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout actions=new LinearLayout(ui);panel.addView(actions);
-        Button all=SettingsUi.button(ui,"Reset all"),undo=SettingsUi.button(ui,"Undo"),done=SettingsUi.button(ui,"Done");
+        Button all=SettingsUi.button(ui,I18n.t("ovlpos_reset_all")),undo=SettingsUi.button(ui,I18n.t("worldmap_undo")),done=SettingsUi.button(ui,I18n.t("ovlpos_done"));
         for(Button button:new Button[]{all,undo,done}){
             button.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
@@ -65,14 +65,14 @@ final class OverlayPositions {
                     LinearLayout row=new LinearLayout(ui);row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setPadding(0,pad/4,0,pad/4);
                     row.addView(SettingsUi.text(ui,name,15,Theme.ink()),new LinearLayout.LayoutParams(0,-2,1));
-                    Button reset=SettingsUi.button(ui,"Reset");
-                    reset.setContentDescription("Reset "+name);
+                    Button reset=SettingsUi.button(ui,I18n.t("reset"));
+                    reset.setContentDescription(I18n.format("ovlpos_reset_desc",name));
                     reset.setOnClickListener(v->reset(handle));
                     row.addView(reset);list.addView(row);
                 }
                 boolean empty=list.getChildCount()==0;
                 all.setEnabled(!empty);undo.setEnabled(!history.isEmpty());
-                if(empty)list.addView(SettingsUi.caption(ui,"All overlays are at their default positions."));
+                if(empty)list.addView(SettingsUi.caption(ui,I18n.t("ovlpos_empty")));
             }
             void reset(OverlayDrag... targets){
                 List<Runnable> previous=new ArrayList<>();

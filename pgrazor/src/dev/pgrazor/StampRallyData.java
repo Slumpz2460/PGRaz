@@ -19,15 +19,15 @@ public final class StampRallyData {
 
     public StampRallyData(String id, String name, double[][] points, String states, long completedAt) {
         if (id == null || id.isEmpty()) throw new IllegalArgumentException("Missing id");
-        if (points == null || points.length == 0) throw new IllegalArgumentException("A tour needs at least one point.");
-        if (points.length > GpxCodec.MAX_POINTS) throw new IllegalArgumentException("A tour can have at most " + GpxCodec.MAX_POINTS + " points.");
+        if (points == null || points.length == 0) throw new IllegalArgumentException(I18n.t("stampdata_needs_point"));
+        if (points.length > GpxCodec.MAX_POINTS) throw new IllegalArgumentException(I18n.format("stampdata_point_limit", GpxCodec.MAX_POINTS));
         this.id = id;
         this.name = validName(name);
         this.points = new double[points.length][];
         for (int i = 0; i < points.length; i++) {
             double[] p = points[i];
             if (p == null || p.length != 2 || !Double.isFinite(p[0]) || !Double.isFinite(p[1]) || Math.abs(p[0]) > 90 || Math.abs(p[1]) > 180)
-                throw new IllegalArgumentException("Point " + (i + 1) + " is outside the valid coordinate range.");
+                throw new IllegalArgumentException(I18n.format("stampdata_point_range", i + 1));
             this.points[i] = new double[]{p[0], p[1]};
         }
         this.states = new char[points.length];
@@ -41,12 +41,12 @@ public final class StampRallyData {
 
     /** Trimmed, non-empty, at most {@link #NAME_LIMIT} characters, no control characters. */
     public static String validName(String name) {
-        if (name == null) throw new IllegalArgumentException("Enter a name.");
+        if (name == null) throw new IllegalArgumentException(I18n.t("stampdata_enter_name"));
         name = name.trim();
-        if (name.isEmpty()) throw new IllegalArgumentException("Enter a name.");
-        if (name.length() > NAME_LIMIT) throw new IllegalArgumentException("Names can have at most " + NAME_LIMIT + " characters.");
+        if (name.isEmpty()) throw new IllegalArgumentException(I18n.t("stampdata_enter_name"));
+        if (name.length() > NAME_LIMIT) throw new IllegalArgumentException(I18n.format("stampdata_name_limit", NAME_LIMIT));
         for (int i = 0; i < name.length(); i++)
-            if (Character.isISOControl(name.charAt(i))) throw new IllegalArgumentException("Use a name without line breaks.");
+            if (Character.isISOControl(name.charAt(i))) throw new IllegalArgumentException(I18n.t("stampdata_name_control"));
         return name;
     }
 

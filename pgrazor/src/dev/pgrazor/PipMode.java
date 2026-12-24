@@ -69,7 +69,7 @@ final class PipMode {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         String problem = null;
         if (Build.VERSION.SDK_INT < 26 || !activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            problem = "This device has no mini window";
+            problem = I18n.t("pip_no_window");
         } else {
             try {
                 int w = activity.getWindow().getDecorView().getWidth(), h = activity.getWindow().getDecorView().getHeight();
@@ -80,13 +80,13 @@ final class PipMode {
                     params.setAspectRatio(new Rational((int) Math.round(ratio * 1000), 1000));
                 }
                 enteredAt = SystemClock.elapsedRealtime();
-                if (!activity.enterPictureInPictureMode(params.build())) { enteredAt = 0; problem = "Mini window is turned off for this app"; }
+                if (!activity.enterPictureInPictureMode(params.build())) { enteredAt = 0; problem = I18n.t("pip_disabled_app"); }
             } catch (IllegalStateException unsupported) {
                 enteredAt = 0;
-                problem = PgAssets.rooted() ? "Not available in PGRazor Root" : "Mini window is not available";
+                problem = PgAssets.rooted() ? I18n.t("pip_not_root") : I18n.t("pip_unavailable");
             } catch (RuntimeException failed) {
                 enteredAt = 0;
-                problem = "Mini window is not available";
+                problem = I18n.t("pip_unavailable");
             }
         }
         Control.event("pip", problem == null ? "entered" : "refused: " + problem);

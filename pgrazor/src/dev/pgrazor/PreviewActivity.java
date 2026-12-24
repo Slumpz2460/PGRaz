@@ -42,13 +42,11 @@ public final class PreviewActivity extends Activity {
         brand.addView(name);
         screen.addView(brand);
 
-        TextView heading = SettingsUi.text(this, "Control preview", (int) Theme.TYPE_TITLE, Theme.ink());
+        TextView heading = SettingsUi.text(this, I18n.t("preview_title"), (int) Theme.TYPE_TITLE, Theme.ink());
         heading.setTypeface(Theme.medium());
         LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2); headingParams.topMargin = SettingsUi.dp(this, 18);
         screen.addView(heading, headingParams);
-        TextView description = SettingsUi.text(this,
-            "Joystick and coordinate controls, drawn with the same tokens as the in-game panel.\n"
-            + "This preview does not change device GPS or connect to Pokémon GO. Movement pauses when you leave the app.",
+        TextView description = SettingsUi.text(this, I18n.t("preview_description"),
             (int) Theme.TYPE_BODY, Theme.muted());
         description.setLineSpacing(0, 1.35f);
         LinearLayout.LayoutParams descriptionParams = new LinearLayout.LayoutParams(-1, -2); descriptionParams.topMargin = SettingsUi.dp(this, 6);
@@ -56,8 +54,8 @@ public final class PreviewActivity extends Activity {
 
         // Window metrics make it obvious which size class and font scale a screenshot came from.
         android.content.res.Configuration config = getResources().getConfiguration();
-        TextView metrics = SettingsUi.text(this, config.screenWidthDp + " × " + config.screenHeightDp + " dp · "
-            + SettingsUi.width(this) + " · " + config.densityDpi + " dpi · font " + config.fontScale,
+        TextView metrics = SettingsUi.text(this, I18n.format("preview_metrics", config.screenWidthDp, config.screenHeightDp,
+            SettingsUi.width(this), config.densityDpi, config.fontScale),
             (int) Theme.TYPE_MICRO, Theme.faint());
         metrics.setTypeface(Theme.mono()); metrics.setMaxLines(2);
         LinearLayout.LayoutParams metricsParams = new LinearLayout.LayoutParams(-1, -2); metricsParams.topMargin = SettingsUi.dp(this, 8);
@@ -71,34 +69,34 @@ public final class PreviewActivity extends Activity {
         LinearLayout statusRow = new LinearLayout(this); statusRow.setOrientation(LinearLayout.HORIZONTAL); statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusDot = new SettingsUi.Dot(this, Theme.faint());
         statusRow.addView(statusDot, new LinearLayout.LayoutParams(SettingsUi.dp(this, 8), SettingsUi.dp(this, 8)));
-        statusText = SettingsUi.text(this, "Waiting for the first sample", (int) Theme.TYPE_META, Theme.muted());
+        statusText = SettingsUi.text(this, I18n.t("preview_waiting_sample"), (int) Theme.TYPE_META, Theme.muted());
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(0, -2, 1f); statusParams.leftMargin = SettingsUi.dp(this, 8);
         statusRow.addView(statusText, statusParams);
-        TextView label = SettingsUi.text(this, "SYNTHETIC CONSUMER", (int) Theme.TYPE_MICRO, Theme.faint());
+        TextView label = SettingsUi.text(this, I18n.t("preview_synthetic_consumer"), (int) Theme.TYPE_MICRO, Theme.faint());
         label.setTypeface(Theme.mono()); statusRow.addView(label);
         card.addView(statusRow);
         consumer = SettingsUi.text(this, "—", (int) Theme.TYPE_READOUT, Theme.ink());
         consumer.setTypeface(Theme.mono()); consumer.setSingleLine(true);
         LinearLayout.LayoutParams consumerParams = new LinearLayout.LayoutParams(-1, -2); consumerParams.topMargin = SettingsUi.dp(this, 12);
         card.addView(consumer, consumerParams);
-        modeText = SettingsUi.text(this, "Reads the synthetic provider; the device location is untouched.", (int) Theme.TYPE_MICRO, Theme.faint());
+        modeText = SettingsUi.text(this, I18n.t("preview_mode_reads"), (int) Theme.TYPE_MICRO, Theme.faint());
         modeText.setTypeface(Theme.mono());
         LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(-1, -2); modeParams.topMargin = SettingsUi.dp(this, 10);
         card.addView(modeText, modeParams);
 
-        Button openSettings = SettingsUi.button(this, "Open settings panel");
+        Button openSettings = SettingsUi.button(this, I18n.t("preview_open_settings"));
         LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(-1, -2); openParams.topMargin = SettingsUi.dp(this, 28);
         screen.addView(openSettings, openParams);
         openSettings.setOnClickListener(v -> Control.openSettings());
 
-        Button export = SettingsUi.button(this, "Export this run's log (.txt)");
+        Button export = SettingsUi.button(this, I18n.t("preview_export_log"));
         LinearLayout.LayoutParams exportParams = new LinearLayout.LayoutParams(-1, -2); exportParams.topMargin = SettingsUi.dp(this, 24);
         screen.addView(export, exportParams);
         export.setOnClickListener(v -> {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE);
             intent.putExtra(Intent.EXTRA_TITLE, Control.currentLog()==null?"pgrazor-log.txt":Control.currentLog().getName()); startActivityForResult(intent,40);
         });
-        TextView exportNote = SettingsUi.text(this, "Writes a text file you choose. Nothing is uploaded.", (int) Theme.TYPE_MICRO, Theme.faint());
+        TextView exportNote = SettingsUi.text(this, I18n.t("preview_export_note"), (int) Theme.TYPE_MICRO, Theme.faint());
         exportNote.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2); noteParams.topMargin = SettingsUi.dp(this, 8);
         screen.addView(exportNote, noteParams);
@@ -124,10 +122,10 @@ public final class PreviewActivity extends Activity {
             boolean active = Control.active();
             boolean match = active ? Math.abs(latitude-Control.engine.latitude)<1e-8 && Math.abs(longitude-Control.engine.longitude)<1e-8 : latitude==12.5 && longitude==45.25;
             consumer.setText(latitude+", "+longitude);
-            statusText.setText(match ? "Synthetic consumer passing" : "Synthetic consumer mismatch");
+            statusText.setText(I18n.t(match ? "preview_passing" : "preview_mismatch"));
             statusDot.setColor(match ? Theme.success() : Theme.danger());
-            String verdict=active?"override":"original values";
-            modeText.setText((match?"PASS · ":"MISMATCH · ")+verdict);
+            String verdict = I18n.t(active ? "preview_verdict_override" : "preview_verdict_original");
+            modeText.setText(I18n.format(match ? "preview_verdict_pass" : "preview_verdict_fail", verdict));
             if(samples++ % 5 == 0) Control.event("probe-consumer", "active="+active+" match="+match+" latitude="+latitude+" longitude="+longitude);
             handler.postDelayed(this,1000);
         }
@@ -139,7 +137,7 @@ public final class PreviewActivity extends Activity {
         if(request!=40 || result!=RESULT_OK || data==null || data.getData()==null || Control.currentLog()==null) return;
         try {
             LogExport.save(this,data.getData(),Control.currentLog());
-            Toast.makeText(this,"Log exported",Toast.LENGTH_SHORT).show();
-        } catch(IOException error) { Toast.makeText(this,"Export failed: "+error.getMessage(),Toast.LENGTH_LONG).show(); }
+            Toast.makeText(this, I18n.t("preview_log_exported"), Toast.LENGTH_SHORT).show();
+        } catch(IOException error) { Toast.makeText(this, I18n.format("preview_export_failed", error.getMessage() == null ? "" : error.getMessage()), Toast.LENGTH_LONG).show(); }
     }
 }

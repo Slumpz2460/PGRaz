@@ -64,13 +64,13 @@ public final class AutoRocketPreferences {
     /** Throws {@link IllegalArgumentException} describing the first field that cannot be launched. */
     public synchronized void validate() {
         if (targets != TARGETS_GRUNTS && targets != TARGETS_GRUNTS_AND_LEADERS)
-            throw new IllegalArgumentException("Choose grunts only, or grunts and leaders.");
+            throw new IllegalArgumentException(I18n.t("prefs_rocket_targets"));
         if (maxBattles < MAX_BATTLES_MIN || maxBattles > MAX_BATTLES_MAX)
-            throw new IllegalArgumentException("Maximum battles must be " + MAX_BATTLES_MIN + "-" + MAX_BATTLES_MAX + ".");
+            throw new IllegalArgumentException(I18n.format("prefs_battles_range", MAX_BATTLES_MIN, MAX_BATTLES_MAX));
         if (!validDistance(maxDistanceKm))
-            throw new IllegalArgumentException("Choose a distance limit of 1, 2, 5 or 10 km, or no limit.");
+            throw new IllegalArgumentException(I18n.t("prefs_distance_choice"));
         if (gruntTypes <= 0 || gruntTypes > GRUNTS_ALL)
-            throw new IllegalArgumentException("Choose at least one grunt type.");
+            throw new IllegalArgumentException(I18n.t("prefs_rocket_grunt_type"));
     }
 
     private static int number(Properties p, String key, int fallback, int min, int max) {

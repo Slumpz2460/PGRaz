@@ -19,7 +19,7 @@ final class FriendPool {
     private FriendPool() {}
 
     /** The batch error when this Discord account has no code in the pool. Compared by identity. */
-    static final String SHARE_FIRST = new String("Share your code first.");
+    static final String SHARE_FIRST = new String(I18n.t("friends_pool_share_first"));
 
     static void share(Context context, String code, Consumer<Boolean> done) {
         run("pgrazor-friend-share", () -> {
@@ -48,14 +48,14 @@ final class FriendPool {
                 String body = new JSONObject().put("count", count).put("exclude", new JSONArray(exclude)).toString();
                 codes = Friends.codesFrom(new JSONObject(SniperAccess.call(context, "/v1/friends/batch", body)).optJSONArray("codes"));
             } catch (SniperAccess.Denied d) {
-                error = d.notMember ? "Join the PGRazor Discord, then sign in." : "Sign in with Discord again.";
+                error = d.notMember ? I18n.t("friends_pool_join_discord") : I18n.t("friends_pool_sign_in_again");
             } catch (SniperAccess.Status s) {
-                error = s.code == 409 ? SHARE_FIRST : s.code == 429 ? "Daily pool limit reached."
-                    : s.code == 404 ? "Pool not available yet." : "Pool error (HTTP " + s.code + ").";
+                error = s.code == 409 ? SHARE_FIRST : s.code == 429 ? I18n.t("friends_pool_daily_limit")
+                    : s.code == 404 ? I18n.t("friends_pool_unavailable") : I18n.format("friends_pool_error", s.code);
             } catch (IOException e) {
-                error = "Pool unreachable.";
+                error = I18n.t("friends_pool_unreachable");
             } catch (Exception e) {
-                error = "Bad pool answer.";
+                error = I18n.t("friends_pool_bad_answer");
             }
             done.accept(codes, error);
         });

@@ -33,16 +33,16 @@ public final class SavedPlaces {
             this(UUID.randomUUID().toString(), name, latitude, longitude, folder);
         }
         private Entry(String id, String name, double latitude, double longitude, String folder) {
-            if (id == null || id.length() == 0 || id.length() > 64) throw new IllegalArgumentException("Invalid favorite ID");
-            if (name == null || name.trim().length() == 0) throw new IllegalArgumentException("Enter a name for this place.");
+            if (id == null || id.length() == 0 || id.length() > 64) throw new IllegalArgumentException(I18n.t("places_err_invalid_id"));
+            if (name == null || name.trim().length() == 0) throw new IllegalArgumentException(I18n.t("places_err_name_required"));
             name = name.trim();
-            if (name.length() > NAME_LIMIT) throw new IllegalArgumentException("Names can contain at most 40 characters.");
-            for (int i = 0; i < name.length(); i++) if (Character.isISOControl(name.charAt(i))) throw new IllegalArgumentException("Use a name without line breaks or control characters.");
+            if (name.length() > NAME_LIMIT) throw new IllegalArgumentException(I18n.t("places_err_name_long"));
+            for (int i = 0; i < name.length(); i++) if (Character.isISOControl(name.charAt(i))) throw new IllegalArgumentException(I18n.t("places_err_name_control"));
             if (!Double.isFinite(latitude) || !Double.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)
-                throw new IllegalArgumentException("Coordinates are outside the valid range.");
+                throw new IllegalArgumentException(I18n.t("places_err_coords_range"));
             folder = folder == null ? "" : folder.trim();
-            if (folder.length() > NAME_LIMIT) throw new IllegalArgumentException("Folder names can contain at most 40 characters.");
-            for (int i = 0; i < folder.length(); i++) if (Character.isISOControl(folder.charAt(i))) throw new IllegalArgumentException("Use a folder name without line breaks or control characters.");
+            if (folder.length() > NAME_LIMIT) throw new IllegalArgumentException(I18n.t("places_err_folder_long"));
+            for (int i = 0; i < folder.length(); i++) if (Character.isISOControl(folder.charAt(i))) throw new IllegalArgumentException(I18n.t("places_err_folder_control"));
             this.id = id; this.name = name; this.latitude = latitude; this.longitude = longitude; this.folder = folder;
         }
     }
@@ -79,8 +79,8 @@ public final class SavedPlaces {
 
     public synchronized void add(Entry entry) throws IOException {
         List<Entry> entries = new ArrayList<>(read().entries);
-        if (entries.size() >= LIMIT) throw new IllegalArgumentException("You have 50 favorites. Delete one before adding another.");
-        for (Entry existing : entries) if (existing.name.equalsIgnoreCase(entry.name)) throw new IllegalArgumentException("A place with this name already exists. Choose another name.");
+        if (entries.size() >= LIMIT) throw new IllegalArgumentException(I18n.t("places_err_limit"));
+        for (Entry existing : entries) if (existing.name.equalsIgnoreCase(entry.name)) throw new IllegalArgumentException(I18n.t("places_err_duplicate"));
         entries.add(entry);
         write(entries);
     }
@@ -102,7 +102,7 @@ public final class SavedPlaces {
             Entry renamed = new Entry(old.id, name, old.latitude, old.longitude, old.folder);
             for (Entry other : entries)
                 if (!other.id.equals(id) && other.name.equalsIgnoreCase(renamed.name))
-                    throw new IllegalArgumentException("A place with this name already exists. Choose another name.");
+                    throw new IllegalArgumentException(I18n.t("places_err_duplicate"));
             entries.set(i, renamed);
             write(entries);
             return true;
@@ -143,9 +143,9 @@ public final class SavedPlaces {
                 if (!entry.folder.isEmpty()) object.put("folder", entry.folder);
                 array.put(object);
             }
-        } catch (JSONException e) { throw new IOException("Could not encode favorites.", e); }
+        } catch (JSONException e) { throw new IOException(I18n.t("places_err_encode"), e); }
         String encoded = array.toString();
-        if (encoded.length() > JSON_LIMIT) throw new IOException("Favorites exceed the storage limit.");
+        if (encoded.length() > JSON_LIMIT) throw new IOException(I18n.t("places_err_storage_limit"));
         SharedPreferences.Editor editor = preferences.edit();
         // Preserve one bounded copy of a damaged document before replacing it with salvaged valid entries.
         if (read().damaged) {
@@ -154,6 +154,6 @@ public final class SavedPlaces {
                 if (raw != null && raw.length() <= JSON_LIMIT) editor.putString("recovered-from", raw);
             } catch (ClassCastException ignored) { }
         }
-        if (!editor.putString("places", encoded).commit()) throw new IOException("Could not save places to device storage. Please retry.");
+        if (!editor.putString("places", encoded).commit()) throw new IOException(I18n.t("places_err_save"));
     }
 }

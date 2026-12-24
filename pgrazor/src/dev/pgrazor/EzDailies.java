@@ -25,6 +25,7 @@ public final class EzDailies {
         INCENSE("Daily Incense walk", 7);
         public final String label; final int nativeStep;
         Step(String label, int nativeStep) { this.label = label; this.nativeStep = nativeStep; }
+        public String title() { return I18n.t("ezd_step_" + name().toLowerCase(Locale.ROOT)); }
         int bit() { return 1 << ordinal(); }
     }
     public static final int ALL = (1 << Step.values().length) - 1;
@@ -57,10 +58,11 @@ public final class EzDailies {
     private static long routeBegan;
     private static boolean giftRetried;  // the gift pass was cut off once and started again
     private static boolean again;  // this run repeats steps already done today  // the Route step found a Route and is walking it
-    private static String message = "Not running";
+    private static String message = I18n.t("ezd_status_not_running");
     private static boolean buddyCycle;
     private static String buddyTag = DEFAULT_BUDDY_TAG;
     private static final String[] results = new String[Step.values().length];
+    private static final boolean[] failed = new boolean[Step.values().length];
 
     public static int steps() { synchronized (LOCK) { return steps; } }
     /** Buddy hearts also swaps through each Pokémon with {@link #buddyTag()}, up to 20 swaps. */
@@ -79,7 +81,7 @@ public final class EzDailies {
     /** True while the Daily Route step runs. */
     public static boolean routeRunning() { synchronized (LOCK) { return running && current == Step.ROUTE.ordinal(); } }
     public static String status() {
-        synchronized (LOCK) { return running || statusDay.equals(today()) ? message : "Not running"; }
+        synchronized (LOCK) { return running || statusDay.equals(today()) ? message : I18n.t("ezd_status_not_running"); }
     }
     public static String result(Step step) {
         synchronized (LOCK) {
@@ -87,7 +89,7 @@ public final class EzDailies {
             int i = step.ordinal();
             if (day.isEmpty()) return "";
             if (day.equals(resultDays[i])) return results[i];
-            return progress.isDone(AccountProfiles.currentId(), day, step.bit()) ? "Done today" : "";
+            return progress.isDone(AccountProfiles.currentId(), day, step.bit()) ? I18n.t("ezd_status_done_today") : "";
         }
     }
     private static void record(Step step, String text, String day) {
@@ -97,6 +99,7 @@ public final class EzDailies {
     private static void clearResults() {
         java.util.Arrays.fill(results, null);
         java.util.Arrays.fill(resultDays, null);
+        java.util.Arrays.fill(failed, false);
         statusDay = "";
     }
 
@@ -130,11 +133,11 @@ public final class EzDailies {
     /** The Daily Incense Session: only the incense step, walking {@code heading}; the EZ Dailies choice is kept. */
     public static void startIncense(double heading) { start(Step.INCENSE.bit(), heading, false, Control.incenseBirdAuto()); }
     private static void start(int mask, double heading, boolean remember, boolean birds) {
-        if ((mask & ALL) == 0) throw new IllegalArgumentException("Choose at least one daily.");
-        if (!Control.automationReady()) throw new IllegalStateException("Wait for the game and location to be ready.");
+        if ((mask & ALL) == 0) throw new IllegalArgumentException(I18n.t("ezd_choose_one"));
+        if (!Control.automationReady()) throw new IllegalStateException(I18n.t("ezd_wait_ready"));
         if (MultiAccount.blocks(MultiAccount.Kind.DAILIES) || AutoRaid.running() || AutoRocket.running() || AutoMax.running() || AutoGym.running() || StampRally.running() || OneShotAutomation.enabled()
             || GiftBatchSettings.running()||Friends.running()||Trade.running() || BatchEvolutionSettings.enabled() || ShundoSniper.active() || GymAutomationSettings.running())
-            throw new IllegalStateException("Stop the current automation first.");
+            throw new IllegalStateException(I18n.t("ezd_stop_first"));
         synchronized (LOCK) {
             if (running) return;
             if (remember) steps = mask & ALL;
@@ -144,7 +147,7 @@ public final class EzDailies {
             int done = progress.mask(AccountProfiles.currentId(), today());
             again = (queue & done) == queue;
             clearResults();
-            message = "Starting";
+            message = I18n.t("ezd_status_starting");
         }
         Control.saveSettings();
         Control.event("ez-dailies-session", "Started");
@@ -156,8 +159,8 @@ public final class EzDailies {
             if (!running) return;
             step = current >= 0 ? Step.values()[current] : null;
             statusDay = today();
-            if (step != null) record(step, "Stopped", statusDay);
-            running = false; current = -1; token++; message = "Stopped";
+            if (step != null) record(step, I18n.t("ezd_status_stopped"), statusDay);
+            running = false; current = -1; token++; message = I18n.t("ezd_status_stopped");
         }
         // Outside LOCK: these take their own locks.
         if (step == Step.GIFTS) GiftBatchSettings.stop();
@@ -165,9 +168,9 @@ public final class EzDailies {
         if (step == Step.ROUTE) { Control.setGameRoutesPlanning(false); if (Control.gameRoutesRunning()) Control.stopGameRoutes(); }
     }
 
-    public static void reset() { synchronized (LOCK) { running = false; current = -1; token++; message = "Not running"; } }
+    public static void reset() { synchronized (LOCK) { running = false; current = -1; token++; message = I18n.t("ezd_status_not_running"); } }
     /** A different game account is coming (after a restart): its done record is kept by account id. */
-    public static void accountChanged() { synchronized (LOCK) { clearResults(); message = "Not running"; } }
+    public static void accountChanged() { synchronized (LOCK) { clearResults(); message = I18n.t("ezd_status_not_running"); } }
 
     public static boolean canResetProgress() {
         synchronized (LOCK) { return !running && !MultiAccount.running() && !today().isEmpty(); }
@@ -180,7 +183,7 @@ public final class EzDailies {
             progress.reset(AccountProfiles.currentId(), day);
             clearResults();
             statusDay = day;
-            message = "Today's record cleared";
+            message = I18n.t("ezd_record_cleared");
         }
         Control.saveSettings();
         Control.event("ez-dailies-session", "Local daily record cleared for today");
@@ -211,7 +214,7 @@ public final class EzDailies {
                 Step s = Step.values()[current];
                 if (event.optInt("step") != s.nativeStep) return;
                 String text = event.optString("message", "");
-                if ("running".equals(phase)) { message = s.label + ": " + text; since = SystemClock.elapsedRealtime(); return; }
+                if ("running".equals(phase)) { message = s.title() + ": " + text; since = SystemClock.elapsedRealtime(); return; }
                 if ("done".equals(phase) && s == Step.INCENSE) {
                     // The incense is going; the walk follows ("... · 490 s" left, or "... · 15 min" from older
                     // native code). Its end is fixed now, so a slow start of the walk doesn't move it.
@@ -220,12 +223,12 @@ public final class EzDailies {
                     if (m.find()) seconds = Integer.parseInt(m.group(1)) * ("min".equals(m.group(2)) ? 60 : 1);
                     seconds = Math.max(1, Math.min(3600, seconds));
                     incenseSeconds = seconds; incenseUntil = SystemClock.elapsedRealtime() + seconds * 1000L; incenseWalkStarted = false;
-                    message = s.label + ": incense on, walking " + clock(seconds);
+                    message = s.title() + ": " + I18n.format("ezd_incense_walking", clock(seconds));
                     return;
                 }
                 if ("done".equals(phase)) finishStep(s, text, true);
-                else if ("skipped".equals(phase)) finishStep(s, "Skipped: " + text, false);
-                else finishStep(s, ("stopped".equals(phase) ? "Stopped: " : "Error: ") + text, false);
+                else if ("skipped".equals(phase)) finishStep(s, I18n.format("ezd_skipped_prefix", text), false);
+                else finishStep(s, I18n.format("stopped".equals(phase) ? "ezd_stopped_prefix" : "ezd_error_prefix", text), false);
             }
         } catch (Exception invalid) {
             Control.event("ez-dailies-diagnostic", "Invalid controller event: " + invalid.getClass().getSimpleName() + ": " + invalid.getMessage());
@@ -235,7 +238,10 @@ public final class EzDailies {
     // Holds LOCK.
     private static void finishStep(Step s, String text, boolean done) {
         String day = today();
-        record(s, text.isEmpty() ? (done ? "Done" : "Skipped") : text, day);
+        if (text.isEmpty()) text = I18n.t(done ? "ezd_done" : "ezd_skipped");
+        record(s, text, day);
+        String lower = text.toLowerCase(Locale.ROOT);
+        failed[s.ordinal()] = !done && (text.startsWith(I18n.t("ezd_status_stopped")) || text.startsWith(I18n.t("ezd_error_prefix").replace("%s", "").trim()) || lower.startsWith("batch stopped") || lower.startsWith("stopping"));
         if (done) progress.mark(AccountProfiles.currentId(), day, s.bit());
         current = -1; started = false; token++; incenseUntil = 0; incenseWalkStarted = false;
         Control.event("ez-dailies-step", s.label + ": " + results[s.ordinal()]);
@@ -252,27 +258,26 @@ public final class EzDailies {
                 if (next < 0) {
                     StringBuilder bad = new StringBuilder();
                     for (Step s : ORDER) {
-                        String r = results[s.ordinal()];
-                        if (r != null && (r.startsWith("Stopped") || r.startsWith("Error") || r.toLowerCase(Locale.US).startsWith("batch stopped")))
-                            bad.append(bad.length() == 0 ? "" : ", ").append(s.label);
+                        if (failed[s.ordinal()])
+                            bad.append(bad.length() == 0 ? "" : ", ").append(s.title());
                     }
-                    running = false; statusDay = today(); message = bad.length() == 0 ? "Done" : "Done; didn't finish: " + bad;
+                    running = false; statusDay = today(); message = bad.length() == 0 ? I18n.t("ezd_status_done") : I18n.format("ezd_status_done_incomplete", bad);
                     Control.saveSettings(); Control.event("ez-dailies-session", message); return;
                 }
                 queue &= ~(1 << next); current = next; started = false; since = SystemClock.elapsedRealtime();
                 Step s = Step.values()[next];
-                message = s.label + ": starting";
+                message = I18n.format("ezd_step_starting", s.title());
                 String day = today();
                 // A buddy cycle spends the game's daily buddy swaps, so a second run waits for tomorrow too.
-                if (!again && (s == Step.GIFTS || s == Step.ROUTE || s == Step.LEADER || (s == Step.BUDDY && buddyCycle)) && progress.isDone(AccountProfiles.currentId(), day, s.bit())) { record(s, "Done earlier today", day); current = -1; return; }
-                if ((s == Step.ROUTE || s == Step.INCENSE) && !Control.desiredEnabled()) { record(s, "Skipped: needs Location spoofing", day); current = -1; return; }
+                if (!again && (s == Step.GIFTS || s == Step.ROUTE || s == Step.LEADER || (s == Step.BUDDY && buddyCycle)) && progress.isDone(AccountProfiles.currentId(), day, s.bit())) { record(s, I18n.t("ezd_done_earlier"), day); failed[s.ordinal()] = false; current = -1; return; }
+                if ((s == Step.ROUTE || s == Step.INCENSE) && !Control.desiredEnabled()) { record(s, I18n.t("ezd_skipped_needs_spoof"), day); failed[s.ordinal()] = false; current = -1; return; }
                 incenseUntil = 0; incenseWalkStarted = false;
             }
             step = Step.values()[current]; begin = !started;
             if (step == Step.INCENSE && incenseUntil > 0) begin = !incenseWalkStarted;
             else if (step.nativeStep != 0) {
                 started = true;
-                if (SystemClock.elapsedRealtime() - since > (step == Step.LEADER ? LEADER_LIMIT_MS : NATIVE_LIMIT_MS)) finishStep(step, "Error: no answer from the game", false);
+                if (SystemClock.elapsedRealtime() - since > (step == Step.LEADER ? LEADER_LIMIT_MS : NATIVE_LIMIT_MS)) finishStep(step, I18n.t("ezd_error_no_answer"), false);
                 return;
             }
         }
@@ -292,7 +297,7 @@ public final class EzDailies {
             double heading = Double.isFinite(bearing) ? ((Math.round(bearing) % 360) + 360) % 360 : 0;
             try { OneShotAutomation.startDailiesIncense(heading, left, autoBird); }
             catch (IllegalStateException | IllegalArgumentException refused) {
-                synchronized (LOCK) { if (current(Step.INCENSE)) finishStep(Step.INCENSE, "Error: incense on, but the walk did not start: " + refused.getMessage(), false); }
+                synchronized (LOCK) { if (current(Step.INCENSE)) finishStep(Step.INCENSE, I18n.format("ezd_error_incense_walk", refused.getMessage()), false); }
             }
             return;
         }
@@ -300,9 +305,9 @@ public final class EzDailies {
         String status = OneShotAutomation.incenseStatus();
         synchronized (LOCK) {
             if (!current(Step.INCENSE)) return;
-            if (walking) { message = Step.INCENSE.label + ": " + status; return; }
+            if (walking) { message = Step.INCENSE.title() + ": " + status; return; }
             boolean done = status.startsWith("Session complete");
-            finishStep(Step.INCENSE, status.startsWith("Session complete") ? "Walked the incense (" + clock(incenseSeconds) + ")" : status, done);
+            finishStep(Step.INCENSE, status.startsWith("Session complete") ? I18n.format("ezd_walked_incense", clock(incenseSeconds)) : status, done);
         }
     }
 
@@ -313,10 +318,10 @@ public final class EzDailies {
         if (begin) {
             try { GiftBatchSettings.start(GiftBatchSettings.fullBagDefault(), GiftBatchSettings.pinPostcardsDefault()); }
             catch (IllegalStateException | IllegalArgumentException refused) {
-                synchronized (LOCK) { if (current(Step.GIFTS)) finishStep(Step.GIFTS, "Skipped: " + refused.getMessage(), false); }
+                synchronized (LOCK) { if (current(Step.GIFTS)) finishStep(Step.GIFTS, I18n.format("ezd_skipped_prefix", refused.getMessage()), false); }
                 return;
             }
-            synchronized (LOCK) { if (current(Step.GIFTS)) { started = true; message = Step.GIFTS.label + ": sending and opening"; } }
+            synchronized (LOCK) { if (current(Step.GIFTS)) { started = true; message = Step.GIFTS.title() + ": " + I18n.t("ezd_gifts_running"); } }
             return;
         }
         if (GiftBatchSettings.running()) return;
@@ -329,7 +334,7 @@ public final class EzDailies {
         synchronized (LOCK) {
             if (!current(Step.GIFTS)) return;
             if (interrupted && !giftRetried) {
-                giftRetried = true; started = false; message = Step.GIFTS.label + ": retrying";
+                giftRetried = true; started = false; message = Step.GIFTS.title() + ": " + I18n.t("ezd_retrying");
                 Control.event("ez-dailies-step", Step.GIFTS.label + ": " + line + "; retrying");
                 return;
             }
@@ -342,7 +347,7 @@ public final class EzDailies {
         long now = SystemClock.elapsedRealtime();
         if (begin) {
             Control.setGameRoutesPlanning(true);  // asks the game for the nearby Routes
-            synchronized (LOCK) { if (current(Step.ROUTE)) { started = true; walkingRoute = false; since = routeBegan = now; message = Step.ROUTE.label + ": looking for a Route"; } }
+            synchronized (LOCK) { if (current(Step.ROUTE)) { started = true; walkingRoute = false; since = routeBegan = now; message = Step.ROUTE.title() + ": " + I18n.t("ezd_route_looking"); } }
             return;
         }
         boolean walking = Control.gameRoutesRunning();
@@ -355,23 +360,23 @@ public final class EzDailies {
             if (!walkingRoute && !walking && !mapShown && now - routeBegan <= ROUTE_MAP_WAIT_MS) {
                 // Another screen (a battle still running, a dialog) covers the map. The game does not count
                 // Route progress there, so the walk would reach the end without being completable.
-                message = Step.ROUTE.label + ": waiting for the map";
+                message = Step.ROUTE.title() + ": " + I18n.t("ezd_route_waiting_map");
                 since = now;  // the Route list wait starts once the map is back
                 return;
             }
             if (!walkingRoute) {
-                if (walking) { walkingRoute = true; since = now; release = true; message = Step.ROUTE.label + ": " + routeStatus; }
+                if (walking) { walkingRoute = true; since = now; release = true; message = Step.ROUTE.title() + ": " + routeStatus; }
                 else if (age > ROUTE_LIST_MS) {
-                    finishStep(Step.ROUTE, "Skipped: " + (routeStatus == null || routeStatus.isEmpty() ? "no Route nearby" : routeStatus), false);
+                    finishStep(Step.ROUTE, I18n.format("ezd_skipped_prefix", routeStatus == null || routeStatus.isEmpty() ? I18n.t("ezd_no_route_nearby") : routeStatus), false);
                     release = true;
                 } else tryStart = true;
             } else if (!walking) {
                 boolean done = routeStatus != null && routeStatus.startsWith("Done: 1 ");
-                finishStep(Step.ROUTE, done ? "Completed a Route" : routeStatus != null && routeStatus.startsWith("Stopped") ? routeStatus : "Stopped: " + routeStatus, done);
+                finishStep(Step.ROUTE, done ? I18n.t("ezd_completed_route") : I18n.format("ezd_stopped_prefix", routeStatus), done);
             } else if (age > ROUTE_LIMIT_MS) {
-                finishStep(Step.ROUTE, "Error: the Route took too long", false);
+                finishStep(Step.ROUTE, I18n.t("ezd_route_too_long"), false);
                 release = true; stopRoute = true;
-            } else message = Step.ROUTE.label + ": " + routeStatus;
+            } else message = Step.ROUTE.title() + ": " + routeStatus;
         }
         if (release) Control.setGameRoutesPlanning(false);
         if (stopRoute) Control.stopGameRoutes();

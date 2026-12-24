@@ -23,13 +23,12 @@ public final class TeleportDialog {
         return String.format(Locale.US,"%dh %02dm %02ds",seconds/3600,(seconds/60)%60,seconds%60);
     }
     private static String warning(double lat,double lon) {
-        return String.format(Locale.US,"Destination: %.6f, %.6f\n\n",lat,lon)
-            +"Cooldown when you arrive: "+duration(Cooldown.remainingAt(lat,lon));
+        return I18n.format("teleport_warning",lat,lon,duration(Cooldown.remainingAt(lat,lon)));
     }
     /** Returns the confirmation dialog, or null when none is shown (skipped, or the activity is closing). */
     public static AlertDialog confirm(Activity activity,double lat,double lon,Action teleport) {
         if(activity.isFinishing()||activity.isDestroyed())return null;
-        if(!CooldownState.valid(lat,lon))throw new IllegalArgumentException("Invalid teleport coordinates");
+        if(!CooldownState.valid(lat,lon))throw new IllegalArgumentException(I18n.t("teleport_err_invalid_coords"));
         if(active!=null&&active.isShowing())return active;
         if(Control.skipTeleportConfirm()){
             final long cooldown=Cooldown.remainingAt(lat,lon);
@@ -41,9 +40,9 @@ public final class TeleportDialog {
         LinearLayout body=new LinearLayout(ui);body.setOrientation(LinearLayout.VERTICAL);
         int pad=Theme.dp(ui,24);body.setPadding(pad,Theme.dp(ui,8),pad,0);
         TextView message=new TextView(ui);message.setText(warning(lat,lon));message.setTextSize(15);body.addView(message);
-        CheckBox dontShow=new CheckBox(ui);dontShow.setText("Don't show this again");body.addView(dontShow);
-        AlertDialog dialog=Theme.builder(ui).setTitle("Teleport cooldown")
-            .setView(body).setNegativeButton("Cancel",null).setPositiveButton("Teleport",null).create();
+        CheckBox dontShow=new CheckBox(ui);dontShow.setText(I18n.t("teleport_dont_show"));body.addView(dontShow);
+        AlertDialog dialog=Theme.builder(ui).setTitle(I18n.t("teleport_cooldown_title"))
+            .setView(body).setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("worldmap_teleport"),null).create();
         Runnable refresh=new Runnable(){public void run(){if(dialog.isShowing()){message.setText(warning(lat,lon));main.postDelayed(this,1000);}}};
         active=dialog;
         DialogLifecycle.bind(activity,dialog,()->{main.removeCallbacksAndMessages(null);if(active==dialog)active=null;});
@@ -53,7 +52,7 @@ public final class TeleportDialog {
                 // Only a teleport that went ahead turns the confirmation off; Cancel leaves it as it was.
                 if(dontShow.isChecked()){
                     Control.setSkipTeleportConfirm(true);
-                    Toast.makeText(activity,"Teleport confirmation off. Turn it back on in Settings, Location & Map.",Toast.LENGTH_LONG).show();
+                    Toast.makeText(activity,I18n.t("teleport_confirm_off"),Toast.LENGTH_LONG).show();
                 }
                 dialog.dismiss();
             });
@@ -61,6 +60,6 @@ public final class TeleportDialog {
     }
     private static void cooldownToast(Activity activity,long cooldown){
         if(cooldown<=0||activity.isFinishing()||activity.isDestroyed())return;
-        Toast.makeText(activity,"Cooldown: "+duration(cooldown),Toast.LENGTH_SHORT).show();
+        Toast.makeText(activity,I18n.format("teleport_cooldown_toast",duration(cooldown)),Toast.LENGTH_SHORT).show();
     }
 }

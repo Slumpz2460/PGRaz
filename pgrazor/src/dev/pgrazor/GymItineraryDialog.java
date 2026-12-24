@@ -34,12 +34,12 @@ final class GymItineraryDialog {
         SharedPreferences p=prefs(a);
         TextView info=new TextView(ui);
         int radius=AutoGym.preferences().radiusM;
-        info.setText("One lat,lon[,name] per line");body.addView(info);
-        CheckBox limit=new CheckBox(ui);limit.setText("Within "+AutoGymPreferences.radiusSummary(radius)+" of me");
+        info.setText(I18n.t("gymit_hint_line"));body.addView(info);
+        CheckBox limit=new CheckBox(ui);limit.setText(I18n.format("gymit_within_radius",radius>=1000?I18n.format("autodlg_km",radius/1000):I18n.format("autodlg_m",radius)));
         limit.setChecked(true);body.addView(limit);
         EditText paste=new EditText(ui);paste.setHint("lat,lon,name");paste.setMinLines(2);paste.setMaxLines(6);
         body.addView(paste);
-        Button importButton=button(body,"Review pasted list");
+        Button importButton=button(body,I18n.t("gymit_review_paste"));
         TextView report=new TextView(ui);body.addView(report);
         LinearLayout rows=new LinearLayout(ui);rows.setOrientation(LinearLayout.VERTICAL);body.addView(rows);
         Runnable render=()->{
@@ -49,7 +49,7 @@ final class GymItineraryDialog {
             if(due>0){
                 int next=p.getInt("next",-1);
                 if(next>=0&&next<list.entries.size()){
-                    Button reminder=button(rows,"Next: "+list.entries.get(next).label()+(due>System.currentTimeMillis()?" · "+DateFormat.getDateTimeInstance().format(new Date(due)):" · due"));
+                    Button reminder=button(rows,I18n.format("gymit_next",list.entries.get(next).label())+(due>System.currentTimeMillis()?" · "+DateFormat.getDateTimeInstance().format(new Date(due)):I18n.t("gymit_due")));
                     reminder.setOnClickListener(v->review(a,list,next));
                 }
             }
@@ -61,30 +61,30 @@ final class GymItineraryDialog {
             Theme.style(rows);
         };
         importButton.setOnClickListener(v->{
-            if(limit.isChecked()&&!Control.locationKnown()){report.setText("Waiting for your current location.");return;}
-            if(paste.length()>GymItinerary.MAX_CHARS){report.setText("List exceeds "+GymItinerary.MAX_CHARS+" characters.");return;}
+            if(limit.isChecked()&&!Control.locationKnown()){report.setText(I18n.t("gymit_waiting_location"));return;}
+            if(paste.length()>GymItinerary.MAX_CHARS){report.setText(I18n.format("gymit_list_exceeds",GymItinerary.MAX_CHARS));return;}
             double lat=Control.currentLatitude(),lon=Control.currentLongitude();
             try{
                 GymItinerary parsed=GymItinerary.parse(paste.getText().toString(),lat,lon,limit.isChecked()?radius:0);
-                String summary=parsed.entries.size()+" accepted · "+parsed.rejected.size()+" rejected";
+                String summary=I18n.format("gymit_accepted_rejected",parsed.entries.size(),parsed.rejected.size());
                 if(!parsed.rejected.isEmpty())summary+="\n"+String.join("\n",parsed.rejected);
                 report.setText(summary);
                 if(parsed.entries.isEmpty())return;
-                AlertDialog confirm=Theme.builder(ui).setTitle("Use this gym list?")
-                    .setMessage(summary+"\nThis replaces the saved list and its reminder.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Save list",(d,w)->{
+                AlertDialog confirm=Theme.builder(ui).setTitle(I18n.t("gymit_use_list_title"))
+                    .setMessage(I18n.format("gymit_replace_note",summary))
+                    .setNegativeButton(I18n.t("cancel"),null).setPositiveButton(I18n.t("gymit_save_list"),(d,w)->{
                         p.edit().clear().putString("entries",parsed.encode()).apply();
                         paste.setText("");render.run();
                     }).create();
                 display(a,confirm);
             }catch(IllegalArgumentException e){report.setText(e.getMessage());}
         });
-        button(body,"Clear list").setOnClickListener(v->display(a,Theme.builder(ui)
-            .setTitle("Clear gym list and reminder?").setNegativeButton("Cancel",null)
-            .setPositiveButton("Clear",(dialog,w)->{p.edit().clear().apply();render.run();}).create()));
+        button(body,I18n.t("gymit_clear_list")).setOnClickListener(v->display(a,Theme.builder(ui)
+            .setTitle(I18n.t("gymit_clear_title")).setNegativeButton(I18n.t("cancel"),null)
+            .setPositiveButton(I18n.t("autodlg_clear"),(dialog,w)->{p.edit().clear().apply();render.run();}).create()));
         render.run();
         ScrollView scroll=new ScrollView(ui);scroll.addView(body);Theme.style(body);
-        AlertDialog dialog=Theme.builder(ui).setTitle("Gym list").setView(scroll).setPositiveButton("Done",null).create();
+        AlertDialog dialog=Theme.builder(ui).setTitle(I18n.t("autodlg_gym_list")).setView(scroll).setPositiveButton(I18n.t("autodlg_done"),null).create();
         SharedPreferences.OnSharedPreferenceChangeListener changes=(prefs,key)->{
             if("due".equals(key)||"entries".equals(key))render.run();
         };
@@ -94,28 +94,28 @@ final class GymItineraryDialog {
     }
 
     private static void review(Activity a,GymItinerary list,int index){
-        if(!Control.locationKnown()){toast(a,"Waiting for your current location.");return;}
+        if(!Control.locationKnown()){toast(a,I18n.t("gymit_waiting_location"));return;}
         GymItinerary.Entry e=list.entries.get(index);
         double distance=e.metersFrom(Control.currentLatitude(),Control.currentLongitude());
         long seconds=(Cooldown.remainingAt(e.lat,e.lon)+999)/1000;
-        String description=String.format(Locale.US,"%s\n%.0f m from here · estimated cooldown %d:%02d:%02d",
+        String description=I18n.format("gymit_review_desc",
             e.coordinates(),distance,seconds/3600,seconds/60%60,seconds%60);
-        if(list.next(index)!=null)description+="\nNext gym reminder in 8 hours.";
+        if(list.next(index)!=null)description+=I18n.t("gymit_next_reminder_8h");
         AlertDialog dialog=Theme.builder(Theme.wrap(a)).setTitle(e.label()).setMessage(description)
-            .setNeutralButton("Cancel",null).setNegativeButton("Walk",(d,w)->travel(a,list,index,true))
-            .setPositiveButton("Teleport",(d,w)->travel(a,list,index,false)).create();
+            .setNeutralButton(I18n.t("cancel"),null).setNegativeButton(I18n.t("map_tap_walk"),(d,w)->travel(a,list,index,true))
+            .setPositiveButton(I18n.t("map_tap_teleport"),(d,w)->travel(a,list,index,false)).create();
         display(a,dialog);
     }
 
     private static void travel(Activity a,GymItinerary list,int index,boolean walk){
-        if(!Control.locationKnown()||!Control.travelReady()){toast(a,"Wait for location and game readiness.");return;}
+        if(!Control.locationKnown()||!Control.travelReady()){toast(a,I18n.t("gymit_wait_readiness"));return;}
         if(Control.engine.walking||Control.gameRoutesRunning()||Control.automationPlanning()||AutoGym.running()
             ||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||StampRally.running()||EzDailies.running()
             ||OneShotAutomation.enabled()||ShundoSniper.active()||Trade.running()){
-            toast(a,"Finish the current route or automation before traveling.");return;
+            toast(a,I18n.t("gymit_finish_first"));return;
         }
         SharedPreferences p=prefs(a);
-        if(!list.encode().equals(GymItinerary.stored(p.getString("entries","")))){toast(a,"The gym list changed. Open it again.");return;}
+        if(!list.encode().equals(GymItinerary.stored(p.getString("entries","")))){toast(a,I18n.t("gymit_list_changed"));return;}
         GymItinerary.Entry e=list.entries.get(index);
         try{
             if(walk)Control.walkTo(e.lat,e.lon);else Control.teleport(e.lat,e.lon);
@@ -123,7 +123,7 @@ final class GymItineraryDialog {
             if(list.next(index)==null)edit.remove("due").remove("next");
             else edit.putLong("due",System.currentTimeMillis()+GymItinerary.FOLLOW_UP_MS).putInt("next",index+1);
             edit.apply();
-            toast(a,(walk?"Walking to ":"Teleported to ")+e.label());
+            toast(a,I18n.format(walk?"gymit_walking_to":"gymit_teleported_to",e.label()));
         }catch(IllegalArgumentException ex){toast(a,ex.getMessage());}
     }
 
@@ -138,7 +138,7 @@ final class GymItineraryDialog {
         GymItinerary list=load(p);int next=p.getInt("next",-1);
         if(next<0||next>=list.entries.size())return;
         p.edit().putBoolean("shown",true).apply();
-        toast(a,"Gym list · Next: "+list.entries.get(next).label());
+        toast(a,I18n.format("gymit_next_toast",list.entries.get(next).label()));
     }
 
     private static Button button(LinearLayout parent,String label){

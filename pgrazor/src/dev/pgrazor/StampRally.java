@@ -43,7 +43,7 @@ public final class StampRally {
     private static long token = System.currentTimeMillis(), job, travelSerial, route, motionGeneration, phaseAt, lastEvent;
     private static int point = -1, stampedNow, spunNow, timeouts;
     private static double targetLat, targetLon;
-    private static String message = "Not running";
+    private static String message = "";
     /** After a stop that ran from rewards, Auto throw stays off briefly while the native side runs from an open encounter. */
     private static long holdThrowUntil;
     private static final Set<Integer> visited = new HashSet<>();
@@ -59,36 +59,38 @@ public final class StampRally {
     }
     public static String status() {
         synchronized (LOCK) {
-            if (rally == null) return message;
-            if (visitOnly) return message + " · " + visitedNow + " of " + rally.size() + " visited";
-            return message + " · " + rally.visited() + " of " + rally.size() + " visited" + (spinStops ? " · " + spunNow + " spun" : "");
+            String base = message.isEmpty() ? I18n.t("ezd_status_not_running") : message;
+            if (rally == null) return base;
+            if (visitOnly) return I18n.format("stamp_status_visited", base, visitedNow, rally.size());
+            return spinStops ? I18n.format("stamp_status_visited_spun", base, rally.visited(), rally.size(), spunNow)
+                : I18n.format("stamp_status_visited", base, rally.visited(), rally.size());
         }
     }
 
     public static void start(Context context, String id, boolean walking) {
-        if (!Control.desiredEnabled()) throw new IllegalStateException(Control.NEEDS_SPOOFING);
-        if (!Control.automationReady()) throw new IllegalStateException("Wait for the game and location to be ready.");
+        if (!Control.desiredEnabled()) throw new IllegalStateException(I18n.t("qm_needs_spoofing"));
+        if (!Control.automationReady()) throw new IllegalStateException(I18n.t("stamp_wait_ready"));
         if (EzDailies.running() || AutoRaid.running() || AutoRocket.running() || AutoMax.running() || AutoGym.running() || OneShotAutomation.enabled() || GiftBatchSettings.running()||Friends.running()||Trade.running()
             || BatchEvolutionSettings.enabled() || ShundoSniper.active() || GymAutomationSettings.running())
-            throw new IllegalStateException("Stop the current automation before starting PokéStop Tour.");
+            throw new IllegalStateException(I18n.t("stamp_stop_before"));
         if (Control.engine.walking || Control.gameRoutesRunning() || Control.automationPlanning())
-            throw new IllegalStateException("Stop the current walk or Route first.");
+            throw new IllegalStateException(I18n.t("stamp_stop_walk"));
         StampRallyStore s = StampRallyStore.get(context);
         StampRallyData r = s.find(id);
-        if (r == null) throw new IllegalStateException("That tour no longer exists.");
+        if (r == null) throw new IllegalStateException(I18n.t("stamp_no_tour"));
         boolean visit = s.visitOnly();
-        if (!visit && !s.stampStops() && !s.spinStops()) throw new IllegalStateException("Turn on Stamp PokéStops or Spin PokéStops.");
+        if (!visit && !s.stampStops() && !s.spinStops()) throw new IllegalStateException(I18n.t("stamp_enable_stamp_or_spin"));
         boolean retry = !visit && r.complete();
         if (retry && r.count(StampRallyData.MISSED) == 0)
-            throw new IllegalStateException("Already complete. Reset its progress to run it again.");
+            throw new IllegalStateException(I18n.t("stamp_already_complete"));
         synchronized (LOCK) {
-            if (running) throw new IllegalStateException("PokéStop Tour is already running.");
+            if (running) throw new IllegalStateException(I18n.t("stamp_already_running"));
             store = s; rally = r; walk = walking; retryMissed = retry; catchRewards = s.catchRewards(); spinStops = !visit && s.spinStops(); stampStops = !visit && s.stampStops();
             visitOnly = visit; visitedNow = 0; loadedAt = 0;
             token++; job = 0; travelSerial = 0; route = 0; point = -1; stampedNow = 0; spunNow = 0; timeouts = 0;
             visited.clear(); phase = Phase.NEXT; phaseAt = SystemClock.elapsedRealtime();
             motionGeneration = Control.engine.routeGeneration();
-            running = true; message = retry ? "Retrying missed stops" : "Starting";
+            running = true; message = I18n.t(retry ? "stamp_retrying" : "ezd_status_starting");
         }
         Control.event("stamp-rally-session", "Started " + r.name() + " (" + r.summary() + "); " + (walking ? "walking" : "teleporting")
             + (visit ? "; visit only" : (s.stampStops() ? (s.catchRewards() ? "; stamping, catching rewards" : "; stamping, running from rewards") : "; not stamping")
@@ -96,8 +98,8 @@ public final class StampRally {
             + (retry ? "; retrying missed" : ""));
     }
 
-    public static void stop() { synchronized (LOCK) { if (running) end("Stopped"); } }
-    public static void reset() { synchronized (LOCK) { if (running) end("Not running"); token++; } }
+    public static void stop() { synchronized (LOCK) { if (running) end(I18n.t("stamp_stopped")); } }
+    public static void reset() { synchronized (LOCK) { if (running) end(I18n.t("ezd_status_not_running")); token++; } }
     private static void end(String why) {
         if (route != 0) { Control.engine.stopRoute(route); route = 0; }
         if (running && !visitOnly && !catchRewards) holdThrowUntil = SystemClock.elapsedRealtime() + 15000;
@@ -112,26 +114,26 @@ public final class StampRally {
         synchronized (LOCK) {
             if (!running) return;
             long now = SystemClock.elapsedRealtime();
-            if (manual || Control.engine.routeGeneration() != motionGeneration) { end("Stopped: movement changed"); return; }
+            if (manual || Control.engine.routeGeneration() != motionGeneration) { end(I18n.t("stamp_stopped_movement")); return; }
             switch (phase) {
                 case NEXT: next(now); break;
                 case TRAVEL: {
                     double d = StampRallyData.distanceM(Control.currentLatitude(), Control.currentLongitude(), targetLat, targetLon);
-                    if (d <= ARRIVE_M) { phase = Phase.ARRIVED; phaseAt = now; message = "Arriving at stop " + label(); break; }
+                    if (d <= ARRIVE_M) { phase = Phase.ARRIVED; phaseAt = now; message = I18n.format("stamp_arriving", label()); break; }
                     if (walk && Control.engine.activeRouteToken() == 0 && now - phaseAt > WALK_RETRY_MS) { phaseAt = now; requestTravel(); }
-                    else if (walk) message = "Walking to stop " + label() + " (" + distance(d) + ")";
+                    else if (walk) message = I18n.format("stamp_walk_dist", label(), distance(d));
                     break;
                 }
                 case ARRIVED:
                     if (visitOnly) { visit(now); break; }
                     if (now - phaseAt < (walk ? WALK_SETTLE_MS : TELEPORT_SETTLE_MS)) break;
                     // The spin needs the cooldown over; the stamp (and a reward catch) waits with it.
-                    if (spinStops && cooldown > 0) { message = "Waiting for cooldown " + clock(cooldown) + " to spin stop " + label(); break; }
-                    job++; phase = Phase.JOB; phaseAt = lastEvent = now; message = (stampStops && spinStops ? "Stamping and spinning stop " : spinStops ? "Spinning stop " : "Stamping stop ") + label();
+                    if (spinStops && cooldown > 0) { message = I18n.format("stamp_wait_cooldown", clock(cooldown), label()); break; }
+                    job++; phase = Phase.JOB; phaseAt = lastEvent = now; message = I18n.format(stampStops && spinStops ? "stamp_stamping_spinning" : spinStops ? "stamp_spinning_stop" : "stamp_stamping_stop", label());
                     break;
                 case JOB:
                     if (now - lastEvent < JOB_TIMEOUT_MS) break;
-                    if (++timeouts >= MAX_TIMEOUTS) { end("Stopped: the PokéStop screen stopped responding; check the game before restarting."); break; }
+                    if (++timeouts >= MAX_TIMEOUTS) { end(I18n.t("stamp_screen_stuck")); break; }
                     record(StampRallyData.MISSED);
                     break;
             }
@@ -152,18 +154,18 @@ public final class StampRally {
         int i = visitOnly ? rally.nearestAny(lat, lon, visited) : rally.nearest(lat, lon, retryMissed, visited);
         // Pending points first; then, once per run, the ones missed before it.
         if (i < 0 && !retryMissed && !visitOnly) i = rally.nearest(lat, lon, true, visited);
-        if (i < 0 && visitOnly) { end("Finished: visited " + visitedNow + " of " + rally.size()); return; }
+        if (i < 0 && visitOnly) { end(I18n.format("stamp_finished_visited", visitedNow, rally.size())); return; }
         if (i < 0) {
-            end(rally.complete() ? "Finished: " + rally.summary() : "Finished");
+            end(rally.complete() ? I18n.format("stamp_finished_summary", rally.summary()) : I18n.t("stamp_finished"));
             return;
         }
         point = i; visited.add(i); loadedAt = 0;
         targetLat = rally.latitude(i); targetLon = rally.longitude(i);
         double d = StampRallyData.distanceM(lat, lon, targetLat, targetLon);
         phaseAt = now;
-        if (d <= ARRIVE_M) { phase = Phase.ARRIVED; message = "Arriving at stop " + label(); return; }
+        if (d <= ARRIVE_M) { phase = Phase.ARRIVED; message = I18n.format("stamp_arriving", label()); return; }
         phase = Phase.TRAVEL;
-        message = (walk ? "Walking to stop " : "Teleporting to stop ") + label() + " (" + distance(d) + ")";
+        message = I18n.format(walk ? "stamp_walk_dist" : "stamp_teleport_dist", label(), distance(d));
         requestTravel();
     }
 
@@ -177,7 +179,7 @@ public final class StampRally {
             Control.event("stamp-rally-visit", "Map loaded at stop " + label() + " after " + (now - phaseAt) + " ms");
         }
         int step = TeleportWait.decide(now, phaseAt, loadedAt);
-        if (step == TeleportWait.WAIT) { message = (loadedAt == 0 ? "Waiting for the map at stop " : "Visiting stop ") + label(); return; }
+        if (step == TeleportWait.WAIT) { message = I18n.format(loadedAt == 0 ? "stamp_waiting_map" : "stamp_visiting", label()); return; }
         if (step == TeleportWait.NEXT_TIMEOUT) Control.event("stamp-rally-visit", "Nothing loaded at stop " + label() + "; moving on");
         visited();
     }
@@ -209,12 +211,12 @@ public final class StampRally {
     static void travel(long session, long serial, double lat, double lon) {
         synchronized (LOCK) {
             if (session != token || !running || serial != travelSerial) return;
-            if (!Control.automationReady()) { end("Stopped: game unavailable before travel"); return; }
+            if (!Control.automationReady()) { end(I18n.t("stamp_game_unavailable")); return; }
             try {
                 if (walk) { Control.walkRoute(new double[][]{{lat, lon}}); route = Control.engine.activeRouteToken(); }
                 else { Control.teleport(lat, lon); route = 0; }
                 motionGeneration = Control.engine.routeGeneration();
-            } catch (IllegalArgumentException unavailable) { end("Stopped: " + unavailable.getMessage()); }
+            } catch (IllegalArgumentException unavailable) { end(I18n.format("ezd_stopped_prefix", unavailable.getMessage())); }
         }
     }
 
@@ -235,10 +237,10 @@ public final class StampRally {
                 if (received != token || !running) return;
                 String phaseName = event.optString("phase", "");
                 if (event.has("detail")) return;  // diagnostics only go to the log
-                if ("stopped".equals(phaseName) || "error".equals(phaseName)) { end(event.optString("message", "Stopped")); return; }
+                if ("stopped".equals(phaseName) || "error".equals(phaseName)) { end(event.optString("message", I18n.t("stamp_stopped"))); return; }
                 if (phase != Phase.JOB || event.optLong("job", -1) != job) return;
                 lastEvent = SystemClock.elapsedRealtime();
-                if (!"result".equals(phaseName)) { message = event.optString("message", message) + " (stop " + label() + ")"; return; }
+                if (!"result".equals(phaseName)) { message = I18n.format("stamp_stop_suffix", event.optString("message", message), label()); return; }
                 String result = event.optString("result", "");
                 boolean spun = "spun".equals(event.optString("spin", ""));
                 timeouts = 0;
@@ -254,7 +256,7 @@ public final class StampRally {
 
     private static void record(char state) {
         try { store.setState(rally.id, point, state); }
-        catch (IOException e) { end("Stopped: " + e.getMessage()); return; }
+        catch (IOException e) { end(I18n.format("ezd_stopped_prefix", e.getMessage())); return; }
         phase = Phase.NEXT; phaseAt = SystemClock.elapsedRealtime();
     }
 }

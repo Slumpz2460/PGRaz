@@ -74,10 +74,10 @@ final class PtcLogins {
             && username.length() <= MAX_TEXT && password.length() <= MAX_TEXT;
     }
     static void put(String profileId, String username, String password, String trainer) throws IOException {
-        if (!valid(username, password)) throw new IOException("Invalid PTC login");
+        if (!valid(username, password)) throw new IOException(I18n.t("ptclogin_invalid"));
         synchronized (LOCK) {
             Map<String, String[]> map = new LinkedHashMap<>(load());
-            if (map.size() >= MAX && !map.containsKey(profileId)) throw new IOException("Too many PTC logins");
+            if (map.size() >= MAX && !map.containsKey(profileId)) throw new IOException(I18n.t("ptclogin_too_many"));
             map.put(profileId, new String[]{username, password, trainer == null ? "" : trainer}); store(map); cache = map;
         }
     }
