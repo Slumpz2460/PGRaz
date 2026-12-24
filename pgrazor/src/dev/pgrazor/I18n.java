@@ -11,7 +11,7 @@ import java.util.Map;
  * <p>Pure Java with no Android imports, so the locale tables and tag resolution run under the host
  * JVM test suite. Supported UI locales: English (default and fallback), Spanish, French, Arabic,
  * Brazilian Portuguese, Russian, Simplified Chinese, Japanese, German, Korean, Italian, Turkish,
- * Indonesian, Dutch, Swedish, Norwegian Bokmål, Danish, Greek, Thai, Vietnamese, Persian, Polish,
+ * Indonesian, Dutch, Swedish, Norwegian Bokmal, Danish, Greek, Thai, Vietnamese, Persian, Polish,
  * Ukrainian, Hebrew and Malay. The saved setting is {@code ui_language} (default {@code auto});
  * {@code auto} resolves from the device locale on first use and resolves to one of the supported
  * concrete tags. Each locale table lives in its own {@code I18nData*} class and is loaded on demand

@@ -104,7 +104,7 @@ class DialogInputTests(unittest.TestCase):
                 p.write_text(source, encoding='utf-8')
                 paths.append(p)
             paths += [*sorted((ROOT / 'src/dev/pgrazor').glob('I18n*.java')), ROOT / 'src/dev/pgrazor/CoordinateInput.java', ROOT / 'src/dev/pgrazor/CoordinateClipboard.java', ROOT / 'src/dev/pgrazor/DialogLifecycle.java']
-            result = subprocess.run([str(javac), '-d', str(work), *map(str, paths)], capture_output=True, text=True)
+            result = subprocess.run([str(javac), '-encoding', 'UTF-8', '-d', str(work), *map(str, paths)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(java), '-cp', str(work), 'dev.pgrazor.DialogInputsTest'], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

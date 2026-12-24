@@ -53,6 +53,17 @@ LANGUAGE_KEYS = {
 FORMAT = re.compile(r'%(?:(\d+)\$)?([-#+ 0,(<]*)(\d*)(?:\.(\d+))?([a-zA-Z%])')
 ENTRY = re.compile(r'^\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*,?\s*$', re.M)
 CHUNK = re.compile(r'private static String\[\] \w+\(\) \{ return new String\[\]\{(.*?)\n    \}; \}', re.S)
+JAVA_ESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|["\\/bfnrt])')
+
+
+def java_unescape(value):
+    def repl(match):
+        escape = match.group(1)
+        if escape[0] == 'u':
+            return chr(int(escape[1:], 16))
+        return {'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}[escape]
+    text = JAVA_ESCAPE.sub(repl, value)
+    return text.encode('utf-16', 'surrogatepass').decode('utf-16')
 
 
 def java_sources():
@@ -79,7 +90,7 @@ def tables():
             for key, value in ENTRY.findall(body):
                 if key in table:
                     raise AssertionError(f'{path.name} duplicates key {key}')
-                table[key] = value
+                table[key] = java_unescape(value)
         found[tag] = table
     return found
 
