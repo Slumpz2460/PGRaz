@@ -89,6 +89,8 @@ struct SwitchContext {
     bool vnext_gui_missing = false;
     bool combat_state_v2_available = true;
     bool observed_move_active = false;
+    // vNext fast-attack gesture is disabled (unsafe input): never queue voluntary swaps.
+    bool gesture_disabled = false;
 };
 
 // Catch-swap quarantine: when the vNext GUI or CombatStateV2 is unavailable, only a
@@ -101,6 +103,7 @@ inline bool catch_swap_quarantined(const SwitchContext &ctx) {
 // the 45s cooldown (forced-KO and post-charge windows bypass the cooldown gate only).
 inline bool has_voluntary_swap_available(const SwitchContext &ctx) {
     if (!ctx.voluntary_swap_available) return false;
+    if (ctx.gesture_disabled) return false;
     if (catch_swap_quarantined(ctx)) return false;
     return true;
 }
@@ -320,17 +323,21 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     const uint64_t lock_charge = since_charge < policy.switch_lock_ms ? policy.switch_lock_ms - since_charge : 0;
     const uint64_t lock_shield = since_shield < policy.switch_lock_ms ? policy.switch_lock_ms - since_shield : 0;
     const uint64_t lock_switch = since_switch < policy.cooldown_ms ? policy.cooldown_ms - since_switch : 0;
-    const uint64_t wait = std::max(ctx.game_switch_timer_ms,
-                                   std::max(lock_charge, std::max(lock_shield, lock_switch)));
+    // Authoritative game switch timer (switchTimerMs) wins over the stale local 45s lock
+    // when it is exposed; local lock only applies when the game timer is unavailable (0).
+    const uint64_t switch_wait = ctx.game_switch_timer_ms > 0 ? ctx.game_switch_timer_ms : lock_switch;
+    const uint64_t wait = std::max(switch_wait, std::max(lock_charge, lock_shield));
     const bool fainted = ctx.active_hp <= 0;
     const bool low_hp = ctx.active_max_hp > 0 &&
                         ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct;
     const bool post_charge = post_charge_window_open(ctx);
-    out.cooldown_ms = wait;
+    const bool forced = fainted || ctx.force_swap;
+    // Forced-KO swaps bypass the cooldown gate; report no stale cooldown while forced.
+    out.cooldown_ms = forced ? 0 : wait;
     out.fast_move_phase = ctx.fast_move_phase;
     out.post_charge_window = post_charge;
     out.banked_switch = ctx.banked_switch;
-    out.force_swap = fainted || ctx.force_swap;
+    out.force_swap = forced;
     const bool active_known = (ctx.active_type[0] || ctx.active_type[1]) != 0;
     BenchMon active_mon;
     active_mon.index = -1;
@@ -418,7 +425,7 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     // 0-turn post-charge deadline or a forced-KO window bypasses the cooldown gate.
     if (wait > 0 && !post_charge) {
         if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
-            ctx.game_switch_timer_ms >= lock_shield && ctx.game_switch_timer_ms >= lock_switch)
+            ctx.game_switch_timer_ms >= lock_shield)
             out.why = "game_switch_timer";
         else
             out.why = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
