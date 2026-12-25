@@ -882,6 +882,9 @@ int g_ui_hub_attempts = 0;
 // Bounded league hub back recovery state (dedicated, so hub entry attempts cannot desync it).
 int g_league_hub_wait_attempts = 0;
 int g_league_hub_recoveries = 0;
+// Latched once a league has been accepted or clicked in this entry cycle. hub_back/Cancel
+// stays blocked even if the league widget's id field is temporarily unreadable.
+bool g_league_selected_latched = false;
 std::string g_ui_status_log_key;
 uint64_t g_ui_status_log_ms = 0;
 
@@ -993,6 +996,7 @@ void reset_league_entry_latches_locked() {
     g_league_pause_reason.clear();
     g_league_hub_wait_attempts = 0;
     g_league_hub_recoveries = 0;
+    g_league_selected_latched = false;
     reset_party_state_locked();
 }
 
@@ -1463,9 +1467,55 @@ void ui_invoke_delegate(void *target, const char *what) {
 
 void ui_click_panel(void *panel) {
     ui_require(panel != nullptr, "league panel");
-    void *field = ui_field_info(ui_klass(panel), "OnClick");
-    void *handler = ui_read<void *>(panel, field);
-    ui_invoke_delegate(handler, "OnClick");
+    void *klass = ui_klass(panel);
+    // Primary path: the panel's serialized OnClick delegate field.
+    if (void *field = ui_find_field(klass, "OnClick")) {
+        try {
+            if (void *handler = ui_read<void *>(panel, field)) {
+                ui_invoke_delegate(handler, "OnClick");
+                return;
+            }
+        } catch (const UiFailure &) {
+        } catch (...) {
+        }
+    }
+    // Fallback: the panel's background button (dailies.cpp presses leagueBackgroundButton).
+    if (void *button_field = ui_find_field(klass, "leagueBackgroundButton")) {
+        try {
+            void *button = ui_read<void *>(panel, button_field);
+            if (button && ui_alive(button)) {
+                void *bk = ui_klass(button);
+                const char *methods[] = {"Press", "OnClick", "OnClicked", "Click"};
+                for (const char *name : methods) {
+                    if (void *m = ui_method_or_null(bk, name, 0)) {
+                        ui_invoke(m, button);
+                        return;
+                    }
+                }
+                if (void *oc = ui_find_field(bk, "onClick")) {
+                    if (void *handler = ui_read<void *>(button, oc)) {
+                        ui_invoke_delegate(handler, "onClick");
+                        return;
+                    }
+                }
+            }
+        } catch (const UiFailure &) {
+        } catch (...) {
+        }
+    }
+    // Last fallback: a direct 0-arg handler on the panel itself.
+    const char *panel_methods[] = {"Press", "OnClick", "OnClicked", "Click"};
+    for (const char *name : panel_methods) {
+        try {
+            if (void *m = ui_method_or_null(klass, name, 0)) {
+                ui_invoke(m, panel);
+                return;
+            }
+        } catch (const UiFailure &) {
+        } catch (...) {
+        }
+    }
+    throw UiFailure{"OnClick"};
 }
 
 std::string ui_text_component_value(void *component) {
@@ -1591,6 +1641,42 @@ bool ui_panel_future(void *panel) {
     int64_t value = 0;
     if (!ui_field_number(panel, field, value)) return false;
     return value != 0;
+}
+
+bool ui_party_present() {
+    try {
+        void *cls = ui_cls_or_null("Niantic.Holoholo.Combat.PokemonPartyState", "CombatPokemonPartyWidget");
+        return cls && bool(ui_live(cls));
+    } catch (...) {
+        return false;
+    }
+}
+
+// True when the league widget already has a selected league id. This is read-only and is
+// used to hard-block hub_back/Cancel once a league is selected.
+bool ui_league_widget_selected() {
+    try {
+        void *cls = ui_cls_or_null("Niantic.Holoholo.Combat.LeagueState", "CombatLeagueWidget");
+        if (!cls || !g_boot_ready) return false;
+        UiRoot widget = ui_live(cls);
+        if (!widget) return false;
+        void *k = ui_klass(widget.get());
+        const char *names[] = {"leagueId", "selectedLeagueId", "currentLeagueId"};
+        for (const char *name : names) {
+            void *field = ui_find_field(k, name);
+            if (!field) continue;
+            int64_t id = 0;
+            if (ui_field_number(widget.get(), field, id) && id > 0) return true;
+            try {
+                void *value = ui_read<void *>(widget.get(), field);
+                if (value && ui_object_league_id(value, id) && id > 0) return true;
+            } catch (const UiFailure &) {
+            } catch (...) {
+            }
+        }
+    } catch (...) {
+    }
+    return false;
 }
 
 bool ui_battle_present() {
@@ -2163,11 +2249,35 @@ std::string ui_setup_league(uint64_t now) {
         }
     }
     // The chosen league is already selected: accept it and continue to party/queue
-    // without clicking a different league/cup in the same tab.
-    if ((preserve_current || (selected >= 0 && have_current && leagues[selected].league_id &&
-                              current == leagues[selected].league_id)) &&
-        (tab == pgr_gbl_league::LeagueTab::AUTO || preserve_current)) {
+    // without clicking a different league/cup in the same tab. For an explicit standard
+    // tab, also accept a selected edition variant (Mega/Holiday) whose normalized tier
+    // or CP cap matches, even if its panel flips to disabled after selection.
+    bool current_matches_tab = false;
+    if (tab != pgr_gbl_league::LeagueTab::AUTO && have_current && current > 0) {
+        for (int i = 0; i < count; ++i) {
+            if (leagues[i].league_id && leagues[i].league_id == current &&
+                pgr_gbl_league::matches_tab(leagues[i], tab)) {
+                current_matches_tab = true;
+                break;
+            }
+        }
+        if (!current_matches_tab) {
+            pgr_gbl_league::LeagueInfo cached;
+            bool cached_ok = false;
+            {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                cached_ok = g_active_league_valid && g_active_league.league_id == current;
+                if (cached_ok) cached = g_active_league;
+            }
+            if (cached_ok && pgr_gbl_league::matches_tab(cached, tab)) current_matches_tab = true;
+        }
+    }
+    const bool selected_is_current = selected >= 0 && have_current && leagues[selected].league_id &&
+                                     current == leagues[selected].league_id;
+    if (preserve_current || (selected_is_current && tab == pgr_gbl_league::LeagueTab::AUTO) ||
+        current_matches_tab) {
         std::lock_guard<std::mutex> lock(g_ui_mu);
+        g_league_selected_latched = true;
         g_ui_league_clicks = 0;
         g_ui_league_clicked = 0;
         g_league_scroll_attempts = 0;
@@ -2264,6 +2374,17 @@ std::string ui_setup_league(uint64_t now) {
                     return scrolled ? plan.stage : "league_no_panels";
                 }
                 if (plan.hub_retry) {
+                    if (have_current && current > 0) {
+                        // A league is already selected: never invoke hub_back/Cancel. Fall through
+                        // so the party screen and Battle/queue button path can run.
+                        {
+                            std::lock_guard<std::mutex> lock(g_ui_mu);
+                            g_league_selected_latched = true;
+                        }
+                        log_ui_status_throttled("LeagueDiscovery", "hub_back_blocked",
+                                                "league_selected", 0);
+                        return {};
+                    }
                     if (__android_log_print)
                         __android_log_print(4, "PGRazorGBL",
                                             "op=LeagueDiscovery status=hub_retry tab=%s panels=%d disabled=%d",
@@ -2300,6 +2421,15 @@ std::string ui_setup_league(uint64_t now) {
                     return scrolled ? "league_no_open_scroll" : "league_no_panels";
                 }
                 if (plan.hub_retry) {
+                    if (have_current && current > 0) {
+                        {
+                            std::lock_guard<std::mutex> lock(g_ui_mu);
+                            g_league_selected_latched = true;
+                        }
+                        log_ui_status_throttled("LeagueDiscovery", "hub_back_blocked",
+                                                "league_selected", 0);
+                        return {};
+                    }
                     if (__android_log_print)
                         __android_log_print(4, "PGRazorGBL",
                                             "op=LeagueDiscovery status=hub_retry tab=auto panels=%d disabled=%d",
@@ -2353,7 +2483,34 @@ std::string ui_setup_league(uint64_t now) {
         g_league_scroll_attempts = 0;
         g_league_pause_reason.clear();
     }
-    ui_click_panel(chosen);
+    try {
+        ui_click_panel(chosen);
+    } catch (const UiFailure &failure) {
+        const char *where = failure.where ? failure.where : "OnClick";
+        {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            if (g_ui_league_clicks < 3) ++g_ui_league_clicks;
+            g_ui_league_clicked = now;
+            g_league_pause_reason.clear();
+        }
+        if (__android_log_print)
+            __android_log_print(4, "PGRazorGBL",
+                                "op=LeagueDiscovery status=click_error tab=%s reason=%s selected=%d",
+                                pgr_gbl_league::league_tab_name(tab), where, selected);
+        return "league_click_retry";
+    } catch (...) {
+        {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            if (g_ui_league_clicks < 3) ++g_ui_league_clicks;
+            g_ui_league_clicked = now;
+            g_league_pause_reason.clear();
+        }
+        if (__android_log_print)
+            __android_log_print(4, "PGRazorGBL",
+                                "op=LeagueDiscovery status=click_error tab=%s reason=exception selected=%d",
+                                pgr_gbl_league::league_tab_name(tab), selected);
+        return "league_click_retry";
+    }
     ui_mark_scene_transition(now);
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
@@ -2361,6 +2518,7 @@ std::string ui_setup_league(uint64_t now) {
         g_ui_league_clicked = now;
         g_league_no_panels_streak = 0;
         g_league_no_panels_ms = 0;
+        g_league_selected_latched = true;
         reset_party_click_budget_locked();
     }
     if (__android_log_print) {
@@ -2425,10 +2583,104 @@ LeagueHubWaitPlan plan_league_hub_wait_locked(bool back_method_found) {
     return plan;
 }
 
+// Hard guard for league hub back/Cancel navigation. Back/Cancel must never run once a
+// league is already selected, while the party/team screen is open, or during battle.
+struct HubBackGuardState {
+    bool league_selected = false;
+    bool on_party_screen = false;
+    bool in_battle = false;
+};
+
+bool hub_back_allowed(const HubBackGuardState &state) noexcept {
+    return !state.league_selected && !state.on_party_screen && !state.in_battle;
+}
+
+const char *hub_back_block_reason(const HubBackGuardState &state) noexcept {
+    if (state.in_battle) return "battle";
+    if (state.on_party_screen) return "party_screen";
+    if (state.league_selected) return "league_selected";
+    return "allowed";
+}
+
+// Explicit back/close allow-list. Cancel/Dismiss/OnEscape are never used as a generic
+// hub reset: CombatLeagueWidget.Cancel() pops the game's "Exit the Trainer Battle?" dialog.
+bool hub_back_method_allowed(const char *target, const char *method) noexcept {
+    (void)target;
+    if (!method || !*method) return false;
+    static const char *const allowed[] = {
+        "OnBackButtonPressed", "BackButtonPressed", "OnBackPressed", "OnBackButton",
+        "OnBackClicked", "BackPressed", "Back", "OnBack", "Close", "OnClose",
+        "OnCloseButtonClicked", "OnCloseClicked", "CloseButtonPressed"
+    };
+    for (const char *name : allowed) {
+        if (std::strcmp(method, name) == 0) return true;
+    }
+    return false;
+}
+
+bool contains_ci(const char *text, const char *needle) noexcept {
+    if (!text || !needle || !*needle) return false;
+    for (const char *p = text; *p; ++p) {
+        const char *a = p;
+        const char *b = needle;
+        while (*a && *b) {
+            const unsigned char ca = static_cast<unsigned char>(*a);
+            const unsigned char cb = static_cast<unsigned char>(*b);
+            const char la = char(ca >= 'A' && ca <= 'Z' ? ca + ('a' - 'A') : ca);
+            const char lb = char(cb >= 'A' && cb <= 'Z' ? cb + ('a' - 'A') : cb);
+            if (la != lb) break;
+            ++a;
+            ++b;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+// Classification for the stray "Exit the Trainer Battle?" confirmation dialog. Outside an
+// intentional AUTO_LOSS/forfeit, dismiss it with NO and never press YES/OK.
+struct ExitDialogDecision {
+    bool exit_dialog = false;
+    bool dismiss_no = false;
+    bool allow_yes = false;
+};
+
+ExitDialogDecision classify_exit_dialog(const char *title, bool intentional_forfeit) noexcept {
+    ExitDialogDecision decision;
+    if (!title || !*title) return decision;
+    if (!(contains_ci(title, "exit") || contains_ci(title, "leave") ||
+          contains_ci(title, "forfeit") || contains_ci(title, "quit")))
+        return decision;
+    if (!(contains_ci(title, "battle") || contains_ci(title, "trainer"))) return decision;
+    decision.exit_dialog = true;
+    decision.dismiss_no = !intentional_forfeit;
+    decision.allow_yes = false;  // this path never presses YES/OK
+    return decision;
+}
+
 // Bounded fallback when AUTO rotation finds every visible league panel locked/disabled:
-// leave the stalled league screen through its own back/close handler so the normal
-// Battle hub / VsSeeker entry runs again. Never clicks a disabled panel.
+// leave the stalled league screen through its own safe back/close handler so the normal
+// Battle hub / VsSeeker entry runs again. Never clicks a disabled panel, never calls
+// Cancel() on CombatLeagueWidget, and never navigates back on party/battle/selected states.
 std::string ui_hub_retry(uint64_t token, uint64_t now) {
+    HubBackGuardState guard;
+    guard.in_battle = ui_battle_present();
+    guard.on_party_screen = ui_party_present();
+    guard.league_selected = ui_league_widget_selected();
+    {
+        std::lock_guard<std::mutex> lock(g_ui_mu);
+        if (g_league_selected_latched || g_ui_stage == "league_selected" ||
+            g_ui_stage == "league_fallback_selected" || g_ui_stage == "league_selected_wait" ||
+            g_ui_stage == "league_click_retry" || g_ui_stage.rfind("party_", 0) == 0 ||
+            g_ui_stage == "exit_dialog_no") {
+            guard.league_selected = true;
+        }
+    }
+    if (!hub_back_allowed(guard)) {
+        log_ui_status_throttled("LeagueDiscovery", "hub_back_blocked",
+                                hub_back_block_reason(guard), 0);
+        return "league_hub_wait";
+    }
     struct Target {
         const char *ns;
         const char *name;
@@ -2441,8 +2693,7 @@ std::string ui_hub_retry(uint64_t token, uint64_t now) {
     static const char *methods[] = {"OnBackButtonPressed", "BackButtonPressed", "OnBackPressed",
                                     "OnBackButton", "OnBackClicked", "BackPressed",
                                     "Back", "OnBack", "Close", "OnClose",
-                                    "OnCloseButtonClicked", "OnCloseClicked", "CloseButtonPressed",
-                                    "OnCancel", "Cancel", "Dismiss", "OnDismiss", "OnEscape"};
+                                    "OnCloseButtonClicked", "OnCloseClicked", "CloseButtonPressed"};
     int objects_seen = 0;
     int methods_seen = 0;
     int invoke_failures = 0;
@@ -2454,6 +2705,7 @@ std::string ui_hub_retry(uint64_t token, uint64_t now) {
         if (!obj) continue;
         ++objects_seen;
         for (const char *mname : methods) {
+            if (!hub_back_method_allowed(target.name, mname)) continue;
             void *m = nullptr;
             try { m = ui_method_or_null(ui_klass(obj.get()), mname, 0); }
             catch (const UiFailure &) { m = nullptr; }
@@ -3114,6 +3366,271 @@ std::string ui_guard_pass_modal(uint64_t now) {
     return {};
 }
 
+bool ui_modal_event_value(const char *name, int32_t &out) {
+    if (!name || !*name || !g_boot_ready) return false;
+    void *events = ui_cls_or_null("Niantic.Holoholo.UI", "ModalEvent");
+    if (!events) return false;
+    void *field = ui_find_field(events, name);
+    if (!field) return false;
+    try {
+        const int flags = ui_fn<int (*)(void *)>(g_boot.meta.field_get_flags)(field);
+        if ((flags & 0x10) == 0) return false;  // static enum literal only
+        int32_t value = 0;
+        ui_fn<void (*)(void *, void *)>(g_boot.runtime.field_static_get_value)(field, &value);
+        out = value;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::string ui_read_dialog_title(const UiRoot &s, void *base) {
+    if (!s) return {};
+    const char *fields[] = {"titleText", "title", "Title", "messageText", "message", "Message",
+                            "text", "Text", "titleLabel"};
+    void *klass = nullptr;
+    try { klass = ui_klass(s.get()); } catch (...) { return {}; }
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 0) {
+            if (!base) continue;
+            if (void *tf = ui_find_field(base, "titleText")) {
+                try {
+                    void *value = ui_read<void *>(s.get(), tf);
+                    std::string title = ui_component_text(value);
+                    if (title.empty()) title = ui_text(value);
+                    if (!title.empty()) return title;
+                } catch (...) {
+                }
+            }
+            continue;
+        }
+        for (const char *name : fields) {
+            void *field = ui_find_field(klass, name);
+            if (!field) continue;
+            try {
+                void *value = ui_read<void *>(s.get(), field);
+                if (!value) continue;
+                std::string title = ui_component_text(value);
+                if (title.empty()) title = ui_text(value);
+                if (!title.empty()) return title;
+            } catch (...) {
+            }
+        }
+    }
+    return {};
+}
+
+// Presses the negative (NO/Cancel) ModalEvent. Never presses OK/YES. Returns false when
+// the dialog was already answered or no negative event exists.
+bool ui_dismiss_modal_with_no(const UiRoot &s, void *base, const std::string &title) {
+    if (!s) return false;
+    void *klass = nullptr;
+    try { klass = ui_klass(s.get()); } catch (...) { return false; }
+    if (base) {
+        if (void *clicked = ui_find_field(base, "buttonClicked")) {
+            try {
+                if (ui_read<bool>(s.get(), clicked)) return false;
+            } catch (...) {
+            }
+        }
+    }
+    void *pressed = nullptr;
+    if (base) {
+        try { pressed = ui_method_or_null(base, "ButtonPressed", 1); } catch (...) { pressed = nullptr; }
+    }
+    if (!pressed) {
+        try { pressed = ui_method_or_null(klass, "ButtonPressed", 1); } catch (...) { pressed = nullptr; }
+    }
+    if (!pressed) return false;
+    // Prefer an explicit NO field; Cancel is the generic negative event and maps to NO on
+    // two-button modals. Never fall back to OK/Yes/Confirm.
+    const char *names[] = {"No", "NO", "Negative", "Decline", "Cancel"};
+    int32_t event = 0;
+    bool found = false;
+    for (const char *name : names) {
+        if (ui_modal_event_value(name, event)) { found = true; break; }
+    }
+    if (!found) return false;
+    try {
+        void *args[] = {&event};
+        ui_invoke(pressed, s.get(), args);
+    } catch (...) {
+        return false;
+    }
+    if (__android_log_print)
+        __android_log_print(4, "PGRazorGBL", "op=Guard guardReason=exit_dialog_no title=%s",
+                            title.empty() ? "unknown" : title.c_str());
+    return true;
+}
+
+// Dismisses a stray "Exit the Trainer Battle?" confirmation dialog with NO outside an
+// intentional AUTO_LOSS/forfeit. Returns a stage name when it pressed NO, else empty.
+std::string ui_guard_exit_dialog(bool intentional_forfeit) {
+    try {
+        if (!g_boot_ready) return {};
+        void *base = ui_cls_or_null("Niantic.Holoholo.UI", "BaseModalDialog");
+        const char *classes[][2] = {
+            {"Niantic.Holoholo.UI", "ModalDialog"},
+            {"Niantic.Holoholo.UI", "WarningModalDialog"},
+        };
+        for (const auto &pair : classes) {
+            void *cls = ui_cls_or_null(pair[0], pair[1]);
+            if (!cls) continue;
+            UiRoot modal = ui_screen(cls, true);
+            if (!modal) modal = ui_live(cls);
+            if (!modal) continue;
+            const std::string title = ui_read_dialog_title(modal, base);
+            const ExitDialogDecision decision = classify_exit_dialog(title.c_str(), intentional_forfeit);
+            if (!decision.exit_dialog || !decision.dismiss_no) continue;
+            if (ui_dismiss_modal_with_no(modal, base, title)) return "exit_dialog_no";
+        }
+        // Fallback for non-BaseModalDialog confirmation popups: only ever call a negative
+        // handler (No/Decline/Cancel) or a negative button. Never yes/ok/confirm handlers.
+        void *gui = ui_cls_or_null("Niantic.Holoholo.NUI", "GuiController");
+        if (!gui) return {};
+        UiRoot arr = ui_find_active(gui);
+        if (!arr) return {};
+        static uintptr_t handled = 0;
+        static uint64_t handled_ms = 0;
+        const uint64_t now = clock_ms();
+        if (handled && handled_ms && now >= handled_ms && now - handled_ms < 1200) return {};
+        const size_t n = ui_array_length(arr.get());
+        for (size_t i = 0; i < n && i < 32; ++i) {
+            void *o = ui_element(arr.get(), i);
+            if (!o || !ui_alive(o)) continue;
+            int32_t state = 0;
+            try { state = ui_gui_state(o); } catch (...) { continue; }
+            if (state != 2) continue;
+            std::string type = ui_object_type_name(o);
+            std::string low = type;
+            for (char &c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (low.find("dialog") == std::string::npos && low.find("modal") == std::string::npos &&
+                low.find("popup") == std::string::npos)
+                continue;
+            void *k = nullptr;
+            try { k = ui_klass(o); } catch (...) { continue; }
+            if (base) {
+                try {
+                    if (ui_fn<bool (*)(void *, void *)>(g_boot.meta.class_is_assignable_from)(base, k))
+                        continue;  // BaseModalDialog handled above
+                } catch (...) {
+                }
+            }
+            UiRoot s(o);
+            const std::string title = ui_read_dialog_title(s, nullptr);
+            const ExitDialogDecision decision = classify_exit_dialog(title.c_str(), intentional_forfeit);
+            if (!decision.exit_dialog || !decision.dismiss_no) continue;
+            const char *methods[] = {"OnNo", "OnNoClicked", "NoPressed", "OnNoButtonClicked",
+                                     "OnNegative", "OnDecline", "OnCancel", "OnCancelClicked",
+                                     "CancelPressed"};
+            for (const char *name : methods) {
+                try {
+                    if (void *m = ui_method_or_null(k, name, 0)) {
+                        ui_invoke(m, o);
+                        handled = reinterpret_cast<uintptr_t>(o);
+                        handled_ms = now;
+                        if (__android_log_print)
+                            __android_log_print(4, "PGRazorGBL",
+                                                "op=Guard guardReason=exit_dialog_no title=%s method=%s",
+                                                title.empty() ? "unknown" : title.c_str(), name);
+                        return "exit_dialog_no";
+                    }
+                } catch (...) {
+                }
+            }
+            const char *fields[] = {"noButton", "negativeButton", "cancelButton", "declineButton"};
+            for (const char *field_name : fields) {
+                try {
+                    void *field = ui_find_field(k, field_name);
+                    if (!field) continue;
+                    void *button = ui_read<void *>(o, field);
+                    if (!button || !ui_alive(button)) continue;
+                    void *bk = ui_klass(button);
+                    const char *button_methods[] = {"Press", "OnClick", "OnClicked", "Click"};
+                    for (const char *bm : button_methods) {
+                        if (void *m = ui_method_or_null(bk, bm, 0)) {
+                            ui_invoke(m, button);
+                            handled = reinterpret_cast<uintptr_t>(o);
+                            handled_ms = now;
+                            if (__android_log_print)
+                                __android_log_print(4, "PGRazorGBL",
+                                                    "op=Guard guardReason=exit_dialog_no title=%s field=%s",
+                                                    title.empty() ? "unknown" : title.c_str(), field_name);
+                            return "exit_dialog_no";
+                        }
+                    }
+                    if (void *oc = ui_find_field(bk, "onClick")) {
+                        if (void *handler = ui_read<void *>(button, oc)) {
+                            ui_invoke_delegate(handler, "onClick");
+                            handled = reinterpret_cast<uintptr_t>(o);
+                            handled_ms = now;
+                            return "exit_dialog_no";
+                        }
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+bool ui_intentional_forfeit() {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (g_mode == Mode::AUTO_LOSS) return true;
+    if (g_mode == Mode::SCHEDULED && !g_scheduled_win) return true;
+    const uint64_t now = clock_ms();
+    return g_match.last_quit && now >= g_match.last_quit && now - g_match.last_quit < 12000;
+}
+
+// Party confirmation fallback: method first, then serialized confirm/submit/battle button fields.
+bool ui_party_confirm_fallback(void *party, const char *&used) {
+    if (!party) return false;
+    void *k = nullptr;
+    try { k = ui_klass(party); } catch (...) { return false; }
+    const char *methods[] = {"SubmitButtonPressed", "SubmitButtonClicked", "ConfirmButtonPressed",
+                             "OnConfirmClicked", "ConfirmTeam"};
+    for (const char *method : methods) {
+        try {
+            if (void *m = ui_method_or_null(k, method, 0)) {
+                ui_invoke(m, party);
+                used = method;
+                return true;
+            }
+        } catch (...) {
+        }
+    }
+    const char *fields[] = {"submitButton", "confirmButton", "battleButton", "submitButtonObject",
+                            "confirmButtonObject"};
+    for (const char *field_name : fields) {
+        try {
+            void *field = ui_find_field(k, field_name);
+            if (!field) continue;
+            void *button = ui_read<void *>(party, field);
+            if (!button || !ui_alive(button)) continue;
+            void *bk = ui_klass(button);
+            const char *button_methods[] = {"Press", "OnClick", "OnClicked", "Click"};
+            for (const char *bm : button_methods) {
+                if (void *m = ui_method_or_null(bk, bm, 0)) {
+                    ui_invoke(m, button);
+                    used = field_name;
+                    return true;
+                }
+            }
+            if (void *oc = ui_find_field(bk, "onClick")) {
+                if (void *handler = ui_read<void *>(button, oc)) {
+                    ui_invoke_delegate(handler, "onClick");
+                    used = field_name;
+                    return true;
+                }
+            }
+        } catch (...) {
+        }
+    }
+    return false;
+}
+
 // ----- Native vNext / smart-battle action dispatch --------------------------
 struct NativeDispatch {
     bool ok = false;
@@ -3678,6 +4195,15 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
     try {
         ui_ensure_boot();
         if (ui_scene_transition_active(now)) return g_ui_stage;
+        // Dismiss a stray "Exit the Trainer Battle?" confirmation with NO outside an
+        // intentional AUTO_LOSS/forfeit. This runs even while battle UI is visible.
+        {
+            const std::string exit_stage = ui_guard_exit_dialog(ui_intentional_forfeit());
+            if (!exit_stage.empty()) {
+                ui_mark_scene_transition(now, 400);
+                return ui_set_stage(exit_stage);
+            }
+        }
         if (ui_battle_present()) return ui_set_stage("battle");
 
         // Out-of-passes / no-raid-passes modals: dismiss once, then pause without runaway clicks.
@@ -3717,7 +4243,12 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
             }
         }
 
-        {
+        // The party/team screen takes priority over league discovery: once a league is
+        // selected, get to the ready/confirm/Battle path without hub_retry or Cancel.
+        void *party_cls = ui_cls_or_null("Niantic.Holoholo.Combat.PokemonPartyState",
+                                         "CombatPokemonPartyWidget");
+        UiRoot party = party_cls ? ui_live(party_cls) : UiRoot();
+        if (!party) {
             std::string league = ui_setup_league(now);
             if (!league.empty()) {
                 if (league == "league_hub_retry") return ui_set_stage(ui_hub_retry(token, now));
@@ -3725,10 +4256,18 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
                     ui_mark_scene_transition(now);
                 return ui_set_stage(league);
             }
+        } else {
+            // Party screen is up: clear hub-retry/recovery latches and any stale UI error
+            // state so the confirm and Battle steps are reached immediately.
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            g_league_hub_wait_attempts = 0;
+            g_league_hub_recoveries = 0;
+            g_league_pause_reason.clear();
+            if (g_ui_stage.rfind("ui_error:", 0) == 0) g_ui_last_action = 0;
         }
 
         // League already chosen: the battle party is submitted through its own button.
-        if (UiRoot party = ui_live(ui_cls("Niantic.Holoholo.Combat.PokemonPartyState", "CombatPokemonPartyWidget"))) {
+        if (party) {
             int64_t known_league_id = 0;
             {
                 pgr_gbl_league::LeagueInfo current_league;
@@ -3812,9 +4351,20 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
                             pgr_gbl_league::TeamPick pick;
                             const int ranked = ui_rank_party_for_league(party.get(), league, mode_name_str, pick);
                             if (ranked < 0) {
+                                const bool transient = pick.reason == "services-unavailable" ||
+                                                       pick.reason == "bag-unavailable";
                                 std::lock_guard<std::mutex> lock(g_ui_mu);
-                                g_party_paused = true;
-                                g_party_pause_reason = pick.reason.empty() ? "no valid party" : pick.reason;
+                                if (transient) {
+                                    // Transient service/bag read failure: retry ranking on the
+                                    // next tick and keep the current party confirm path open.
+                                    g_party_paused = false;
+                                    g_party_pause_reason.clear();
+                                    g_party_rank_done = false;
+                                    g_party_rank_ms = 0;
+                                } else {
+                                    g_party_paused = true;
+                                    g_party_pause_reason = pick.reason.empty() ? "no valid party" : pick.reason;
+                                }
                             }
                         } catch (const UiFailure &failure) {
                             if (__android_log_print)
@@ -3840,37 +4390,33 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
                                         party_clicks);
                 return ui_set_stage("party_paused");
             }
+            const char *submit_used = "method";
             bool submitted = false;
-            const char *submit_methods[] = {"SubmitButtonPressed", "SubmitButtonClicked",
-                                            "ConfirmButtonPressed", "OnConfirmClicked", "ConfirmTeam"};
-            for (const char *method : submit_methods) {
-                try {
-                    if (ui_method_or_null(ui_klass(party.get()), method, 0)) {
-                        ui_call(party.get(), method);
-                        submitted = true;
-                        break;
-                    }
-                } catch (const UiFailure &) {
-                }
+            try {
+                submitted = ui_party_confirm_fallback(party.get(), submit_used);
+            } catch (...) {
+                submitted = false;
             }
             if (!submitted) {
-                {
-                    std::lock_guard<std::mutex> lock(g_ui_mu);
-                    g_party_paused = true;
-                    g_party_pause_reason = "confirm button not found";
-                }
-                if (__android_log_print)
-                    __android_log_print(4, "PGRazorGBL",
-                                        "op=TeamSelect status=paused reason=confirm button not found");
-                return ui_set_stage("party_paused");
+                // Do not wedge the party screen on a transient missing confirm handler:
+                // wait and retry instead of setting a permanent party_paused latch.
+                log_ui_status_throttled("TeamSelect", "party_submit_wait",
+                                        "confirm button not found", party_clicks);
+                return ui_set_stage("party_wait");
             }
             {
                 std::lock_guard<std::mutex> lock(g_ui_mu);
                 ++g_ui_party_clicks;
                 g_ui_party_clicked = now;
+                g_party_paused = false;
+                g_party_pause_reason.clear();
             }
+            // Hold the next UI action briefly so the same party widget is not submitted
+            // twice while Unity transitions to the battle loading screen.
+            ui_mark_scene_transition(now, 500);
             if (__android_log_print)
-                __android_log_print(4, "PGRazorGBL", "op=TeamSelect status=confirmed");
+                __android_log_print(4, "PGRazorGBL", "op=TeamSelect status=confirmed method=%s",
+                                    submit_used);
             return ui_set_stage("party_submitted");
         }
         {

@@ -183,6 +183,17 @@ inline LeagueTab parse_league_tab(const std::string &raw) {
     if (s == "master" || s == "mbl" || s == "3") return LeagueTab::MASTER;
     if (s == "cup" || s == "event" || s == "cup/event" || s == "cup_event" || s == "4")
         return LeagueTab::CUP;
+    // Settings-selected labels and batch options can carry a full league label such as
+    // "Great League: Mega Edition(1500,mega)" or "Holiday Cup: Great League Edition".
+    // Prefer an explicit standard-tier word (edition variants match their base tier),
+    // then fall back to cup/event keywords when no standard tier is named.
+    const int tier = standard_tier(s);
+    if (tier == 3) return LeagueTab::MASTER;
+    if (tier == 2) return LeagueTab::ULTRA;
+    if (tier == 1) return LeagueTab::GREAT;
+    if (contains_any(s, {"cup", "copa", "coupe", "pokal", "event", "holiday", "edition",
+                         "remix", "little", "premier", "classic"}))
+        return LeagueTab::CUP;
     return LeagueTab::AUTO;
 }
 
@@ -226,7 +237,22 @@ inline LeagueTab league_tab_for(const LeagueInfo &info) {
 
 inline bool matches_tab(const LeagueInfo &info, LeagueTab tab) {
     if (tab == LeagueTab::AUTO) return true;
-    return league_tab_for(info) == tab;
+    if (league_tab_for(info) == tab) return true;
+    if (tab == LeagueTab::CUP) return false;
+    const int want = tab == LeagueTab::GREAT ? 1 : tab == LeagueTab::ULTRA ? 2 :
+                     tab == LeagueTab::MASTER ? 3 : 0;
+    if (want == 0) return false;
+    const std::string s = lower(info.label);
+    // Edition/cup labels often carry the base league tier in their text, for example
+    // "Great League: Mega Edition(1500,mega)" or "Holiday Cup: Great League Edition".
+    // Match that normalized tier before treating the card as CUP-only.
+    const int tier = standard_tier(s);
+    if (tier != 0) return tier == want;
+    // No tier word in the label: match by CP cap for capped standard tabs. Master has no
+    // cap-based inference because uncapped cups also report cp_cap=0.
+    if (tab == LeagueTab::GREAT) return info.cp_cap > 0 && info.cp_cap <= 1500;
+    if (tab == LeagueTab::ULTRA) return info.cp_cap > 1500 && info.cp_cap <= 2500;
+    return false;
 }
 
 // Best open league for the chosen tab. AUTO uses the rotation priority; a specific tab
@@ -239,12 +265,19 @@ inline int pick_league_for_tab(const LeagueInfo *leagues, int count, LeagueTab t
         const LeagueInfo &l = leagues[i];
         if (l.locked || l.future || !l.interactable) continue;
         if (!matches_tab(l, tab)) continue;
-        if (best < 0 || l.priority > leagues[best].priority ||
-            (l.priority == leagues[best].priority &&
-             (l.cp_cap > leagues[best].cp_cap ||
-              (l.cp_cap == leagues[best].cp_cap && l.label < leagues[best].label)))) {
-            best = i;
-        }
+        if (best < 0) { best = i; continue; }
+        const bool standard_tab = tab == LeagueTab::GREAT || tab == LeagueTab::ULTRA ||
+                                  tab == LeagueTab::MASTER;
+        // For explicit standard tabs, prefer a plain standard league over an edition/cup
+        // variant when both are visible; edition variants still win when they are the only match.
+        const bool l_plain = !standard_tab || !is_cup_or_event(l);
+        const bool b_plain = !standard_tab || !is_cup_or_event(leagues[best]);
+        bool better = false;
+        if (l_plain != b_plain) better = l_plain;
+        else if (l.priority != leagues[best].priority) better = l.priority > leagues[best].priority;
+        else if (l.cp_cap != leagues[best].cp_cap) better = l.cp_cap > leagues[best].cp_cap;
+        else better = l.label < leagues[best].label;
+        if (better) best = i;
     }
     return best;
 }

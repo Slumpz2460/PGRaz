@@ -854,7 +854,7 @@ int main() {
         assert(pick.index == 1 && !pick.preserve_current && pick.fallback);
         pgr_gbl_league::LeagueInfo mega_master = make_league("Master League: Mega", 9, 0);
         assert(pgr_gbl_league::matches_tab(mega_master, pgr_gbl_league::LeagueTab::CUP));
-        assert(!pgr_gbl_league::matches_tab(mega_master, pgr_gbl_league::LeagueTab::MASTER));
+        assert(pgr_gbl_league::matches_tab(mega_master, pgr_gbl_league::LeagueTab::MASTER));
         // Tab latches: AUTO and explicit choices parse; stopping/clearing entry latches
         // preserves the stored preference instead of clobbering it.
         pgr_gbl::set_league_config("auto", 0, "", true);
@@ -871,6 +871,121 @@ int main() {
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::CUP);
         pgr_gbl::set_league_config("nonsense", 0, "", true);
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- Edition league matching, hub_back/Cancel guard and stray exit dialog -------
+    {
+        pgr_gbl::reset_for_test();
+        using pgr_gbl_league::LeagueInfo;
+        using pgr_gbl_league::LeagueTab;
+        auto make_league = [](const char *label, int64_t id, int cap) {
+            LeagueInfo l;
+            l.label = label;
+            l.league_id = id;
+            l.cp_cap = cap;
+            l.cp_cap_known = true;
+            pgr_gbl_league::finalize(l);
+            return l;
+        };
+        const LeagueInfo master_mega =
+            make_league("Master League: Mega Edition", 10, 0);
+        const LeagueInfo great_mega =
+            make_league("Great League: Mega Edition(1500,mega)", 11, 1500);
+        const LeagueInfo holiday_great =
+            make_league("Holiday Cup: Great League Edition(1500)", 12, 1500);
+        const LeagueInfo ultra_mega =
+            make_league("Ultra League: Mega Edition(2500,mega)", 13, 2500);
+        assert(pgr_gbl_league::matches_tab(great_mega, LeagueTab::GREAT));
+        assert(pgr_gbl_league::matches_tab(great_mega, LeagueTab::CUP));
+        assert(pgr_gbl_league::matches_tab(holiday_great, LeagueTab::GREAT));
+        assert(pgr_gbl_league::matches_tab(ultra_mega, LeagueTab::ULTRA));
+        assert(pgr_gbl_league::matches_tab(master_mega, LeagueTab::MASTER));
+        assert(!pgr_gbl_league::matches_tab(great_mega, LeagueTab::MASTER));
+
+        // tab=great picks the Mega/Holiday Great editions instead of falling back to
+        // Master League index 0.
+        LeagueInfo panels[4] = {master_mega, great_mega, holiday_great, ultra_mega};
+        pgr_gbl_league::LeagueTabPick pick =
+            pgr_gbl_league::pick_league_panel(panels, 4, LeagueTab::GREAT, false, 0);
+        assert(pick.index == 1 && !pick.fallback && !pick.preserve_current);
+        LeagueInfo two[2] = {master_mega, holiday_great};
+        pick = pgr_gbl_league::pick_league_panel(two, 2, LeagueTab::GREAT, false, 0);
+        assert(pick.index == 1 && !pick.fallback);
+        // Settings-selected league id is preserved when it matches the chosen edition tab.
+        pick = pgr_gbl_league::pick_league_panel(two, 2, LeagueTab::GREAT, true, 12);
+        assert(pick.index == 1 && pick.preserve_current && !pick.fallback);
+        // Plain standard league is preferred over an edition variant when both are open.
+        const LeagueInfo ultra_plain = make_league("Ultra League", 14, 2500);
+        LeagueInfo ultra_panels[2] = {ultra_mega, ultra_plain};
+        pick = pgr_gbl_league::pick_league_panel(ultra_panels, 2, LeagueTab::ULTRA, false, 0);
+        assert(pick.index == 1 && !pick.fallback);
+        // Full Settings labels parse to their base standard tier; plain cups stay CUP.
+        assert(pgr_gbl_league::parse_league_tab("Great League: Mega Edition(1500,mega)") ==
+               LeagueTab::GREAT);
+        assert(pgr_gbl_league::parse_league_tab("Holiday Cup: Great League Edition(1500)") ==
+               LeagueTab::GREAT);
+        assert(pgr_gbl_league::parse_league_tab("Ultra League: Mega Edition") == LeagueTab::ULTRA);
+        assert(pgr_gbl_league::parse_league_tab("Master League: Mega Edition") ==
+               LeagueTab::MASTER);
+        assert(pgr_gbl_league::parse_league_tab("Holiday Cup") == LeagueTab::CUP);
+
+        // hub_back/Cancel is hard-blocked when a league is selected, on team pick or in battle.
+        pgr_gbl::HubBackGuardState guard;
+        assert(pgr_gbl::hub_back_allowed(guard));
+        guard = pgr_gbl::HubBackGuardState{};
+        guard.league_selected = true;
+        assert(!pgr_gbl::hub_back_allowed(guard));
+        assert(std::strcmp(pgr_gbl::hub_back_block_reason(guard), "league_selected") == 0);
+        guard = pgr_gbl::HubBackGuardState{};
+        guard.on_party_screen = true;
+        assert(!pgr_gbl::hub_back_allowed(guard));
+        assert(std::strcmp(pgr_gbl::hub_back_block_reason(guard), "party_screen") == 0);
+        guard = pgr_gbl::HubBackGuardState{};
+        guard.in_battle = true;
+        assert(!pgr_gbl::hub_back_allowed(guard));
+        assert(std::strcmp(pgr_gbl::hub_back_block_reason(guard), "battle") == 0);
+        assert(!pgr_gbl::hub_back_method_allowed("CombatLeagueWidget", "Cancel"));
+        assert(!pgr_gbl::hub_back_method_allowed("CombatLeagueWidget", "OnCancel"));
+        assert(!pgr_gbl::hub_back_method_allowed("CombatLeagueWidget", "Dismiss"));
+        assert(!pgr_gbl::hub_back_method_allowed("CombatLeagueWidget", "OnEscape"));
+        assert(pgr_gbl::hub_back_method_allowed("CombatLeagueWidget", "OnBackButtonPressed"));
+        assert(pgr_gbl::hub_back_method_allowed("CombatLeagueWidget", "Close"));
+
+        // No infinite hub_retry loop: retries are throttled and only one bounded hub_retry
+        // is emitted per no-panel cycle.
+        pgr_gbl::clear_ui_stage_locked();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_ui_mu);
+            pgr_gbl::g_league_scroll_attempts = 0;
+            pgr_gbl::g_league_no_panels_streak = 0;
+            pgr_gbl::g_league_no_panels_ms = 0;
+            auto plan = pgr_gbl::plan_league_no_panels_locked(1000, 5, 5);
+            assert(plan.scroll && !plan.hub_retry);
+            plan = pgr_gbl::plan_league_no_panels_locked(1001, 5, 5);
+            assert(!plan.scroll && !plan.hub_retry);
+            const uint64_t second = 1000 + pgr_gbl::kLeagueNoPanelsMinGapMs + 1;
+            plan = pgr_gbl::plan_league_no_panels_locked(second, 5, 5);
+            assert(plan.scroll && !plan.hub_retry);
+            const uint64_t third = 1000 + 2 * (pgr_gbl::kLeagueNoPanelsMinGapMs + 1);
+            plan = pgr_gbl::plan_league_no_panels_locked(third, 5, 5);
+            assert(plan.hub_retry && std::strcmp(plan.stage, "league_hub_retry") == 0);
+            plan = pgr_gbl::plan_league_no_panels_locked(third, 5, 5);
+            assert(!plan.scroll && !plan.hub_retry);
+        }
+        pgr_gbl::clear_ui_stage_locked();
+
+        // Stray "Exit the Trainer Battle?" dialog: dismissed with NO outside AUTO_LOSS,
+        // and never with YES. AUTO_LOSS/forfeit keeps its own intentional quit path.
+        pgr_gbl::ExitDialogDecision exit =
+            pgr_gbl::classify_exit_dialog("Exit the Trainer Battle?", false);
+        assert(exit.exit_dialog && exit.dismiss_no && !exit.allow_yes);
+        exit = pgr_gbl::classify_exit_dialog("Exit the Trainer Battle?", true);
+        assert(exit.exit_dialog && !exit.dismiss_no && !exit.allow_yes);
+        exit = pgr_gbl::classify_exit_dialog("Are you sure you want to leave this battle?", false);
+        assert(exit.exit_dialog && exit.dismiss_no && !exit.allow_yes);
+        exit = pgr_gbl::classify_exit_dialog("Use your Rocket Radar?", false);
+        assert(!exit.exit_dialog && !exit.dismiss_no && !exit.allow_yes);
         pgr_gbl::reset_for_test();
     }
 
