@@ -1323,6 +1323,438 @@ int main() {
         pgr_gbl::reset_for_test();
     }
 
+    // --- Shield-EV: symmetry, bait shrinkage, should_shield_ev hard overrides, ready bonus --
+    {
+        using namespace pgr_gbl_predict;
+        enum { T_WATER = 11, T_GRASS = 12, T_ELECTRIC = 13, T_ICE = 15 };
+        auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+        // Shield-count symmetry: down shields raises the threshold for unobserved PRIOR moves.
+        ShieldEvInput s;
+        s.incoming_type = T_ICE;
+        s.incoming_power = 80;
+        s.incoming_energy = 45;
+        s.attacker_types[0] = T_WATER; s.attacker_types[1] = T_ICE;
+        s.defender_types[0] = T_GRASS; s.defender_types[1] = 0;
+        s.attack = 170.0; s.defense = 150.0;
+        s.hp = 150.0; s.max_hp = 150.0;
+        s.shields = 1; s.foe_shields = 1; s.bait_ratio = 1.0; s.foe_move_prior = true;
+        ShieldEvResult even = shield_ev(s);
+        s.shields = 1; s.foe_shields = 3;
+        ShieldEvResult down_prior = shield_ev(s);
+        assert(down_prior.shield_delta == -2 && down_prior.symmetry_penalty > 0.0);
+        assert(down_prior.keep_ev > even.keep_ev && down_prior.net_ev < even.net_ev);
+        s.foe_move_prior = false;
+        ShieldEvResult down_observed = shield_ev(s);
+        assert(down_observed.symmetry_penalty < down_prior.symmetry_penalty);
+        // Hard overrides remain authoritative in should_shield_ev.
+        s.shields = 2; s.foe_shields = 0; s.incoming_power = 200; s.foe_move_prior = false;
+        assert(shield_ev(s).use);
+        assert(should_shield_ev(s));
+        s.tanking = true;
+        assert(!should_shield_ev(s));
+        s.tanking = false; s.shields = 0;
+        assert(!should_shield_ev(s));
+        // Bait ratio is shrunk toward neutral before 2 throws and clamped to 0.15..0.85.
+        BaitTracker bt;
+        assert(bt.observe(6, 35, 35));
+        assert(near(bt.ratio(6), 1.0));
+        const double one_throw = bt.shrunk_ratio(6);
+        assert(one_throw > 1.0 && one_throw < 3.0);
+        for (int i = 0; i < 20; ++i) bt.observe(6, 35, 35);
+        const double bait_heavy = bt.shrunk_ratio(6);
+        assert(bait_heavy <= 0.85 / 0.15 + 1e-6 && bait_heavy > one_throw);
+        BaitTracker bn;
+        for (int i = 0; i < 20; ++i) bn.observe(9, 110, 60);
+        const double nuke_heavy = bn.shrunk_ratio(9);
+        assert(nuke_heavy >= 0.15 / 0.85 - 1e-6 && nuke_heavy < 1.0);
+        // MatchPredictor exposes the shrunk ratio per species.
+        MatchPredictor shrink_pred;
+        assert(shrink_pred.bait_ratio(6) == 1.0);
+        shrink_pred.bait.observe(6, 35, 35);
+        assert(shrink_pred.bait_ratio(6) > 1.0 && shrink_pred.bait_ratio(6) < 3.0);
+        // Monotonic post-charge deadline helper.
+        const uint64_t t0 = 300000;
+        const uint64_t until = post_charge_window_until(t0, 2000, 1000);
+        assert(until == t0 + 3000);
+        assert(post_charge_window_active(t0 + 2500, until));
+        assert(!post_charge_window_active(t0 + 3000, until));
+        assert(post_charge_window_until(0, 2000, 1000) == 0);
+        // Net matchup delta includes HP ratio and charged-ready bonus.
+        MatchupInput a;
+        a.self_type[0] = T_GRASS; a.foe_type[0] = T_WATER;
+        a.self_hp = 80.0; a.self_max_hp = 100.0;
+        a.fast_type = T_GRASS; a.fast_power = 10; a.fast_energy = 8; a.fast_ms = 1000;
+        a.charge_type[0] = T_GRASS; a.charge_power[0] = 90; a.charge_energy[0] = 60;
+        a.charge_ms[0] = 2500;
+        MatchupInput b = a;
+        b.self_type[0] = T_ELECTRIC; b.self_hp = 100.0;
+        b.fast_type = T_ELECTRIC; b.fast_power = 12; b.fast_energy = 10;
+        b.charge_type[0] = T_ELECTRIC; b.charge_energy[0] = 55;
+        MatchupDelta not_ready = net_matchup_delta(a, b);
+        a.self_energy = 60;
+        MatchupDelta ready = net_matchup_delta(a, b);
+        assert(ready.charged_ready_bonus > 0.0 && ready.active_score > not_ready.active_score);
+        assert(ready.hp_ratio > 0.79 && ready.hp_ratio < 0.81);
+    }
+
+    // --- Live Shield-EV path: use/tank/symmetry/hard overrides/no telemetry mutation -------
+    {
+        enum { T_WATER = 11, T_GRASS = 12, T_ICE = 15 };
+        const int no_move[2] = {0, 0};
+        const uint64_t now = 1000000;
+        auto call = [&](pgr_gbl::MatchState &m, const pgr_gbl::Telemetry &t, bool want_win,
+                        bool paused, bool &not_shield) {
+            uint64_t cooldown = 0;
+            std::string why, shield_why;
+            pgr_gbl::Action a = pgr_gbl::choose_action(t, want_win, true, m, now, false, true,
+                                                       cooldown, why, shield_why, paused);
+            not_shield = a != pgr_gbl::Action::SHIELD_YES && a != pgr_gbl::Action::SHIELD_NO;
+            return why;
+        };
+        // High-EV lethal ice nuke -> shield.
+        pgr_gbl::Telemetry lethal_t{};
+        lethal_t.valid = true; lethal_t.combat_active = true;
+        lethal_t.incoming_charged_id = 55; lethal_t.shield_choice = -1;
+        lethal_t.shields = 1; lethal_t.foe_shields = 1;
+        lethal_t.hp = 40; lethal_t.max_hp = 100;
+        lethal_t.active_type[0] = T_GRASS; lethal_t.active_defense = 150.0;
+        lethal_t.foe_type[0] = T_WATER; lethal_t.foe_type[1] = T_ICE; lethal_t.foe_dex = 131;
+        lethal_t.foe_charge_type[0] = T_ICE; lethal_t.foe_charge_power[0] = 90;
+        lethal_t.foe_charge_energy[0] = 60;
+        pgr_gbl::MatchState lethal_m;
+        const int ice_types[2] = {T_ICE, 0};
+        const int ice_power[2] = {90, 0};
+        const int ice_energy[2] = {60, 0};
+        lethal_m.predictor.observe_foe(131, 0, 0, 0, 0, ice_types, ice_power, ice_energy, true);
+        bool not_shield = true;
+        assert(call(lethal_m, lethal_t, true, false, not_shield) == "shield_ev_use" && !not_shield);
+        assert(lethal_t.foe_charge_type[0] == T_ICE && lethal_t.foe_charge_type[1] == 0);
+        // Low-EV bait-heavy water move -> tank (answer SHIELD_NO).
+        pgr_gbl::Telemetry bait_t = lethal_t;
+        bait_t.hp = 100; bait_t.max_hp = 100;
+        bait_t.foe_charge_type[0] = T_WATER; bait_t.foe_charge_power[0] = 35;
+        bait_t.foe_charge_energy[0] = 35;
+        pgr_gbl::MatchState bait_m;
+        const int water_types[2] = {T_WATER, 0};
+        const int bait_power[2] = {35, 0};
+        const int bait_energy[2] = {35, 0};
+        bait_m.predictor.observe_foe(131, 0, 0, 0, 0, water_types, bait_power, bait_energy, true);
+        assert(call(bait_m, bait_t, true, false, not_shield) == "shield_ev_tank" && !not_shield);
+        // Shield-count symmetry on an unobserved PRIOR move: even shields shield, down shields tank.
+        pgr_gbl::Telemetry sym_t{};
+        sym_t.valid = true; sym_t.combat_active = true;
+        sym_t.incoming_charged_id = 55; sym_t.shield_choice = -1;
+        sym_t.shields = 1; sym_t.foe_shields = 1;
+        sym_t.hp = 150; sym_t.max_hp = 150;
+        sym_t.active_type[0] = T_GRASS; sym_t.active_defense = 150.0;
+        sym_t.foe_type[0] = T_ICE; sym_t.foe_dex = 131;
+        pgr_gbl::MatchState sym_m;
+        sym_m.predictor.observe_foe(131, 0, 0, 0, 0, no_move, no_move, no_move, true);
+        assert(call(sym_m, sym_t, true, false, not_shield) == "shield_ev_use" && !not_shield);
+        sym_t.foe_shields = 3;
+        assert(call(sym_m, sym_t, true, false, not_shield) == "shield_ev_tank" && !not_shield);
+        // Hard overrides stay authoritative: AUTO_LOSS/tanking quits, pause never shields,
+        // and zero shields never shields even with the lethal EV input.
+        pgr_gbl::MatchState tank_m = lethal_m;
+        tank_m.started = now - 1000;
+        const std::string tank_why = call(tank_m, lethal_t, false, false, not_shield);
+        assert(not_shield && tank_why != "shield_ev_use");
+        pgr_gbl::MatchState pause_m = lethal_m;
+        (void)call(pause_m, lethal_t, true, true, not_shield);
+        assert(not_shield);
+        pgr_gbl::Telemetry zero_t = lethal_t;
+        zero_t.shields = 0;
+        (void)call(lethal_m, zero_t, true, false, not_shield);
+        assert(not_shield);
+        // Live tick path: lethal AUTO_WIN shields, bait tanks, AUTO_LOSS never shields.
+        auto live_shield_tick = [&](pgr_gbl::Mode mode, uint64_t token, int hp, int charge_type,
+                                    int power, int energy, int incoming) {
+            pgr_gbl::reset_for_test();
+            pgr_gbl::set_action_callback(&on_action, nullptr);
+            fake_host_stopping = false;
+            telemetry_valid = true;
+            telemetry = PgrGblTelemetry{};
+            telemetry.version = 1; telemetry.size = sizeof(PgrGblTelemetry);
+            telemetry.valid = 1; telemetry.combat_active = 1;
+            telemetry.hp = hp; telemetry.max_hp = 100; telemetry.energy = 0;
+            telemetry.shields = 1; telemetry.foe_shields = 1;
+            telemetry.active_dex = 3; telemetry.active_type[0] = T_GRASS;
+            telemetry.active_defense = 150.0;
+            telemetry.foe_dex = 131; telemetry.foe_type[0] = T_WATER;
+            telemetry.foe_type[1] = T_ICE;
+            telemetry.foe_charge_type[0] = charge_type;
+            telemetry.foe_charge_power[0] = power;
+            telemetry.foe_charge_energy[0] = energy;
+            telemetry.incoming_charged_id = incoming; telemetry.shield_choice = -1;
+            telemetry.charge_choice = -1; telemetry.bench_count = 0;
+            pgr_gbl::set_mode(mode, token);
+            callback_count = 0; last_action = pgr_gbl::Action::NONE;
+            pgr_gbl::tick(1, nullptr);
+            telemetry_valid = false;
+        };
+        live_shield_tick(pgr_gbl::Mode::AUTO_WIN, 701, 40, T_ICE, 90, 60, 55);
+        assert(callback_count == 1 && last_action == pgr_gbl::Action::SHIELD_YES);
+        live_shield_tick(pgr_gbl::Mode::AUTO_WIN, 702, 100, T_WATER, 35, 35, 56);
+        assert(callback_count == 1 && last_action == pgr_gbl::Action::SHIELD_NO);
+        live_shield_tick(pgr_gbl::Mode::AUTO_LOSS, 703, 40, T_ICE, 90, 60, 57);
+        assert(last_action != pgr_gbl::Action::SHIELD_YES &&
+               last_action != pgr_gbl::Action::SHIELD_NO);
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- Switch policy: net delta, availability/quarantine, deadline, no ctx mutation ------
+    {
+        using namespace pgr_gbl_switch;
+        enum { T_WATER = 11, T_GRASS = 12, T_ELECTRIC = 13, T_ICE = 15 };
+        SwitchContext ctx;
+        ctx.active_type[0] = T_GRASS;
+        ctx.active_attack = 180.0; ctx.active_defense = 150.0;
+        ctx.active_hp = 120; ctx.active_max_hp = 150; ctx.active_energy = 10;
+        ctx.active_fast.type = T_GRASS; ctx.active_fast.power = 10;
+        ctx.active_fast.energy = 8; ctx.active_fast.seconds = 1.0; ctx.active_fast.known = true;
+        ctx.active_charged[0].type = T_GRASS; ctx.active_charged[0].power = 90;
+        ctx.active_charged[0].energy = 60; ctx.active_charged[0].seconds = 2.5;
+        ctx.active_charged[0].charged = true; ctx.active_charged[0].known = true;
+        ctx.foe_type[0] = T_WATER; ctx.foe_type[1] = T_ICE;
+        ctx.foe_attack = 200.0; ctx.foe_defense = 160.0;
+        ctx.foe_hp = 140; ctx.foe_max_hp = 140;
+        ctx.now_ms = 500000;
+        BenchMon bench[1];
+        bench[0].index = 1; bench[0].hp = 140; bench[0].max_hp = 150;
+        bench[0].type[0] = T_ELECTRIC; bench[0].attack = 200.0; bench[0].defense = 170.0;
+        bench[0].fast.type = T_ELECTRIC; bench[0].fast.power = 12; bench[0].fast.energy = 10;
+        bench[0].fast.seconds = 1.0; bench[0].fast.known = true;
+        bench[0].charged[0].type = T_ELECTRIC; bench[0].charged[0].power = 90;
+        bench[0].charged[0].energy = 55; bench[0].charged[0].seconds = 2.4;
+        bench[0].charged[0].charged = true; bench[0].charged[0].known = true;
+        bench[0].known = true;
+        Policy policy;
+        Decision d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index == 0 && d.best_index == 0 && d.best_party_index == 1);
+        assert(d.net_delta > 0.0 && d.swap_score > d.active_score);
+        assert(d.voluntary_swap && !d.force_swap && !d.banked_switch);
+        // Prior/predicted values never mutate the foe move context.
+        assert(ctx.foe_type[0] == T_WATER && ctx.foe_type[1] == T_ICE);
+        assert(!ctx.foe_charged[0].known && !ctx.foe_charged[1].known);
+        // switchTimerMs > 0 strictly blocks voluntary swaps.
+        ctx.game_switch_timer_ms = 30000;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && d.cooldown_ms >= 30000 &&
+               std::strcmp(d.why, "game_switch_timer") == 0);
+        ctx.game_switch_timer_ms = 0;
+        // Voluntary swap unavailable blocks.
+        ctx.voluntary_swap_available = false;
+        assert(!has_voluntary_swap_available(ctx));
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && std::strcmp(d.why, "voluntary_swap_unavailable") == 0);
+        ctx.voluntary_swap_available = true;
+        // 45s cooldown blocks; active post-charge deadline allows; expired deadline blocks.
+        ctx.last_switch_ms = ctx.now_ms - 1000;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && d.cooldown_ms > 0 && std::strcmp(d.why, "swap_cooldown") == 0);
+        ctx.post_charge_window_until_ms = ctx.now_ms + 100;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index == 0 && d.post_charge_window && std::strcmp(d.why, "post-charge swap") == 0);
+        ctx.now_ms += 500;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && d.cooldown_ms > 0);
+        ctx.now_ms = 500000;
+        // Forced-KO window bypasses cooldown and unavailable voluntary swap gate.
+        ctx.last_switch_ms = ctx.now_ms - 1000;
+        ctx.voluntary_swap_available = false;
+        ctx.active_hp = 0;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index == 0 && d.force_swap && !d.voluntary_swap &&
+               std::strcmp(d.why, "fainted") == 0);
+        ctx.active_hp = 120;
+        ctx.voluntary_swap_available = true;
+        ctx.last_switch_ms = 0;
+        // vnext-gui-missing / CombatStateV2 quarantine blocks speculative swaps unless OBSERVED.
+        ctx.vnext_gui_missing = true;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && std::strcmp(d.why, "vnext-gui-missing") == 0);
+        ctx.vnext_gui_missing = false;
+        ctx.combat_state_v2_available = false;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index < 0 && std::strcmp(d.why, "vnext-gui-missing") == 0);
+        ctx.observed_move_active = true;
+        d = decide(ctx, bench, 1, policy);
+        assert(d.swap_index == 0);
+        ctx.combat_state_v2_available = true;
+        ctx.observed_move_active = false;
+        // Outgoing-only stat-stage cleanup: incoming slot's banked stage state survives.
+        pgr_gbl::MatchState m;
+        m.active_slot = 0;
+        m.atk_stage[0] = 2; m.def_stage[0] = -1;
+        m.atk_stage[1] = 1; m.def_stage[1] = 2;
+        pgr_gbl::reset_outgoing_stat_stages_locked(m, 0, 1);
+        assert(m.atk_stage[0] == 0 && m.def_stage[0] == 0);
+        assert(m.atk_stage[1] == 1 && m.def_stage[1] == 2);
+        m.atk_stage[2] = 3; m.def_stage[2] = -2;
+        pgr_gbl::reset_outgoing_stat_stages_locked(m, 2, 2);
+        assert(m.atk_stage[2] == 3 && m.def_stage[2] == -2);
+        pgr_gbl::reset_outgoing_stat_stages_locked(m, -1, 1);
+        pgr_gbl::reset_outgoing_stat_stages_locked(m, 99, 1);
+    }
+
+    // --- Live switch path: deadine window, forced-KO, banked, timer and quarantine ---------
+    {
+        enum { T_WATER = 11, T_GRASS = 12, T_ELECTRIC = 13, T_ICE = 15 };
+        auto setup_switch_telemetry = [&](bool foe_moves_known) {
+            pgr_gbl::reset_for_test();
+            pgr_gbl::set_action_callback(&on_action, nullptr);
+            fake_host_stopping = false;
+            telemetry_valid = true;
+            telemetry = PgrGblTelemetry{};
+            telemetry.version = 1;
+            telemetry.size = sizeof(PgrGblTelemetry);
+            telemetry.valid = 1;
+            telemetry.combat_active = 1;
+            telemetry.hp = 120; telemetry.max_hp = 150; telemetry.energy = 10;
+            telemetry.shields = 1; telemetry.foe_shields = 1;
+            telemetry.active_dex = 3; telemetry.active_type[0] = T_GRASS;
+            telemetry.active_attack = 180.0; telemetry.active_defense = 150.0;
+            telemetry.active_fast_type = T_GRASS; telemetry.active_fast_power = 10;
+            telemetry.active_fast_energy = 8; telemetry.active_fast_ms = 1000;
+            telemetry.active_charge_type[0] = T_GRASS; telemetry.active_charge_power[0] = 90;
+            telemetry.active_charge_energy[0] = 60; telemetry.active_charge_ms[0] = 2500;
+            telemetry.foe_dex = 131;
+            telemetry.foe_type[0] = T_WATER; telemetry.foe_type[1] = T_ICE;
+            telemetry.foe_hp = 140; telemetry.foe_max_hp = 140; telemetry.foe_energy = 0;
+            if (foe_moves_known) {
+                telemetry.foe_fast_type = T_WATER; telemetry.foe_fast_power = 12;
+                telemetry.foe_fast_energy = 10;
+                telemetry.foe_charge_type[0] = T_WATER; telemetry.foe_charge_power[0] = 90;
+                telemetry.foe_charge_energy[0] = 50;
+            }
+            telemetry.charge_choice = -1; telemetry.shield_choice = -1;
+            telemetry.bench_count = 1;
+            telemetry.bench_index[0] = 1; telemetry.bench_id[0] = 777;
+            telemetry.bench_hp[0] = 140; telemetry.bench_max_hp[0] = 150;
+            telemetry.bench_type[0][0] = T_ELECTRIC; telemetry.bench_type[0][1] = 0;
+            telemetry.bench_attack[0] = 200.0; telemetry.bench_defense[0] = 170.0;
+            telemetry.bench_fast_type[0] = T_ELECTRIC; telemetry.bench_fast_power[0] = 12;
+            telemetry.bench_fast_energy[0] = 10; telemetry.bench_fast_ms[0] = 1000;
+            telemetry.bench_charge_type[0] = T_ELECTRIC; telemetry.bench_charge_power[0] = 90;
+            telemetry.bench_charge_energy[0] = 55; telemetry.bench_charge_ms[0] = 2400;
+        };
+        // switchTimerMs == 0 and voluntary swap available: predictor net delta queues swap.
+        setup_switch_telemetry(true);
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 801);
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::match_active());
+        assert(pgr_gbl::g_match.swap_pending && pgr_gbl::g_match.swap_target == 777);
+        // switchTimerMs > 0 blocks the voluntary swap and banks it instead.
+        setup_switch_telemetry(true);
+        telemetry.switch_timer_ms = 30000;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 802);
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(!pgr_gbl::g_match.swap_pending && last_action != pgr_gbl::Action::SWAP);
+        assert(pgr_gbl::g_match.banked_swap && pgr_gbl::g_match.banked_target == 777);
+        // Voluntary swap unavailable (swap-fail backoff) blocks.
+        setup_switch_telemetry(true);
+        telemetry.bench_count = 0;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 803);
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::match_active());
+        sleep_ms(110);
+        telemetry.bench_count = 1;
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.swap_fail_until = pgr_gbl::clock_ms() + 4000;
+        }
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(!pgr_gbl::g_match.swap_pending && last_action != pgr_gbl::Action::SWAP);
+        // Active post-charge deadline allows a swap during the 45s cooldown.
+        setup_switch_telemetry(true);
+        telemetry.bench_count = 0;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 804);
+        pgr_gbl::tick(1, nullptr);
+        sleep_ms(110);
+        telemetry.bench_count = 1;
+        const uint64_t tdeadline = pgr_gbl::clock_ms();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_switch = tdeadline - 1000;
+            pgr_gbl::g_match.last_charge = 0;
+            pgr_gbl::g_match.post_charge_window_until = tdeadline + 400;
+            pgr_gbl::g_match.swap_pending = false;
+            pgr_gbl::g_match.swap_next = 0;
+            pgr_gbl::g_match.swap_fail_until = 0;
+            pgr_gbl::g_match.banked_swap = false;
+        }
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::g_match.swap_pending && pgr_gbl::g_match.swap_target == 777);
+        // Once the deadline expires the cooldown gate blocks again.
+        sleep_ms(110);
+        const uint64_t texpired = pgr_gbl::clock_ms();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_switch = texpired - 1000;
+            pgr_gbl::g_match.last_charge = 0;
+            pgr_gbl::g_match.post_charge_window_until = texpired - 10;
+            pgr_gbl::g_match.swap_pending = false;
+            pgr_gbl::g_match.swap_next = 0;
+            pgr_gbl::g_match.swap_fail_until = 0;
+            pgr_gbl::g_match.banked_swap = false;
+        }
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(!pgr_gbl::g_match.swap_pending && last_action != pgr_gbl::Action::SWAP);
+        // Forced-KO window bypasses the active 45s cooldown.
+        sleep_ms(110);
+        telemetry.hp = 0;
+        const uint64_t tforced = pgr_gbl::clock_ms();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_switch = tforced - 1000;
+            pgr_gbl::g_match.last_charge = 0;
+            pgr_gbl::g_match.post_charge_window_until = 0;
+            pgr_gbl::g_match.swap_pending = false;
+            pgr_gbl::g_match.swap_next = 0;
+            pgr_gbl::g_match.swap_fail_until = 0;
+            pgr_gbl::g_match.banked_swap = false;
+        }
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::g_match.swap_pending && pgr_gbl::g_match.swap_target == 777);
+        // vnext-gui-missing / CombatStateV2 quarantine blocks speculative swaps until an
+        // OBSERVED foe move is latched from live telemetry.
+        setup_switch_telemetry(false);
+        telemetry.bench_count = 0;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 805);
+        pgr_gbl::tick(1, nullptr);
+        sleep_ms(110);
+        telemetry.bench_count = 1;
+        pgr_gbl::g_vnext_gui_missing.store(true, std::memory_order_release);
+        pgr_gbl::g_combat_state_v2_available.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_switch = 0;
+            pgr_gbl::g_match.swap_pending = false;
+            pgr_gbl::g_match.swap_next = 0;
+            pgr_gbl::g_match.swap_fail_until = 0;
+            pgr_gbl::g_match.banked_swap = false;
+        }
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(!pgr_gbl::g_match.swap_pending && last_action != pgr_gbl::Action::SWAP);
+        sleep_ms(110);
+        telemetry.foe_fast_type = T_WATER; telemetry.foe_fast_power = 12;
+        telemetry.foe_fast_energy = 10;
+        telemetry.foe_charge_type[0] = T_WATER; telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 50;
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::g_match.swap_pending && pgr_gbl::g_match.swap_target == 777);
+        pgr_gbl::g_vnext_gui_missing.store(false, std::memory_order_release);
+        pgr_gbl::g_combat_state_v2_available.store(true, std::memory_order_release);
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
+    }
+
     std::puts("PASS gbl_autopvp stale token, actions, shield, tank and watchdog gates");
     return 0;
 }

@@ -419,6 +419,34 @@ struct BaitTracker {
         if (e->bait > 0) return double(e->bait);
         return 1.0;
     }
+
+    int total(int dex) const noexcept {
+        const Entry *e = find(dex);
+        return e ? e->bait + e->nuke : 0;
+    }
+
+    // Bait fraction is bounded to [0.15, 0.85] and shrunk toward the neutral 0.5
+    // prior until at least 2 throws have been observed, so one match cannot lock in
+    // an extreme bias. Returned as a bait/nuke ratio (neutral = 1.0).
+    static constexpr double kBaitFractionFloor = 0.15;
+    static constexpr double kBaitFractionCeiling = 0.85;
+    double shrunk_ratio(int dex) const noexcept {
+        const Entry *e = find(dex);
+        if (!e) return 1.0;
+        const int observed = e->bait + e->nuke;
+        if (observed <= 0) return 1.0;
+        double fraction = 0.5;
+        if (observed < 2) {
+            const double prior_weight = 2.0;
+            fraction = (double(e->bait) + 0.5 * prior_weight) /
+                       (double(observed) + prior_weight);
+        } else {
+            fraction = double(e->bait) / double(observed);
+        }
+        if (fraction < kBaitFractionFloor) fraction = kBaitFractionFloor;
+        if (fraction > kBaitFractionCeiling) fraction = kBaitFractionCeiling;
+        return fraction / (1.0 - fraction);
+    }
 };
 
 // Local EWMA species prior. Values start at 0.5 and are updated per match/species.
@@ -493,6 +521,7 @@ struct ShieldEvInput {
     bool early_pivot = false;
     bool tanking = false;
     bool bait_move = false;
+    bool foe_move_prior = false; // incoming move is unobserved PRIOR, not OBSERVED
     double bait_ratio = 1.0; // per-match/species bait / nuke ratio
 };
 
@@ -504,8 +533,11 @@ struct ShieldEvResult {
     double damage_fraction = 0.0;
     double hp_ratio = 0.0;
     double ko_penalty = 0.0;
+    double ko_prob = 0.0;
     double bait_factor = 1.0;
     double horizon_weight = 1.0;
+    double symmetry_penalty = 0.0;
+    int shield_delta = 0;
     bool lethal = false;
     bool endgame = false;
     bool use = false;
@@ -526,6 +558,7 @@ inline ShieldEvResult shield_ev(const ShieldEvInput &in) noexcept {
     if (out.damage_fraction < 0.0) out.damage_fraction = 0.0;
     if (out.damage_fraction > 2.0) out.damage_fraction = 2.0;
     out.ko_penalty = out.lethal ? 1.0 : (out.damage_fraction > 1.0 ? 1.0 : out.damage_fraction);
+    out.ko_prob = out.ko_penalty;
 
     const bool bait = in.bait_move ||
         (in.incoming_energy > 0 && in.incoming_energy <= 40) ||
@@ -533,9 +566,10 @@ inline ShieldEvResult shield_ev(const ShieldEvInput &in) noexcept {
     const double ratio = in.bait_ratio > 0.0 ? in.bait_ratio : 0.0;
     out.bait_factor = bait ? 1.0 / (1.0 + ratio * 2.0) : 1.0 / (1.0 + ratio * 0.25);
 
-    out.endgame = in.foe_shields <= 0;
+    const int foe_shields = in.foe_shields >= 0 ? in.foe_shields : 1;
+    out.endgame = foe_shields <= 0;
     if (out.endgame) out.horizon_weight = 1.25;
-    else if (in.early_pivot || (in.shields >= 2 && in.foe_shields >= 2))
+    else if (in.early_pivot || (in.shields >= 2 && foe_shields >= 2))
         out.horizon_weight = 0.85;
     else
         out.horizon_weight = 1.0;
@@ -552,10 +586,29 @@ inline ShieldEvResult shield_ev(const ShieldEvInput &in) noexcept {
         out.keep_ev = shield_resource + (out.endgame ? 0.05 : 0.25) +
                       ((in.early_pivot && !out.endgame) ? 0.15 : 0.0);
     }
+    // Shield-count symmetry: our_shields - foe_shields. Being down shields raises the
+    // threshold for shielding an unobserved PRIOR move; a shield surplus makes shielding
+    // a confirmed OBSERVED threat cheaper.
+    out.shield_delta = in.shields - foe_shields;
+    if (out.shield_delta < 0) {
+        const int deficit = -out.shield_delta > 2 ? 2 : -out.shield_delta;
+        out.symmetry_penalty = (in.foe_move_prior ? 0.18 : 0.06) * double(deficit);
+    } else if (out.shield_delta > 0 && !in.foe_move_prior) {
+        const int surplus = out.shield_delta > 2 ? 2 : out.shield_delta;
+        out.symmetry_penalty = -0.04 * double(surplus);
+    }
+    if (in.shields > 0) out.keep_ev += out.symmetry_penalty;
+    if (out.keep_ev < 0.0) out.keep_ev = 0.0;
     out.net_ev = out.use_ev - out.keep_ev;
     out.use = in.shields > 0 && !in.tanking && out.use_ev > out.keep_ev;
     out.tank = in.tanking || !out.use;
     return out;
+}
+
+// Live shield decision hook: hard overrides (tanking / no shields) always return false.
+inline bool should_shield_ev(const ShieldEvInput &in) noexcept {
+    if (in.tanking || in.shields <= 0) return false;
+    return shield_ev(in).use;
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +643,19 @@ inline bool post_charge_swap_window(uint64_t now_ms, uint64_t last_charge_ms,
     return since >= charge_lock_ms && since <= charge_lock_ms + duration;
 }
 
+// Monotonic deadline for the 0-turn post-charge swap window. Store this once instead
+// of recomputing a single-tick boolean so a slipped frame cannot miss the window.
+inline uint64_t post_charge_window_until(uint64_t last_charge_ms, uint64_t charge_lock_ms,
+                                         int active_fast_ms) noexcept {
+    if (!last_charge_ms) return 0;
+    const uint64_t duration = active_fast_ms > 0 ? uint64_t(active_fast_ms) : 1000;
+    return last_charge_ms + charge_lock_ms + duration;
+}
+
+inline bool post_charge_window_active(uint64_t now_ms, uint64_t window_until_ms) noexcept {
+    return now_ms && window_until_ms && now_ms < window_until_ms;
+}
+
 // ---------------------------------------------------------------------------
 // Net matchup delta swap evaluation.
 // ---------------------------------------------------------------------------
@@ -608,6 +674,7 @@ struct MatchupInput {
     int fast_power = 0;
     int fast_energy = 0;
     int fast_ms = 0;
+    int self_energy = 0;
     int charge_type[2] = {0, 0};
     int charge_power[2] = {0, 0};
     int charge_energy[2] = {0, 0};
@@ -627,10 +694,16 @@ struct MatchupDelta {
     double delta = 0.0;
     double nuke_threat = 0.0;
     double species_prior_bonus = 0.0;
+    double hp_ratio = 1.0;
+    double charged_ready_bonus = 0.0;
     bool post_charge_window = false;
     bool banked_switch = false;
     bool force_swap = false;
 };
+
+inline bool hard_charge_blocked(int move_type, const int defender[2]) noexcept {
+    return move_type >= 1 && move_type <= kTypeCount && effectiveness(move_type, defender) <= 0.40;
+}
 
 inline double side_net_score(const MatchupInput &in) noexcept {
     if (in.self_hp <= 0.0) return 0.0;
@@ -686,11 +759,23 @@ inline double side_net_score(const MatchupInput &in) noexcept {
     if (bait_scale > 0.0 && bait_scale < 2.0) threat *= bait_scale;
     if (threat <= 0.0) threat = 12.0;
     const double hp = in.self_hp > 0.0 ? in.self_hp : (in.self_max_hp > 0.0 ? in.self_max_hp : 1.0);
-    const double bulk = (hp * std::max(1.0, defense)) / 1000.0;
+    double hp_ratio = in.self_max_hp > 0.0 ? hp / in.self_max_hp : 1.0;
+    if (hp_ratio < 0.0) hp_ratio = 0.0;
+    if (hp_ratio > 1.0) hp_ratio = 1.0;
+    const double bulk = (hp * std::max(1.0, defense)) / 1000.0 * (0.7 + 0.3 * hp_ratio);
     const double defense_score = bulk / threat * 20.0;
     const double prior = in.species_prior < 0.0 ? 0.0 : (in.species_prior > 1.0 ? 1.0 : in.species_prior);
     const double prior_bonus = (prior - 0.5) * 0.20;
-    return 0.55 * offense + 0.45 * defense_score + prior_bonus;
+    // A charged move already paid for (energy >= cost) is banked damage.
+    double charged_ready_bonus = 0.0;
+    for (int i = 0; i < 2; ++i) {
+        if (in.charge_type[i] > 0 && in.charge_energy[i] > 0 &&
+            in.self_energy >= in.charge_energy[i] && !hard_charge_blocked(in.charge_type[i], in.foe_type)) {
+            charged_ready_bonus = 0.12;
+            break;
+        }
+    }
+    return 0.55 * offense + 0.45 * defense_score + prior_bonus + charged_ready_bonus;
 }
 
 inline MatchupDelta net_matchup_delta(const MatchupInput &active, const MatchupInput &bench) noexcept {
@@ -699,6 +784,12 @@ inline MatchupDelta net_matchup_delta(const MatchupInput &active, const MatchupI
     out.bench_score = side_net_score(bench);
     out.delta = out.bench_score - out.active_score;
     out.species_prior_bonus = (bench.species_prior - 0.5) * 0.20;
+    const double hp_ratio = active.self_max_hp > 0.0 ? active.self_hp / active.self_max_hp : 1.0;
+    out.hp_ratio = hp_ratio < 0.0 ? 0.0 : (hp_ratio > 1.0 ? 1.0 : hp_ratio);
+    const int charge_type = active.charge_type[0] > 0 ? active.charge_type[0] : active.charge_type[1];
+    const int charge_cost = active.charge_type[0] > 0 ? active.charge_energy[0] : active.charge_energy[1];
+    out.charged_ready_bonus = charge_type > 0 && charge_cost > 0 && active.self_energy >= charge_cost &&
+                              !hard_charge_blocked(charge_type, active.foe_type) ? 0.12 : 0.0;
     out.post_charge_window = active.post_charge_zero_turn;
     out.banked_switch = active.banked_switch;
     out.force_swap = active.force_swap;
@@ -804,7 +895,7 @@ struct MatchPredictor {
         ewma.update(foe_dex, outcome);
     }
 
-    double bait_ratio(int foe_dex) const noexcept { return bait.ratio(foe_dex); }
+    double bait_ratio(int foe_dex) const noexcept { return bait.shrunk_ratio(foe_dex); }
     double species_prior(int foe_dex) const noexcept { return ewma.prior(foe_dex); }
     PhaseInfo phase(uint64_t now_ms, uint64_t last_charge_ms, int active_fast_ms) const noexcept {
         return fast_move_phase(now_ms, last_charge_ms, active_fast_ms);
