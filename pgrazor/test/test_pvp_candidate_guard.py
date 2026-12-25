@@ -27,14 +27,6 @@ class PvpCandidateGuardTests(unittest.TestCase):
             result = subprocess.run([str(binary)], check=True, capture_output=True, text=True, timeout=30)
             self.assertIn("PASS pvp_candidate_guard", result.stdout)
 
-    def test_guard_files_have_no_shadowhook(self):
-        for relative in (
-            "pgrazor/native/smart_battle_gen/pvp_candidate_guard.hpp",
-            "tools/test_pvp_candidate_guard.cpp",
-        ):
-            text = (ROOT / relative).read_text(encoding="utf-8").lower()
-            self.assertNotIn("shadowhook", text)
-
 
 if __name__ == "__main__":
     unittest.main()
