@@ -8,7 +8,16 @@
 
 #include <jni.h>
 
+#include <atomic>
+#include <cstdio>
+
+// Weak reference keeps focused host tests linkable without liblog.
+extern "C" int __android_log_print(int, const char *, const char *, ...)
+    __attribute__((weak, format(printf, 3, 4)));
+
 namespace {
+
+std::atomic<bool> g_jni_logged{false};
 
 jboolean JNICALL native_get_post_match_continue(JNIEnv *, jclass) {
     return pgr_sbg::get_post_match_continue() ? JNI_TRUE : JNI_FALSE;
@@ -46,8 +55,20 @@ bool register_for_class(JNIEnv *env, const char *name) {
 int pgrazor_register_smart_battle_gen_jni(void *vm, void *env_ptr) noexcept {
     if (!vm || !env_ptr) return -1;
     JNIEnv *env = static_cast<JNIEnv *>(env_ptr);
-    bool registered = register_for_class(env, "dev/pgrazor/GblAutomationConfig");
+    const bool dev_registered = register_for_class(env, "dev/pgrazor/GblAutomationConfig");
     // Best-effort alias; a missing class is expected and cleared above.
-    if (register_for_class(env, "com/pgraz/GblAutomationConfig")) registered = true;
-    return registered ? 0 : -1;
+    const bool alias_registered = register_for_class(env, "com/pgraz/GblAutomationConfig");
+    if (!g_jni_logged.exchange(true, std::memory_order_acq_rel) && __android_log_print) {
+        const char *chosen = dev_registered ? "dev/pgrazor/GblAutomationConfig"
+                            : alias_registered ? "com/pgraz/GblAutomationConfig"
+                                               : "none";
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "GBL_CONFIG_JNI class=%s dev/pgrazor/GblAutomationConfig=%d "
+                      "com/pgraz/GblAutomationConfig=%d registered=%d",
+                      chosen, dev_registered ? 1 : 0, alias_registered ? 1 : 0,
+                      (dev_registered || alias_registered) ? 1 : 0);
+        __android_log_print(4, "PGRazorGBL", "%s", line);
+    }
+    return (dev_registered || alias_registered) ? 0 : -1;
 }

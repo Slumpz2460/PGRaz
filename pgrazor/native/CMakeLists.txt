@@ -208,7 +208,7 @@ target_include_directories(pgrazor_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/smart_battle_gen # Smart PvP cold-path headers (pvp_candidate_guard.hpp)
   ${DOBBY_SOURCE_DIR}/include)
 
-target_sources(pgrazor_core PRIVATE smart_battle_gen/pvp_candidate_guard.hpp)
+target_sources(pgrazor_core PRIVATE smart_battle_gen/pvp_candidate_guard.hpp smart_battle_gen/pvp_team_picker_cold.hpp)
 target_link_libraries(pgrazor_core PRIVATE dobby_static)
 
 # Smart Battle Gen registers its libil2cpp RVA hooks with the vendored Dobby

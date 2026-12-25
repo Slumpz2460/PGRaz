@@ -113,20 +113,28 @@ void gbl_status_day_set(int &day, int &set) {
     set = json_int(status, "set", 0);
 }
 
+// Optional reader labels from gbl_autopvp.cpp; focused JNI tests link without it.
+extern "C" const char *pgraz_gbl_combat_state_reader_label() __attribute__((weak));
+extern "C" const char *pgraz_gbl_challenge_service_reader_label() __attribute__((weak));
+
 void log_gbl_entry(const char *op, int mode, int day, int set, uint64_t session_token,
                    const char *guard_reason, unsigned busy_flags = 0,
                    const char *runtime_enabled = "unknown",
                    const char *foreground_gate = "unknown") {
+    const char *cs = pgraz_gbl_combat_state_reader_label ? pgraz_gbl_combat_state_reader_label() : "n/a";
+    const char *ic = pgraz_gbl_challenge_service_reader_label ? pgraz_gbl_challenge_service_reader_label() : "n/a";
+    if (!cs || !*cs) cs = "n/a";
+    if (!ic || !*ic) ic = "n/a";
     char line[512];
     std::snprintf(line, sizeof(line),
                   "op=%s mode=%d day=%d set=%d sessionToken=%llu runtimeEnabled=%s "
-                  "foregroundGate=%s busyFlags=0x%x guardReason=%s CombatStateV2=n/a "
-                  "ICombatChallengeService=n/a",
+                  "foregroundGate=%s busyFlags=0x%x guardReason=%s CombatStateV2=%s "
+                  "ICombatChallengeService=%s",
                   op ? op : "GBL", mode, day, set,
                   static_cast<unsigned long long>(session_token),
                   runtime_enabled ? runtime_enabled : "unknown",
                   foreground_gate ? foreground_gate : "unknown",
-                  busy_flags, guard_reason ? guard_reason : "none");
+                  busy_flags, guard_reason ? guard_reason : "none", cs, ic);
     log_info(line);
 }
 

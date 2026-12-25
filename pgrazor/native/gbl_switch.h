@@ -101,9 +101,13 @@ inline bool catch_swap_quarantined(const SwitchContext &ctx) {
 
 // Catch legality / voluntary swap availability, separate from switchTimerMs <= 0 and
 // the 45s cooldown (forced-KO and post-charge windows bypass the cooldown gate only).
+// Safe fallback: when the vNext gesture flag is disabled but CombatStateV2/snapshot
+// telemetry is live and an opponent move was observed, the swap path does not use the
+// fast-attack gesture and may still issue a voluntary swap.
 inline bool has_voluntary_swap_available(const SwitchContext &ctx) {
     if (!ctx.voluntary_swap_available) return false;
-    if (ctx.gesture_disabled) return false;
+    if (ctx.gesture_disabled && !(ctx.combat_state_v2_available && ctx.observed_move_active))
+        return false;
     if (catch_swap_quarantined(ctx)) return false;
     return true;
 }

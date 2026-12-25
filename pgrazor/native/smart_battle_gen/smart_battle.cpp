@@ -105,6 +105,29 @@ std::atomic<bool> g_install_attempted{false};
 std::once_flag g_init_once;
 void *g_originals[kHookCount] = {};
 HookReport g_report{};
+std::atomic<uint32_t> g_hook_hits[kHookCount]{};
+std::atomic<uint32_t> g_hook_logged_hits[kHookCount]{};
+
+// Rate-limited hit-count breadcrumbs for the lifecycle hooks that drive combat state:
+// CombatVNext.Start (0), ShieldModal.Open (5) and EnergyMaybeChanged (7).
+// Logs the first 3 hits and then every 25th hit; stays allocation-free and noexcept.
+void record_hook_hit(int index) noexcept {
+    if (index < 0 || index >= kHookCount) return;
+    if (index != 0 && index != 5 && index != 7) return;
+    const uint32_t hits = g_hook_hits[index].fetch_add(1, std::memory_order_relaxed) + 1;
+    if (hits > 3 && (hits % 25) != 0) return;
+    uint32_t logged = g_hook_logged_hits[index].load(std::memory_order_relaxed);
+    if (logged == hits) return;
+    if (!g_hook_logged_hits[index].compare_exchange_strong(logged, hits,
+                                                            std::memory_order_relaxed)) {
+        return;
+    }
+    char line[160];
+    std::snprintf(line, sizeof(line), "SMART_BATTLE_GEN hook_hit name=%s hits=%u armed=%u",
+                  kHookNames[index], hits,
+                  g_hooks_armed.load(std::memory_order_relaxed) ? 1u : 0u);
+    log_info(line);
+}
 
 // Re-arms std::call_once after unregister/native reset (single-threaded paths only).
 void reset_init_once() noexcept {
@@ -135,6 +158,7 @@ uintptr_t call_and_record(int index, uintptr_t a0, uintptr_t a1, uintptr_t a2, u
     apply_lifecycle_event(snap, event, reinterpret_cast<void *>(a0), clock_ms());
     snap.hooks_armed = g_hooks_armed.load(std::memory_order_acquire) ? 1 : 0;
     publish_snapshot(snap);
+    record_hook_hit(index);
     return result;
 }
 
@@ -212,6 +236,10 @@ void reset_for_test() noexcept {
     g_install_attempted.store(false, std::memory_order_release);
     std::memset(g_originals, 0, sizeof(g_originals));
     std::memset(&g_report, 0, sizeof(g_report));
+    for (uint8_t i = 0; i < kHookCount; ++i) {
+        g_hook_hits[i].store(0, std::memory_order_release);
+        g_hook_logged_hits[i].store(0, std::memory_order_release);
+    }
     reset_init_once();
     g_reward_status.store(kRewardUnset, std::memory_order_release);
     g_post_match_continue_pref.store(false, std::memory_order_release);
@@ -783,6 +811,19 @@ void pgr_sbg_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *metadata) n
         snap.tick_ms = now;
     }
     publish_snapshot(snap);
+}
+
+// Internal C-linkage bridge for the Auto PvP cold reader (weakly bound there so focused
+// host tests stay linkable). Reads the POD snapshot without allocating and reports the
+// rate-limited hook hit counters for diagnostics.
+extern "C" bool pgraz_sbg_try_read_snapshot(void *out, int max_attempts) noexcept {
+    if (!out) return false;
+    return try_read_snapshot(*static_cast<CombatSnapshot *>(out), max_attempts);
+}
+
+extern "C" uint32_t pgraz_sbg_hook_hit_count(uint8_t index) noexcept {
+    if (index >= kHookCount) return 0;
+    return g_hook_hits[index].load(std::memory_order_acquire);
 }
 
 }  // namespace pgr_sbg
