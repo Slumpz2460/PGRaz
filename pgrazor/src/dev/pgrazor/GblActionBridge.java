@@ -132,6 +132,9 @@ public final class GblActionBridge {
                 Log.w(TAG, "Native GBL bridge unavailable: " + missing.getClass().getSimpleName());
             }
         }
+        try {
+            GblAutomationConfig.load(Control.application());
+        } catch (Throwable ignored) { }
     }
 
     public static void setTapSink(TapSink sink) {

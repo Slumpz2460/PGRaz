@@ -20,6 +20,14 @@
 // Weak reference keeps focused host tests linkable without liblog.
 extern "C" int __android_log_print(int, const char *, const char *, ...)
     __attribute__((weak, format(printf, 3, 4)));
+// Weak Smart Battle Gen post-match gate. Focused host tests stay linkable without the
+// smart_battle_gen translation unit; the full core links its strong definitions.
+namespace pgr_sbg {
+bool get_post_match_continue() __attribute__((weak));
+int post_match_decision(int) __attribute__((weak));
+int current_reward_status() __attribute__((weak));
+}  // namespace pgr_sbg
+
 // Weak fallbacks keep focused host tests (which stub pgr_gbl) linkable; the strong
 // definitions live in gbl_autopvp.cpp in the full core.
 namespace pgr_gbl {
@@ -621,6 +629,34 @@ extern "C" void pgr_gbl_tick_impl(uint64_t tid, const PgrSharedMetadataOutput *m
         return;
     }
 
+    // Smart Battle Gen post-match gate: when the user enabled auto-continue, a reward
+    // status of 2 (MaxRewardsReceived) or 3 (PlayerBagFull) backs off instead of
+    // continuing cleanly on 1 (RewardsGranted), 4 (NoRewards) or 5 (RewardsEligible).
+    auto process_report = [&](int result) -> bool {
+        bool backoff = false;
+        int decision = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (pgr_sbg::get_post_match_continue && pgr_sbg::get_post_match_continue()) {
+                const int status = pgr_sbg::current_reward_status ? pgr_sbg::current_reward_status() : 0;
+                decision = pgr_sbg::post_match_decision ? pgr_sbg::post_match_decision(status) : 0;
+                if (decision != 1) {  // 1 = kPostMatchContinue
+                    g_phase = decision == 2 ? "backoff" : "halted";
+                    g_message = decision == 2
+                        ? "Reward status prevents continuing; backing off."
+                        : "Post-match auto-continue halted.";
+                    g_active = false;
+                    g_session_active.store(false, std::memory_order_release);
+                    save_locked();
+                    backoff = true;
+                }
+            }
+            if (!backoff) advance_locked(result);
+        }
+        if (backoff) pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
+        return backoff;
+    };
+
     // Process any match completion reported by Auto PvP before setting the next role.
     {
         bool report = false;
@@ -633,10 +669,7 @@ extern "C" void pgr_gbl_tick_impl(uint64_t tid, const PgrSharedMetadataOutput *m
                 g_pending_report = false;
             }
         }
-        if (report) {
-            std::lock_guard<std::mutex> lock(g_mu);
-            advance_locked(result);
-        }
+        if (report && process_report(result)) return;
     }
 
     {
@@ -661,10 +694,7 @@ extern "C" void pgr_gbl_tick_impl(uint64_t tid, const PgrSharedMetadataOutput *m
                 g_pending_report = false;
             }
         }
-        if (report) {
-            std::lock_guard<std::mutex> lock(g_mu);
-            advance_locked(result);
-        }
+        if (report) (void)process_report(result);
     }
 }
 

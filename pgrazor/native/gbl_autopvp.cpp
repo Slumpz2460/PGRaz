@@ -43,6 +43,13 @@ extern "C" int __android_log_print(int, const char *, const char *, ...)
 // translation unit usable in focused host tests without the full batch engine.
 extern "C" void pgr_gbl_report_match_end(int result) __attribute__((weak));
 
+// Weak Smart Battle Gen post-match gate (strong definitions in smart_battle_gen).
+namespace pgr_sbg {
+bool get_post_match_continue() __attribute__((weak));
+int post_match_decision(int) __attribute__((weak));
+int current_reward_status() __attribute__((weak));
+}  // namespace pgr_sbg
+
 namespace pgr_gbl {
 namespace {
 
@@ -5093,7 +5100,18 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             }
             const bool claim_window_elapsed = m.last_claim && now >= m.last_claim &&
                                               now - m.last_claim >= kClaimCooldownMs;
-            if (!combat && claim_window_elapsed) {
+            // CombatRewardStatus 2 (MaxRewardsReceived) / 3 (PlayerBagFull): do not keep
+            // tapping the results screen. Close the match and release busy; the reported
+            // result lets Batch GBL back off.
+            const bool post_match_backoff = pgr_sbg::get_post_match_continue &&
+                pgr_sbg::get_post_match_continue() && pgr_sbg::post_match_decision &&
+                pgr_sbg::current_reward_status &&
+                pgr_sbg::post_match_decision(pgr_sbg::current_reward_status()) == 2;
+            if (post_match_backoff) {
+                m = MatchState{};
+                clear_pressed_charge();
+                g_busy.store(false, std::memory_order_release);
+            } else if (!combat && claim_window_elapsed) {
                 // Reward dismiss was sent and combat is gone: close the match and release busy.
                 g_matches_ended.emplace_back(Action::CLAIM_REWARD, token);
                 m = MatchState{};

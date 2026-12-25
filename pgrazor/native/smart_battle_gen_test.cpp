@@ -1,0 +1,709 @@
+// Focused host tests for Smart Battle Gen: POD snapshot, single-writer seqlock,
+// staleness watchdog, side-separated fast-action gate, forced-switch/KO latch,
+// post-match reward gating, rematch/offset readers, hook bounds checks and the
+// cold-path predictor (projection, CMP tie-break, pvp_rank enrichment, move table).
+#include "smart_battle_gen/smart_battle.hpp"
+#include "gbl_autopvp.h"
+
+#include <cstdint>
+
+static pgr_gbl::Telemetry g_test_telemetry{};
+
+namespace pgr_gbl {
+Telemetry last_telemetry() { return g_test_telemetry; }
+}  // namespace pgr_gbl
+
+#include "smart_battle_gen/smart_battle.cpp"
+#include "smart_battle_gen/pvp_predictor_cold.cpp"
+#include "pvp_rank.cpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+using namespace pgr_sbg;
+
+static int failures = 0;
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); ++failures; } } while (0)
+
+static CombatSide player_side() {
+    CombatSide s{};
+    s.side = SIDE_PLAYER;
+    s.present = 1;
+    s.actor_id = 4242;
+    s.current_health = 100;
+    s.max_health = 100;
+    s.current_energy = 10;
+    s.remaining_shields = 1;
+    s.current_turn = 5;
+    s.swap_available_turn = 5;
+    s.attack_stat = 180.0;
+    s.defense_stat = 150.0;
+    s.fast.type = 1;
+    s.fast.power = 5;
+    s.fast.energy_delta = 8;
+    s.fast.duration_ms = 1000;
+    s.fast.known = 1;
+    s.charged[0].type = 2;
+    s.charged[0].power = 50;
+    s.charged[0].energy_delta = 35;
+    s.charged[0].duration_ms = 2000;
+    s.charged[0].charged = 1;
+    s.charged[0].known = 1;
+    s.charged[1].type = 3;
+    s.charged[1].power = 90;
+    s.charged[1].energy_delta = 60;
+    s.charged[1].duration_ms = 2500;
+    s.charged[1].charged = 1;
+    s.charged[1].known = 1;
+    return s;
+}
+
+static CombatSide opponent_side() {
+    CombatSide s{};
+    s.side = SIDE_OPPONENT;
+    s.present = 1;
+    s.actor_id = 7777;
+    s.current_health = 90;
+    s.max_health = 90;
+    s.current_energy = 55;
+    s.remaining_shields = 2;
+    s.current_turn = 5;
+    s.swap_available_turn = 5;
+    s.attack_stat = 160.0;
+    s.defense_stat = 140.0;
+    return s;
+}
+
+static void test_snapshot_and_seqlock() {
+    reset_for_test();
+    CombatSnapshot empty = empty_snapshot();
+    CHECK(empty.valid == 0 && empty.in_battle == 0 && empty.shield_modal_open == 0);
+    CHECK(empty.actor_side == SIDE_UNKNOWN);
+    CHECK(empty.sides[SIDE_PLAYER].side == SIDE_PLAYER);
+    CHECK(empty.sides[SIDE_OPPONENT].side == SIDE_OPPONENT);
+    CHECK(std::is_trivially_copyable_v<CombatSnapshot>);
+    CHECK(std::is_standard_layout_v<CombatSnapshot>);
+    CHECK(current_frame_seq() == 0);
+
+    CombatSnapshot snap = empty_snapshot();
+    snap.valid = 1;
+    snap.in_battle = 1;
+    snap.tick_ms = 5000;
+    snap.current_turn = 3;
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+    publish_snapshot(snap);
+
+    CombatSnapshot read{};
+    CHECK(try_read_snapshot(read));
+    CHECK(read.frame_seq == 1);
+    CHECK(read.tick_ms == 5000);
+    CHECK(read.in_battle == 1);
+    CHECK(read.sides[SIDE_PLAYER].current_energy == 10);
+    CHECK(read.sides[SIDE_OPPONENT].current_energy == 55);
+    CHECK(current_frame_seq() == 1);
+
+    snap.tick_ms = 5200;
+    snap.sides[SIDE_PLAYER].current_energy = 18;
+    publish_snapshot(snap);
+    CombatSnapshot read2{};
+    CHECK(try_read_snapshot(read2, 0));  // max_attempts floors to 1
+    CHECK(read2.frame_seq == 2);
+    CHECK(read2.tick_ms == 5200);
+    CHECK(read2.sides[SIDE_PLAYER].current_energy == 18);
+    CHECK(current_frame_seq() == 2);
+}
+
+static void test_staleness_watchdog() {
+    CombatSnapshot snap = empty_snapshot();
+    CHECK(is_snapshot_stale(snap, 1000, 1500));  // invalid
+    snap.valid = 1;
+    CHECK(is_snapshot_stale(snap, 1000, 1500));  // zero tick
+    snap.tick_ms = 1000;
+    CHECK(!is_snapshot_stale(snap, 1000, 1500));
+    CHECK(!is_snapshot_stale(snap, 2500, 1500));  // exact boundary is fresh
+    CHECK(is_snapshot_stale(snap, 2501, 1500));
+    CHECK(is_snapshot_stale(snap, 999, 1500));    // future / clock reset
+    CHECK(is_snapshot_stale(snap, 0, 1500));
+    snap.valid = 0;
+    CHECK(is_snapshot_stale(snap, 1000, 1500));
+
+    reset_for_test();
+    CombatSnapshot live = empty_snapshot();
+    live.valid = 1;
+    live.in_battle = 1;
+    live.tick_ms = 8000;
+    live.sides[SIDE_PLAYER] = player_side();
+    live.sides[SIDE_PLAYER].can_issue_fast_action = 1;
+    publish_snapshot(live);
+    CHECK(!is_current_snapshot_stale(9500, 1500));
+    CHECK(is_current_snapshot_stale(9501, 1500));
+    CHECK(can_auto_tap(live, 8000, 1500));
+    CHECK(can_auto_tap(live, 9500, 1500));
+    CHECK(!can_auto_tap(live, 9501, 1500));
+    live.shield_modal_open = 1;
+    CHECK(!can_auto_tap(live, 8000, 1500));
+    live.shield_modal_open = 0;
+    live.sides[SIDE_PLAYER].can_issue_fast_action = 0;
+    CHECK(!can_auto_tap(live, 8000, 1500));
+}
+
+static void test_side_tagging_and_isolation() {
+    reset_for_test();
+    CombatSnapshot snap = empty_snapshot();
+    snap.valid = 1;
+    snap.in_battle = 1;
+    snap.tick_ms = 1000;
+    snap.current_turn = 6;
+    snap.actor_side = SIDE_PLAYER;
+    snap.actor_side_resolved = 1;
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_PLAYER].can_issue_fast_action = 1;
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+    snap.sides[SIDE_OPPONENT].can_issue_fast_action = 1;
+    publish_snapshot(snap);
+
+    CHECK(valid_side(SIDE_PLAYER) && valid_side(SIDE_OPPONENT) && !valid_side(SIDE_UNKNOWN));
+    CHECK(side_of_actor(snap, 4242) == SIDE_PLAYER);
+    CHECK(side_of_actor(snap, 7777) == SIDE_OPPONENT);
+    CHECK(side_of_actor(snap, 9999) == SIDE_UNKNOWN);
+    CHECK(side_of_actor(snap, 0) == SIDE_PLAYER);
+
+    // Opponent energy/boosts must never bleed into the player's fast-action gate.
+    snap.sides[SIDE_OPPONENT].current_energy = 1000;
+    snap.sides[SIDE_OPPONENT].attack_boost = 99;
+    snap.sides[SIDE_OPPONENT].defense_boost = 99;
+    snap.sides[SIDE_OPPONENT].can_issue_fast_action = 1;
+    CHECK(player_can_issue_fast_action(snap));
+    CHECK(can_issue_fast_action(snap, SIDE_PLAYER));
+    CHECK(can_issue_fast_action(snap, SIDE_OPPONENT));
+    CHECK(!can_issue_fast_action(snap, SIDE_UNKNOWN));
+
+    snap.sides[SIDE_PLAYER].can_issue_fast_action = 0;
+    CHECK(!player_can_issue_fast_action(snap));
+    CHECK(can_issue_fast_action(snap, SIDE_OPPONENT));  // independent side
+
+    snap.sides[SIDE_PLAYER].can_issue_fast_action = 1;
+    snap.shield_modal_open = 1;
+    CHECK(!player_can_issue_fast_action(snap));
+    snap.shield_modal_open = 0;
+    snap.sides[SIDE_PLAYER].active_fainted = 1;
+    CHECK(!player_can_issue_fast_action(snap));
+    snap.sides[SIDE_PLAYER].active_fainted = 0;
+    snap.sides[SIDE_PLAYER].current_health = 0;
+    CHECK(!player_can_issue_fast_action(snap));
+    snap.sides[SIDE_PLAYER].current_health = 100;
+
+    // publish_actor_side keeps each side separate and tags the local actor.
+    reset_for_test();
+    publish_combat_lifecycle(true, false, reinterpret_cast<void *>(uintptr_t(0x1234)), 2000);
+    CombatSide a = player_side();
+    a.can_issue_fast_action = 1;
+    CombatSide b = opponent_side();
+    b.current_energy = 100;
+    publish_actor_side(SIDE_PLAYER, a);
+    publish_actor_side(SIDE_OPPONENT, b);
+    CombatSnapshot read{};
+    CHECK(try_read_snapshot(read));
+    CHECK(read.actor_side == SIDE_PLAYER && read.actor_side_resolved == 1);
+    CHECK(read.sides[SIDE_PLAYER].actor_id == 4242);
+    CHECK(read.sides[SIDE_OPPONENT].actor_id == 7777);
+    CHECK(read.sides[SIDE_PLAYER].current_energy == 10);
+    CHECK(read.sides[SIDE_OPPONENT].current_energy == 100);
+    CHECK(read.combat_instance == 0x1234);
+    CHECK(player_can_issue_fast_action(read));
+    CHECK(!can_issue_fast_action(read, SIDE_UNKNOWN));
+    publish_actor_side(SIDE_UNKNOWN, a);  // ignored
+    CHECK(try_read_snapshot(read));
+    CHECK(read.sides[SIDE_UNKNOWN].present == 0);
+}
+
+static void test_lifecycle_and_exit_reset() {
+    CombatSnapshot snap = empty_snapshot();
+    snap.hooks_armed = 1;
+    apply_lifecycle_event(snap, kLifecycleCombatStart, reinterpret_cast<void *>(uintptr_t(0xABC)), 1000);
+    CHECK(snap.in_battle == 1 && snap.shield_modal_open == 0 && snap.valid == 1);
+    CHECK(snap.combat_instance == 0xABC);
+    CHECK(snap.hooks_armed == 1);
+
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_PLAYER].can_issue_fast_action = 1;
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+    snap.actor_side = SIDE_PLAYER;
+    snap.actor_side_resolved = 1;
+    apply_lifecycle_event(snap, kLifecycleShieldOpen, nullptr, 1100);
+    CHECK(snap.shield_modal_open == 1);
+    CHECK(!player_can_issue_fast_action(snap));
+    apply_lifecycle_event(snap, kLifecycleShieldDismiss, nullptr, 1200);
+    CHECK(snap.shield_modal_open == 0);
+    CHECK(player_can_issue_fast_action(snap));
+
+    apply_lifecycle_event(snap, kLifecycleCombatEnd, nullptr, 1300);
+    CHECK(snap.in_battle == 0 && snap.shield_modal_open == 0);
+
+    apply_lifecycle_event(snap, kLifecycleCombatStart, reinterpret_cast<void *>(uintptr_t(0xDEF)), 1400);
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+    snap.actor_side = SIDE_PLAYER;
+    apply_lifecycle_event(snap, kLifecycleCombatExit, nullptr, 1500);
+    CHECK(snap.in_battle == 0);
+    CHECK(snap.shield_modal_open == 0);
+    CHECK(snap.actor_side == SIDE_UNKNOWN);
+    CHECK(snap.actor_side_resolved == 0);
+    CHECK(snap.sides[SIDE_PLAYER].present == 0);
+    CHECK(snap.sides[SIDE_PLAYER].current_energy == 0);
+    CHECK(snap.sides[SIDE_PLAYER].attack_boost == 0);
+    CHECK(snap.sides[SIDE_OPPONENT].present == 0);
+    CHECK(snap.sides[SIDE_OPPONENT].current_energy == 0);
+    CHECK(snap.sides[SIDE_PLAYER].side == SIDE_PLAYER);
+    CHECK(snap.sides[SIDE_OPPONENT].side == SIDE_OPPONENT);
+
+    // Published path: publish_shield_modal / publish_combat_lifecycle behave the same.
+    reset_for_test();
+    publish_combat_lifecycle(true, false, reinterpret_cast<void *>(uintptr_t(0x99)), 2000);
+    publish_shield_modal(true, 2100);
+    CombatSnapshot read{};
+    CHECK(try_read_snapshot(read));
+    CHECK(read.in_battle == 1 && read.shield_modal_open == 1);
+    publish_combat_lifecycle(false, false, nullptr, 2200);
+    CHECK(try_read_snapshot(read));
+    CHECK(read.in_battle == 0 && read.shield_modal_open == 0);
+}
+
+static void test_swap_latch() {
+    reset_for_test();
+    CombatSnapshot snap = empty_snapshot();
+    snap.valid = 1;
+    snap.in_battle = 1;
+    snap.tick_ms = 3000;
+    snap.current_turn = 5;
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_PLAYER].swap_available_turn = 5;
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+
+    SwapLatch latch{};
+    update_swap_latch(latch, snap, SIDE_PLAYER);
+    CHECK(latch.legal == 1);
+    CHECK(latch.forced == 1);
+    CHECK(latch.ko == 0);
+    CHECK(forced_switch_pending(latch));
+    CHECK(latch_allows_auto_swap(latch, snap, 3000));
+
+    // Not yet available (swap_available_turn > current_turn).
+    snap.sides[SIDE_PLAYER].swap_available_turn = 6;
+    update_swap_latch(latch, snap, SIDE_PLAYER);
+    CHECK(latch.legal == 0);
+    CHECK(!latch_allows_auto_swap(latch, snap, 3000));
+
+    // KO / active-faint guard: forced switch latched, but no voluntary auto-swap.
+    snap.sides[SIDE_PLAYER].swap_available_turn = 5;
+    snap.sides[SIDE_PLAYER].active_fainted = 1;
+    snap.sides[SIDE_PLAYER].current_health = 0;
+    update_swap_latch(latch, snap, SIDE_PLAYER);
+    CHECK(latch.ko == 1);
+    CHECK(latch.forced == 1);
+    CHECK(latch.legal == 0);
+    CHECK(forced_switch_pending(latch));
+    CHECK(!latch_allows_auto_swap(latch, snap, 3000));
+
+    // Stale snapshot suppresses swap even when the latch is legal.
+    snap.sides[SIDE_PLAYER].active_fainted = 0;
+    snap.sides[SIDE_PLAYER].current_health = 100;
+    update_swap_latch(latch, snap, SIDE_PLAYER);
+    CHECK(latch_allows_auto_swap(latch, snap, 3000));
+    CHECK(!latch_allows_auto_swap(latch, snap, 3000 + kSnapshotMaxAgeMs + 1));
+
+    // Shield modal open suppresses swap.
+    snap.shield_modal_open = 1;
+    CHECK(!latch_allows_auto_swap(latch, snap, 3000));
+    snap.shield_modal_open = 0;
+
+    // Opponent side latch never authorizes a player auto-swap.
+    update_swap_latch(latch, snap, SIDE_OPPONENT);
+    CHECK(!latch_allows_auto_swap(latch, snap, 3000));
+    CHECK(latch_allows_auto_swap(latch, snap, 3000) == false);
+    update_swap_latch(latch, snap, SIDE_UNKNOWN);
+    CHECK(!latch_allows_auto_swap(latch, snap, 3000));
+    clear_swap_latch(latch);
+    CHECK(latch.side == SIDE_UNKNOWN && !forced_switch_pending(latch));
+}
+
+static void test_post_match_and_offsets() {
+    reset_for_test();
+    CHECK(!get_post_match_continue());
+    for (int s = 0; s <= 5; ++s) {
+        CHECK(!can_auto_continue_post_match(s));
+        CHECK(post_match_decision(s) == kPostMatchHalt);
+    }
+    CHECK(set_post_match_continue(true));
+    CHECK(get_post_match_continue());
+    CHECK(post_match_decision(kRewardsGranted) == kPostMatchContinue);
+    CHECK(post_match_decision(kNoRewards) == kPostMatchContinue);
+    CHECK(post_match_decision(kRewardsEligible) == kPostMatchContinue);
+    CHECK(post_match_decision(kMaxRewardsReceived) == kPostMatchBackoff);
+    CHECK(post_match_decision(kPlayerBagFull) == kPostMatchBackoff);
+    CHECK(post_match_decision(kRewardUnset) == kPostMatchHalt);
+    CHECK(post_match_decision(99) == kPostMatchHalt);
+    CHECK(can_auto_continue_post_match(1));
+    CHECK(!can_auto_continue_post_match(2));
+    CHECK(!can_auto_continue_post_match(3));
+    CHECK(can_auto_continue_post_match(4));
+    CHECK(can_auto_continue_post_match(5));
+    CHECK(!can_auto_continue_post_match(0));
+
+    CombatSnapshot snap = empty_snapshot();
+    snap.reward_status = kRewardsEligible;
+    CHECK(can_auto_continue_post_match(snap));
+    snap.reward_status = kMaxRewardsReceived;
+    CHECK(!can_auto_continue_post_match(snap));
+
+    set_reward_status(kPlayerBagFull);
+    CHECK(current_reward_status() == kPlayerBagFull);
+    set_reward_status(123);
+    CHECK(current_reward_status() == kRewardUnset);
+
+    set_post_match_continue(false);
+    CHECK(!can_auto_continue_post_match(kRewardsGranted));
+    CHECK(post_match_decision(kPlayerBagFull) == kPostMatchHalt);
+    set_post_match_continue(true);
+
+    // Offset readers: CombatRematchProto RewardStatus +0x14, CombatRematch +0x30.
+    alignas(8) unsigned char buf[0x100]{};
+    int32_t status = kPlayerBagFull;
+    std::memcpy(buf + kRematchProtoRewardStatus, &status, sizeof(status));
+    uint64_t rematch_ptr = 0x1122334455667788ULL;
+    std::memcpy(buf + kRematchProtoCombatRematch, &rematch_ptr, sizeof(rematch_ptr));
+    int32_t actor_swap = 7;
+    std::memcpy(buf + off::BattleActorState::kSwapAvailableTurn, &actor_swap, sizeof(actor_swap));
+    int32_t proto_swap = 9;
+    std::memcpy(buf + kProtoSwapAvailableTurn, &proto_swap, sizeof(proto_swap));
+    RematchProtoView view{};
+    CHECK(read_rematch_proto(buf, view));
+    CHECK(view.present == 1);
+    CHECK(view.reward_status == kPlayerBagFull);
+    CHECK(view.reward_status_valid == 1);
+    CHECK(view.has_combat_rematch == 1);
+    CHECK(!read_rematch_proto(nullptr, view));
+    CHECK(view.present == 0);
+    int32_t turn = 0;
+    CHECK(read_actor_swap_available_turn(buf, turn) && turn == 7);
+    CHECK(read_actor_proto_swap_available_turn(buf, turn) && turn == 9);
+    CHECK(!read_actor_swap_available_turn(nullptr, turn));
+    CHECK(!read_actor_proto_swap_available_turn(nullptr, turn));
+    CHECK(read_actor_swap_available_turn(buf, turn));  // +0x78 != proto +0x38
+    CHECK(turn == 7 && turn != proto_swap);
+
+    // Verified constants and the excluded ccb entries stay zero.
+    CHECK(kProtoSwapAvailableTurn == 0x38);
+    CHECK(kRematchProtoRewardStatus == 0x14);
+    CHECK(kRematchProtoCombatRematch == 0x30);
+    CHECK(kCcbIsLocalPlayerOffset == 0);
+    CHECK(kCcbIsLocalPlayerRva == 0);
+    CHECK(rva::BattleActorState::kGetActorId == 0x964EEB8ULL);
+    CHECK(rva::CombatVNext::kExit == 0x96EBB60ULL);
+    CHECK(rva::ShieldModal::kOpen == 0xABC70F4ULL);
+    CHECK(rva::ShieldModal::kDismiss == 0xABC72ACULL);
+    CHECK(off::BattleActorState::kRoster == 0x58);
+    CHECK(off::BattlePokemonState::kCurrentEnergy == 0x60);
+    CHECK(off::BattlePokemonVNext::kDefenseDecreaseBuffSfx == 0x50);
+    CHECK(off::BattleTurnAction::kType == 0x78);
+}
+
+static void test_hook_bounds() {
+    reset_for_test();
+    CHECK(hook_rva_count() == 8);
+    const uint64_t *rvas = hook_rvas();
+    CHECK(rvas != nullptr);
+    CHECK(rvas[0] == rva::CombatVNext::kStart);
+    CHECK(rvas[4] == rva::CombatVNext::kExit);
+    CHECK(rvas[5] == rva::ShieldModal::kOpen);
+    CHECK(rvas[6] == rva::ShieldModal::kDismiss);
+
+    const uintptr_t base = 0x700000000000ULL;
+    CHECK(rva_in_module(rva::ShieldModal::kOpen, base, 0xAC00000ULL));
+    CHECK(!rva_in_module(0xAC00000ULL, base, 0xAC00000ULL));
+    CHECK(!rva_in_module(0xAC00000ULL - 4, base, 0xAC00000ULL));
+    CHECK(!rva_in_module(0x10ULL, UINTPTR_MAX - 0x10, 0x100));
+    CHECK(!rva_in_module(0x10ULL, 0, 0x100));
+    CHECK(!rva_in_module(0x10ULL, base, 0));
+
+    HookReport report{};
+    validate_hook_table(base, 0x1000ULL, report);
+    CHECK(report.module_found == 1);
+    CHECK(report.hook_count == 8);
+    CHECK(report.out_of_range_count == 8);
+    CHECK(report.armed_count == 0);
+    CHECK(report.hooks_armed == 0);
+
+    validate_hook_table(base, 0xAC00000ULL, report);
+    CHECK(report.module_found == 1);
+    CHECK(report.hook_count == 8);
+    CHECK(report.out_of_range_count == 0);
+    CHECK(report.armed_count == 0);
+    CHECK(report.hooks_armed == 0);
+
+    // On the host there is no libil2cpp.so mapping, so registration must refuse to arm.
+    uintptr_t lo = 0, hi = 0;
+    const bool mapped = resolve_libil2cpp_mapping(lo, hi);
+    CHECK(!mapped);
+    CHECK(!register_dobby_hooks());
+    CHECK(!register_dobby_hooks());  // std::call_once: idempotent, single installer
+    CHECK(!hooks_armed());
+    CHECK(hook_report().module_found == 0 || mapped);
+    CHECK(hook_report().armed_count == 0);
+    CHECK(hook_report().backend_available == 0);
+    // unregister re-arms the once guard so a later attempt can run again.
+    unregister_hooks();
+    CHECK(!hooks_armed());
+    CHECK(hook_report().hook_count == 0);
+    CHECK(!register_dobby_hooks());
+    CHECK(!hooks_armed());
+    reset_for_test();
+    CHECK(!hooks_armed());
+    CHECK(!register_dobby_hooks());
+    CHECK(!hooks_armed());
+}
+
+static void test_owner_tick_telemetry() {
+    reset_for_test();
+    pgr_gbl::Telemetry t{};
+    t.valid = 1;
+    t.combat_active = 1;
+    t.hp = 80;
+    t.max_hp = 100;
+    t.energy = 25;
+    t.shields = 1;
+    t.active_dex = 1;
+    t.active_type[0] = 3;
+    t.active_type[1] = 0;
+    t.active_attack = 180.0;
+    t.active_defense = 150.0;
+    t.active_fast_type = 1;
+    t.active_fast_power = 5;
+    t.active_fast_energy = 8;
+    t.active_fast_ms = 500;
+    t.active_charge_type[0] = 2;
+    t.active_charge_power[0] = 50;
+    t.active_charge_energy[0] = 35;
+    t.active_charge_ms[0] = 2000;
+    t.switch_timer_ms = 0;
+    t.foe_hp = 90;
+    t.foe_max_hp = 90;
+    t.foe_energy = 75;
+    t.foe_shields = 2;
+    t.foe_dex = 4;
+    t.foe_type[0] = 9;
+    t.foe_fast_type = 1;
+    t.foe_fast_power = 5;
+    t.foe_fast_energy = 8;
+    t.foe_fast_ms = 500;
+    g_test_telemetry = t;
+
+    pgr_sbg::pgr_sbg_tick(1, nullptr);
+    CombatSnapshot read{};
+    CHECK(try_read_snapshot(read));
+    CHECK(read.valid == 1);
+    CHECK(read.in_battle == 1);
+    CHECK(read.actor_side == SIDE_PLAYER);
+    CHECK(read.hooks_armed == 0);  // host: no libil2cpp mapping
+    CHECK(read.sides[SIDE_PLAYER].present == 1);
+    CHECK(read.sides[SIDE_PLAYER].side == SIDE_PLAYER);
+    CHECK(read.sides[SIDE_PLAYER].current_energy == 25);
+    CHECK(read.sides[SIDE_PLAYER].current_health == 80);
+    CHECK(read.sides[SIDE_PLAYER].remaining_shields == 1);
+    CHECK(read.sides[SIDE_PLAYER].can_issue_fast_action == 1);
+    CHECK(read.sides[SIDE_PLAYER].fast.energy_delta == 8);
+    CHECK(read.sides[SIDE_PLAYER].charged[0].energy_delta == 35);
+    CHECK(read.sides[SIDE_PLAYER].swap_available_turn == read.current_turn);
+    CHECK(read.sides[SIDE_OPPONENT].present == 1);
+    CHECK(read.sides[SIDE_OPPONENT].side == SIDE_OPPONENT);
+    CHECK(read.sides[SIDE_OPPONENT].current_energy == 75);
+    CHECK(read.sides[SIDE_OPPONENT].current_health == 90);
+    CHECK(read.sides[SIDE_OPPONENT].remaining_shields == 2);
+    CHECK(read.sides[SIDE_OPPONENT].can_issue_fast_action == 0);
+    CHECK(player_can_issue_fast_action(read));
+    CHECK(side_of_actor(read, 0) == SIDE_PLAYER);
+
+    // Switch timer active pushes the player's swap gate one turn ahead.
+    reset_for_test();
+    t.switch_timer_ms = 45000;
+    g_test_telemetry = t;
+    pgr_sbg::pgr_sbg_tick(1, nullptr);
+    CHECK(try_read_snapshot(read));
+    CHECK(read.sides[SIDE_PLAYER].swap_available_turn == read.current_turn + 1);
+
+    // No telemetry and no hooks: snapshot is not in battle.
+    reset_for_test();
+    g_test_telemetry = pgr_gbl::Telemetry{};
+    pgr_sbg::pgr_sbg_tick(1, nullptr);
+    CHECK(try_read_snapshot(read));
+    CHECK(read.in_battle == 0);
+    g_test_telemetry = pgr_gbl::Telemetry{};
+}
+
+static void test_cold_predictor() {
+    using namespace pgr_sbg::cold;
+    reset_for_test();
+    CHECK(fast_move_duration_ms(1) == 500);
+    CHECK(fast_move_duration_ms(5) == 2500);
+    CHECK(fast_move_duration_ms(0) == 500);
+    CHECK(fast_move_duration_ms(99) == 2500);
+    CHECK(fast_move_turns(500) == 1);
+    CHECK(fast_move_turns(1000) == 2);
+    CHECK(fast_move_turns(1500) == 3);
+    CHECK(fast_move_turns(2000) == 4);
+    CHECK(fast_move_turns(2500) == 5);
+    CHECK(fast_move_turns(0) == 1);
+    CHECK(fast_move_turns(9999) == 5);
+    CHECK(kFastMoveTurnCount == 5);
+
+    int32_t costs[2] = {35, 60};
+    EnergyProjection ep = project_energy(30, 8, 1000, costs, 2, 1);
+    CHECK(ep.valid == 1);
+    CHECK(ep.turns == 1 && ep.fast_moves == 1 && ep.duration_ms == 500);
+    CHECK(ep.energy_before == 30 && ep.energy_gain == 8 && ep.energy_after == 38);
+    CHECK(ep.charged_ready == 1 && ep.charged_index == 0 && ep.charged_cost == 35);
+    ep = project_energy(30, 8, 1000, costs, 2, 5);
+    CHECK(ep.energy_after == 70 && ep.charged_ready == 1 && ep.charged_index == 0);
+    ep = project_energy(10, 8, 1000, costs, 2, 1);
+    CHECK(ep.charged_ready == 0 && ep.charged_index == 0xFF);
+    ep = project_energy(0, 0, 0, nullptr, 0, 1);
+    CHECK(ep.valid == 0);
+
+    CombatSnapshot snap = empty_snapshot();
+    snap.valid = 1;
+    snap.in_battle = 1;
+    snap.tick_ms = 20000;
+    snap.current_turn = 4;
+    snap.actor_side = SIDE_PLAYER;
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_PLAYER].current_energy = 30;
+    snap.sides[SIDE_PLAYER].can_issue_fast_action = 1;
+    snap.sides[SIDE_PLAYER].attack_stat = 180.0;
+    snap.sides[SIDE_PLAYER].fast.duration_ms = 500;  // 1-turn fast move for the cold projection
+    snap.sides[SIDE_PLAYER].swap_available_turn = 4;
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+    snap.sides[SIDE_OPPONENT].attack_stat = 160.0;
+    snap.sides[SIDE_OPPONENT].present = 1;
+    publish_snapshot(snap);
+
+    ep = project_energy(snap, SIDE_PLAYER, 1);
+    CHECK(ep.side == SIDE_PLAYER && ep.energy_after == 38 && ep.charged_index == 0);
+    ep = project_energy(snap, SIDE_OPPONENT, 1);
+    CHECK(ep.side == SIDE_OPPONENT && ep.valid == 0);
+    ep = project_energy(snap, SIDE_UNKNOWN, 1);
+    CHECK(ep.valid == 0 && ep.side == SIDE_UNKNOWN);
+
+    CHECK(cmp_tie_break(200.0, 150.0, false) == kCmpPlayerWins);
+    CHECK(cmp_tie_break(150.0, 200.0, true) == kCmpOpponentWins);
+    CHECK(cmp_tie_break(150.0, 150.0, true) == kCmpPlayerWins);
+    CHECK(cmp_tie_break(150.0, 150.0, false) == kCmpTie);
+    CHECK(cmp_tie_break(0.0, 0.0, true) == kCmpPlayerWins);
+    CHECK(cmp_tie_break(snap, false) == kCmpPlayerWins);
+    CHECK(cmp_tie_break(snap, true) == kCmpPlayerWins);
+
+    // Cold HoloPokemonMoveExt table refresh: ids only, no game lookup in the hook path.
+    HoloMoveExtRow rows[2] = {{7, 1, 12, 10, 500}, {8, 4, 70, 55, 2300}};
+    HoloMoveExtTable table{rows, 2};
+    CHECK(find_holo_move_ext(table, 7) == &rows[0]);
+    CHECK(find_holo_move_ext(table, 8) == &rows[1]);
+    CHECK(find_holo_move_ext(table, 9) == nullptr);
+    CHECK(find_holo_move_ext(HoloMoveExtTable{nullptr, 0}, 7) == nullptr);
+    snap.sides[SIDE_PLAYER].fast.id = 7;
+    snap.sides[SIDE_PLAYER].fast.known = 0;
+    snap.sides[SIDE_PLAYER].charged[0].id = 8;
+    snap.sides[SIDE_PLAYER].charged[0].known = 0;
+    CHECK(apply_move_ext_cold(snap, SIDE_PLAYER, table));
+    CHECK(snap.sides[SIDE_PLAYER].fast.known == 1);
+    CHECK(snap.sides[SIDE_PLAYER].fast.energy_delta == 10);
+    CHECK(snap.sides[SIDE_PLAYER].fast.duration_ms == 500);
+    CHECK(snap.sides[SIDE_PLAYER].charged[0].known == 1);
+    CHECK(snap.sides[SIDE_PLAYER].charged[0].power == 70);
+    CHECK(!apply_move_ext_cold(snap, SIDE_UNKNOWN, table));
+
+    // pvp_rank enrichment (cold) resolves a real snapshot species.
+    int species_index = -1;
+    int species_dex = 0;
+    for (int i = 0; i < pgr_pvp::species_count(); ++i) {
+        if (!pgr_pvp::species_base(i)) continue;
+        species_index = i;
+        species_dex = pgr_pvp::species_dex(i);
+        break;
+    }
+    CHECK(species_index >= 0 && species_dex > 0);
+    CombatSide cold_side{};
+    cold_side.side = SIDE_PLAYER;
+    cold_side.present = 1;
+    cold_side.species_id = species_dex;
+    cold_side.attack_iv = 15;
+    cold_side.defense_iv = 15;
+    cold_side.stamina_iv = 15;
+    RankEnrichment rank = enrich_pvp_rank(cold_side, 0, 4096);
+    CHECK(rank.available == 1);
+    CHECK(rank.rank >= 1 && rank.rank <= 4096);
+    CHECK(rank.cp > 0 && rank.kept == 1);
+    CHECK(rank.species_index == species_index);
+    CHECK(enrich_pvp_rank(cold_side, 3, 4096).available == 0);  // invalid league
+    cold_side.attack_iv = 16;
+    CHECK(enrich_pvp_rank(cold_side, 0, 4096).available == 0);
+    cold_side.attack_iv = 15;
+    CHECK(enrich_pvp_rank(cold_side, 0, 1).kept == (rank.rank <= 1 ? 1 : 0));
+
+    // Full cold evaluation reads the seqlock and enriches outside any hook.
+    set_post_match_continue(true);
+    set_reward_status(kRewardsEligible);
+    snap.sides[SIDE_PLAYER] = player_side();
+    snap.sides[SIDE_PLAYER].current_energy = 30;
+    snap.sides[SIDE_PLAYER].can_issue_fast_action = 1;
+    snap.sides[SIDE_PLAYER].attack_stat = 180.0;
+    snap.sides[SIDE_PLAYER].fast.duration_ms = 500;  // 1-turn fast move
+    snap.sides[SIDE_PLAYER].swap_available_turn = snap.current_turn;
+    snap.sides[SIDE_OPPONENT] = opponent_side();
+    snap.sides[SIDE_OPPONENT].attack_stat = 160.0;
+    snap.reward_status = kRewardsEligible;
+    snap.post_match_window = 1;
+    publish_snapshot(snap);
+    ColdEvaluation eval = evaluate_cold(20010, kSnapshotMaxAgeMs, 0, 4096);
+    CHECK(eval.valid == 1);
+    CHECK(eval.stale == 0);
+    CHECK(eval.frame_seq == current_frame_seq());
+    CHECK(eval.player_can_act == 1);
+    CHECK(eval.projection.side == SIDE_PLAYER);
+    CHECK(eval.projection.energy_after == 38);
+    CHECK(eval.cmp == kCmpPlayerWins);
+    CHECK(eval.post_match == kPostMatchContinue);
+    CHECK(eval.auto_swap_allowed == 1);
+    CHECK(eval.latch.legal == 1);
+
+    ColdEvaluation stale = evaluate_cold(20000 + kSnapshotMaxAgeMs + 1, kSnapshotMaxAgeMs, 0, 4096);
+    CHECK(stale.stale == 1);
+    CHECK(stale.player_can_act == 0);
+    CHECK(stale.auto_swap_allowed == 0);
+
+    set_reward_status(kMaxRewardsReceived);
+    snap.reward_status = kMaxRewardsReceived;
+    publish_snapshot(snap);
+    ColdEvaluation backoff = evaluate_cold(20020, kSnapshotMaxAgeMs, 0, 4096);
+    CHECK(backoff.post_match == kPostMatchBackoff);
+    set_post_match_continue(false);
+}
+
+int main() {
+    test_snapshot_and_seqlock();
+    test_staleness_watchdog();
+    test_side_tagging_and_isolation();
+    test_lifecycle_and_exit_reset();
+    test_swap_latch();
+    test_post_match_and_offsets();
+    test_hook_bounds();
+    test_owner_tick_telemetry();
+    test_cold_predictor();
+    if (failures) {
+        std::printf("FAIL smart_battle_gen: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::puts("PASS smart_battle_gen: snapshot seqlock, staleness, side tagging, swap latch, "
+              "post-match gating, RVA bounds and cold predictor");
+    return 0;
+}

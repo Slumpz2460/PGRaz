@@ -190,6 +190,9 @@ add_library(pgrazor_core SHARED
   batch_gbl.cpp
   gbl_autopvp.cpp
   gbl_jni.cpp
+  smart_battle_gen/smart_battle.cpp
+  smart_battle_gen/pvp_predictor_cold.cpp
+  smart_battle_gen/gbl_config_jni.cpp
   evolve_transfer.cpp
   pokemon_dump.cpp
   gym_runtime.cpp
@@ -202,9 +205,15 @@ set_source_files_properties(auto_raid.cpp map_catch.cpp gift_batch.cpp onboardin
 
 target_include_directories(pgrazor_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/smart_battle_gen # Smart PvP cold-path headers (pvp_candidate_guard.hpp)
   ${DOBBY_SOURCE_DIR}/include)
 
+target_sources(pgrazor_core PRIVATE smart_battle_gen/pvp_candidate_guard.hpp)
 target_link_libraries(pgrazor_core PRIVATE dobby_static)
+
+# Smart Battle Gen registers its libil2cpp RVA hooks with the vendored Dobby
+# (DobbyHook / DobbyDestroy) through the DOBBY_SOURCE_DIR include directory and the
+# dobby_static target linked above. The Android log library is linked below.
 
 # These observers hold pinned arguments across the game's original callback.
 # Unwind their native roots if the original propagates an IL2CPP exception.

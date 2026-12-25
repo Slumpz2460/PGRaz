@@ -89,6 +89,7 @@ static std::unordered_map<int, std::string> g_rocket_keys;
 #include "onboarding.h"
 #include "rocket_swap.h"
 #include "smart_battle.h"
+#include "smart_battle_gen/smart_battle.hpp"
 #include "ar_values.h"
 #include "catch_chance.h"
 #include "incense_guard.h"
@@ -2959,6 +2960,7 @@ static int api_tick(uint64_t proven_tid) {
     pgr_showcase_tick(os_tid, &g_md);
   PGR_LAP(lap,"showcase");
     pgr_gbl_tick(os_tid, &g_md);
+    pgr_sbg::pgr_sbg_tick(os_tid, &g_md);
   PGR_LAP(lap,"gbl");
   }else if(gym_only&&pgr_auto_gym_deploy_window()){
     // Auto Gym waits on the map while Gym automation places its defender.

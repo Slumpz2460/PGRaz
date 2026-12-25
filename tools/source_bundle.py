@@ -12,7 +12,8 @@ NEW_MODULES={'pgrazor/art_build.py','pgrazor/dex_bridges.py','pgrazor/native_bui
  'docs/NATIVE_MIGRATION.md','pgrazor/research/README.txt',
  'pgrazor/runtime/compiled-google-signin.js','pgrazor/runtime/compiled-location.js',
  'pgrazor/runtime/native-core.js','pgrazor/runtime/native-transport.js',
- 'pgrazor/runtime/native-camera-metadata.js','pgrazor/runtime/native-camera-sampler.js'}
+ 'pgrazor/runtime/native-camera-metadata.js','pgrazor/runtime/native-camera-sampler.js',
+ 'pgrazor/native/smart_battle_gen/smoke_smart_battle.sh','tools/test_pvp_candidate_guard.cpp'}
 
 def allowed_addition(name):
     path=Path(name)
