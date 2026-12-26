@@ -222,8 +222,6 @@ final class GblOverlay extends LinearLayout {
 
         matchupCard = new MatchupCardView(activity);
         matchupCard.setVisibility(View.GONE);
-        matchupCard.setClipChildren(true);
-        matchupCard.setClipToPadding(true);
         bodyContainer.addView(matchupCard, new LayoutParams(-1, SettingsUi.dp(activity, 92)));
         addView(bodyContainer, new LayoutParams(-1, -2));
 
@@ -527,8 +525,8 @@ final class GblOverlay extends LinearLayout {
     private final class MatchupCardView extends View {
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF rect = new RectF();
