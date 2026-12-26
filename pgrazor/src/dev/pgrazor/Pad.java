@@ -46,6 +46,8 @@ public final class Pad {
     // Floating in-battle GBL W/L control box (Automation -> GBL settings switch, synced both ways).
     private GblOverlay gblOverlay;
     private OverlayDrag gblOverlayDrag;
+    // Throttled stale-token reconciliation so runs never stay stuck on Autodetecting.../0/0.
+    private long lastNativeSyncMs;
     private TextView vgpActivity, buddyEmotionStatus, catchChance;
     private OverlayDrag catchChanceDrag;
     private OverlayDrag buddyEmotionDrag;
@@ -268,6 +270,7 @@ public final class Pad {
         gblOverlay=new GblOverlay(host);
         FrameLayout.LayoutParams gblLayout=new FrameLayout.LayoutParams(dp(196),-2,Gravity.TOP|Gravity.LEFT);
         gblLayout.leftMargin=dp(12);gblLayout.topMargin=dp(500);
+        gblOverlay.bindHost(overlays,gblLayout,dp(12),dp(500));
         overlays.addView(gblOverlay,gblLayout);gblOverlay.setVisibility(View.GONE);
         gblOverlayDrag=OverlayDrag.attach(overlays,gblOverlay,"gbl-overlay");
         encounterBadge=text("",12,ink());encounterBadge.setPadding(dp(10),dp(6),dp(10),dp(6));encounterBadge.setSingleLine(true);encounterBadge.setBackground(rounded(surface(),10));
@@ -522,14 +525,19 @@ public final class Pad {
         if(!closed)GymItineraryDialog.checkReminder(activity);
         refreshJoystickVisibility();
         applyMapScale();
-        if(gymFeedOverlay!=null)gymFeedOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));
+        // Active GBL combat: hide overlapping modals/drawers and conflicting floating controls
+        // so they cannot cover the charged-move minigame or battle buttons.
+        boolean combat=GblActionBridge.running()&&GblActionBridge.inBattle();
+        if(combat&&quickMenu!=null&&quickMenu.isShowing())quickMenu.hide();
+        if(combat&&stick.isHeld())stick.release(true);
+        if(gymFeedOverlay!=null)gymFeedOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);
         boolean black=ShundoSniper.dark()&&!settings.isVisible();
         if(blackScreen!=null&&black!=blackShown){
             blackShown=black;blackScreen.setVisibility(black?View.VISIBLE:View.GONE);
             if(black){blackHint.setVisibility(View.VISIBLE);handler.postDelayed(()->{if(blackHint!=null)blackHint.setVisibility(View.GONE);},4000);}
         }
         if(proximityPocketMode!=null)proximityPocketMode.sync(Control.proximityPocketMode());
-        if(encounterBadge!=null){String count=!Control.encounterOverlay()||settings.isVisible()||(quickMenu!=null&&quickMenu.isShowing())?"":EncounterCounter.label();
+        if(encounterBadge!=null){String count=!Control.encounterOverlay()||settings.isVisible()||(quickMenu!=null&&quickMenu.isShowing())||combat?"":EncounterCounter.label();
             encounterBadge.setVisibility(count.isEmpty()?View.GONE:View.VISIBLE);
             if(!count.isEmpty()){setTextIfChanged(encounterBadge,count);}}
         if(nonShinyMarks!=null)nonShinyMarks.sync(settings.isVisible());if(areaRing!=null)areaRing.sync(settings.isVisible());
@@ -544,39 +552,40 @@ public final class Pad {
             else popup.setPositiveButton("OK",null);
             shinyPopup=popup.create();
             final AlertDialog shown=shinyPopup;shown.setCanceledOnTouchOutside(false);DialogLifecycle.bind(activity,shown,null);shown.setOnShowListener(d->Theme.chrome(shown));shown.show();}}
-        if(shinyBadge!=null){String found=settings.isVisible()||(quickMenu!=null&&quickMenu.isShowing())?"":ShinyScanner.foundLabel();
+        if(shinyBadge!=null){String found=settings.isVisible()||(quickMenu!=null&&quickMenu.isShowing())||combat?"":ShinyScanner.foundLabel();
             shinyBadge.setVisibility(found.isEmpty()?View.GONE:View.VISIBLE);
             if(!found.isEmpty()){setTextIfChanged(shinyBadge,found);shinyBadge.setContentDescription(found+". Tap for options.");}}
-        if(shundoOverlay!=null){shundoOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));}
-        if(nearbyOverlay!=null){nearbyOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));}
+        if(shundoOverlay!=null){shundoOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);}
+        if(nearbyOverlay!=null){nearbyOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);}
         if(gymAutomationStatus!=null){gymAutomationStatus.setVisibility(gymFeedOverlay.getVisibility());setTextIfChanged(gymAutomationStatus,GymAutomationSettings.overlayStatus());}
-        if(vgpToggle!=null){vgpToggle.setVisibility(Control.vgpOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);
+        if(vgpToggle!=null){vgpToggle.setVisibility(Control.vgpOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat?View.VISIBLE:View.GONE);
             int wanted=Control.vgpOptionsSetting()&Control.VGP_LANES,running=Control.vgpEnabled()?Control.vgpRunningLanes():0;
             setDescriptionIfChanged(vgpToggle,"Autopilot "+(Control.vgpEnabled()?"on":"off")+" ("+vgpModeLabel(wanted&3)+"); tap to turn "+(Control.vgpEnabled()?"off":"on")+", long press to cycle mode. "+Control.vgpStatus()+powerSpotsDescription());
             int look=(Control.vgpEnabled()?1:0)|(Theme.dark()?2:0)|(wanted<<2)|(running<<6);if(look!=vgpToggleLook){vgpToggleLook=look;vgpToggle.wanted=wanted;vgpToggle.running=running;vgpToggle.invalidate();}}
 
         // Pair the status line with the toggle so the cooldown shutoff reason is visible even when VGP is off.
-        if(buddyEmotionStatus!=null){buddyEmotionStatus.setVisibility(BuddyEmotionSettings.overlayEnabled()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setTextIfChanged(buddyEmotionStatus,BuddyEmotionSettings.status());}
-        if(catchChance!=null){catchChance.setVisibility(CatchChance.visible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setTextIfChanged(catchChance,CatchChance.text());}
-        if(automationStatus!=null){automationStatus.setVisibility((MultiAccount.overlayVisible()||Trade.overlayVisible()||OneShotAutomation.overlayVisible()||EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setTextIfChanged(automationStatus,MultiAccount.overlayVisible()?MultiAccount.overlayStatus():Trade.overlayVisible()?"Trade | "+Trade.overlayStatus():EzDailies.running()?"Dailies | "+EzDailies.status():AutoRaid.running()?"Auto-Raid | "+AutoRaid.status():AutoRocket.running()?"Auto Rocket | "+AutoRocket.status():AutoMax.running()?"Auto Max | "+AutoMax.status():AutoGym.running()?"Auto Gym | "+AutoGym.status():StampRally.running()?"PokéStop Tour | "+StampRally.status():OneShotAutomation.overlayStatus());}
-        if(vgpActivity!=null){boolean showStatus=Control.vgpOverlayVisible()&&(Control.vgpStatusOverlay()||Control.vgpStatusNeedsAttention())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing());if(vgpActivity.getVisibility()!=(showStatus?View.VISIBLE:View.GONE))vgpActivity.setVisibility(showStatus?View.VISIBLE:View.GONE);if(showStatus){int mode=Control.vgpOptionsSetting()&3;setTextIfChanged(vgpActivity,"Autopilot"+(mode==1?" (Pokémon)":mode==2?" (Stops)":"")+"  |  "+Control.vgpStatus());}}
-        if(mapCatchBadge!=null)mapCatchBadge.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!Control.catchScreenVisible());
-        if(vgpMarker!=null){boolean show=Control.vgpTargetVisible()&&!settings.isVisible();vgpMarker.setVisibility(show?View.VISIBLE:View.GONE);if(show){vgpMarker.setX(Control.vgpTargetX()*parent.getWidth()-dp(19)*vgpMarker.getScaleX());vgpMarker.setY(Control.vgpTargetY()*parent.getHeight()-dp(36)-dp(46)*vgpMarker.getScaleY());vgpMarker.invalidate();}}
-        if(transferToggle!=null){transferToggle.setVisibility(Control.transferOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())?View.VISIBLE:View.GONE);setDescriptionIfChanged(transferToggle,transferToggleDescription());
+        if(buddyEmotionStatus!=null){buddyEmotionStatus.setVisibility(BuddyEmotionSettings.overlayEnabled()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat?View.VISIBLE:View.GONE);setTextIfChanged(buddyEmotionStatus,BuddyEmotionSettings.status());}
+        if(catchChance!=null){catchChance.setVisibility(CatchChance.visible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat?View.VISIBLE:View.GONE);setTextIfChanged(catchChance,CatchChance.text());}
+        if(automationStatus!=null){automationStatus.setVisibility((MultiAccount.overlayVisible()||Trade.overlayVisible()||OneShotAutomation.overlayVisible()||EzDailies.running()||AutoRaid.running()||AutoRocket.running()||AutoMax.running()||AutoGym.running()||StampRally.running())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat?View.VISIBLE:View.GONE);setTextIfChanged(automationStatus,MultiAccount.overlayVisible()?MultiAccount.overlayStatus():Trade.overlayVisible()?"Trade | "+Trade.overlayStatus():EzDailies.running()?"Dailies | "+EzDailies.status():AutoRaid.running()?"Auto-Raid | "+AutoRaid.status():AutoRocket.running()?"Auto Rocket | "+AutoRocket.status():AutoMax.running()?"Auto Max | "+AutoMax.status():AutoGym.running()?"Auto Gym | "+AutoGym.status():StampRally.running()?"PokéStop Tour | "+StampRally.status():OneShotAutomation.overlayStatus());}
+        if(vgpActivity!=null){boolean showStatus=Control.vgpOverlayVisible()&&(Control.vgpStatusOverlay()||Control.vgpStatusNeedsAttention())&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat;if(vgpActivity.getVisibility()!=(showStatus?View.VISIBLE:View.GONE))vgpActivity.setVisibility(showStatus?View.VISIBLE:View.GONE);if(showStatus){int mode=Control.vgpOptionsSetting()&3;setTextIfChanged(vgpActivity,"Autopilot"+(mode==1?" (Pokémon)":mode==2?" (Stops)":"")+"  |  "+Control.vgpStatus());}}
+        if(mapCatchBadge!=null)mapCatchBadge.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!Control.catchScreenVisible()&&!combat);
+        if(vgpMarker!=null){boolean show=Control.vgpTargetVisible()&&!settings.isVisible()&&!combat;vgpMarker.setVisibility(show?View.VISIBLE:View.GONE);if(show){vgpMarker.setX(Control.vgpTargetX()*parent.getWidth()-dp(19)*vgpMarker.getScaleX());vgpMarker.setY(Control.vgpTargetY()*parent.getHeight()-dp(36)-dp(46)*vgpMarker.getScaleY());vgpMarker.invalidate();}}
+        if(transferToggle!=null){transferToggle.setVisibility(Control.transferOverlayVisible()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat?View.VISIBLE:View.GONE);setDescriptionIfChanged(transferToggle,transferToggleDescription());
             int look=(Control.transferKeepAll()?1:0)|(Control.autoTransferEnabled()?2:0)|(Theme.dark()?4:0);if(look!=transferToggleLook){transferToggleLook=look;transferToggle.invalidate();}}
 
         String routeReward=Control.takeGameRoutesRewardNotice();
         if(!routeReward.isEmpty()&&!layer.hidden())Toast.makeText(activity,routeReward,Toast.LENGTH_LONG).show();
-        if(gameRoutesOverlay!=null)gameRoutesOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));
-        if(cooldownTimer!=null){cooldownTimer.setVisibility(Control.cooldownOverlay()?View.VISIBLE:View.GONE);setTextIfChanged(cooldownTimer,"☰  "+Cooldown.label());int cooldownColor=Cooldown.remaining()>0?Theme.warn():accent();if(cooldownTimer.getCurrentTextColor()!=cooldownColor)cooldownTimer.setTextColor(cooldownColor);}
+        if(gameRoutesOverlay!=null)gameRoutesOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);
+        if(cooldownTimer!=null){cooldownTimer.setVisibility(Control.cooldownOverlay()&&!combat?View.VISIBLE:View.GONE);setTextIfChanged(cooldownTimer,"☰  "+Cooldown.label());int cooldownColor=Cooldown.remaining()>0?Theme.warn():accent();if(cooldownTimer.getCurrentTextColor()!=cooldownColor)cooldownTimer.setTextColor(cooldownColor);}
         // The view combines this Pad-side gate with Control.localTimeOverlay()/desiredEnabled() and its own throttle;
         // a false gate (settings open, quick menu up, or overlays hidden) stops its clock work entirely.
-        if(localTime!=null){localTime.refresh(!layer.hidden()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));}
+        if(localTime!=null){localTime.refresh(!layer.hidden()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);}
         if(hudStatsOverlay!=null){int before=hudStatsOverlay.getVisibility();
-            hudStatsOverlay.refresh(!layer.hidden()&&!settings.isVisible());
+            hudStatsOverlay.refresh(!layer.hidden()&&!settings.isVisible()&&!combat);
             if(before!=View.VISIBLE&&hudStatsOverlay.getVisibility()==View.VISIBLE&&hudStatsDrag!=null)hudStatsDrag.refreshBounds();}
         if(gblOverlay!=null){int before=gblOverlay.getVisibility();
             gblOverlay.refresh(!layer.hidden()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));
+            if(gblOverlay.getVisibility()==View.VISIBLE)gblOverlay.ensureAttached();
             if(before!=View.VISIBLE&&gblOverlay.getVisibility()==View.VISIBLE&&gblOverlayDrag!=null)gblOverlayDrag.refreshBounds();}
         if (lastEnabled != Control.engine.enabled) { lastEnabled = Control.engine.enabled; stick.invalidate(); }
         // The launcher's status dot shows whether spoofing is on; redraw it only when that changes.
@@ -607,6 +616,7 @@ public final class Pad {
                 if (small) PipMode.watch(activity, true);
             } else if (small) PipMode.watch(activity, false);
             long now = SystemClock.elapsedRealtime();
+            if(now-lastNativeSyncMs>=1500L&&GblActionBridge.running()){lastNativeSyncMs=now;GblActionBridge.syncNativeStatus();}
             refreshJoystickVisibility();
             stick.applyMotion(now);
             Control.tickAutomations(stick.isHeld());

@@ -53,19 +53,19 @@ public final class Theme {
     }
     static boolean translucent() { return acrylic() && (dark() || blurEnabled); }
     /** Page backdrop behind cards (settings page, full-screen dialogs, feeds). */
-    static int bg()      { return translucent() ? (dark() ? 0x66191919 : 0xb3ffffff) : dark() ? 0xff0d131a : 0xfff3f6f9; }
+    static int bg()      { return translucent() ? (dark() ? 0x66141416 : 0xb3ffffff) : dark() ? 0xff141416 : 0xfff3f6f9; }
     /** Cards, floating dialogs, menus, floating pills. */
-    static int surface() { return translucent() ? (dark() ? 0xb5222222 : 0xccffffff) : dark() ? 0xff121a23 : 0xffffffff; }
+    static int surface() { return translucent() ? (dark() ? 0xb51c1c1f : 0xccffffff) : dark() ? 0xff1c1c1f : 0xffffffff; }
     /** Fields, buttons and the second surface step. */
-    static int raised()  { return translucent() ? (dark() ? 0x88383838 : 0xd9ffffff) : dark() ? 0xff19222d : 0xfff7fafc; }
+    static int raised()  { return translucent() ? (dark() ? 0x88242428 : 0xd9ffffff) : dark() ? 0xff242428 : 0xfff7fafc; }
     /** Hairline borders on cards, fields and pills, dividers and the title rule. */
-    static int border()  { return lightAcrylic() ? 0x52334155 : acrylic() && dark() ? 0x55ffffff : dark() ? 0xff25303c : 0xffdce4ec; }
+    static int border()  { return lightAcrylic() ? 0x52334155 : acrylic() && dark() ? 0x55ffffff : dark() ? 0xff2c2c31 : 0xffdce4ec; }
     /** Primary text. */
-    static int ink()     { return dark() ? (acrylic() ? 0xfff7f7f7 : 0xffe9eff5) : 0xff16212c; }
+    static int ink()     { return dark() ? (acrylic() ? 0xfff7f7f7 : 0xfff2f3f5) : 0xff16212c; }
     /** Secondary text and captions. */
-    static int muted()   { return acrylic() ? (dark() ? 0xffd2d2d2 : 0xff334155) : dark() ? 0xff9aabbc : 0xff5c6d7c; }
+    static int muted()   { return acrylic() ? (dark() ? 0xffd2d2d2 : 0xff334155) : dark() ? 0xffa1a3ab : 0xff5c6d7c; }
     /** Disabled text, hints and chevrons. */
-    static int faint()   { return acrylic() ? (dark() ? 0xffb8b8b8 : 0xff415164) : dark() ? 0xff8b9cab : 0xff5f7080; }
+    static int faint()   { return acrylic() ? (dark() ? 0xffb8b8b8 : 0xff415164) : dark() ? 0xff7d808a : 0xff5f7080; }
     /** Toggles, checked choices, links, values and secondary button text. */
     static int accent()  { return dark() ? 0xff45e1ba : acrylic() ? 0xff005543 : 0xff00745c; }
     /** A solid accent fill dark enough for white text in both themes (primary buttons, close discs). */

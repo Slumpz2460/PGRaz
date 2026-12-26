@@ -252,6 +252,16 @@ int main() {
     assert(callback_count == 1);
     assert(last_action == pgr_gbl::Action::QUIT_MATCH && last_action_token == 103);
 
+    // After QUIT_MATCH the idle pre-end ticks must not loop Decision/STAY logs.
+    sleep_ms(110);
+    captured_log.clear();
+    callback_count = 0;
+    pgr_gbl::tick(1, nullptr);
+    assert(captured_log.find("decision=STAY") == std::string::npos);
+    assert(callback_count == 0);
+    callback_count = 1;
+    captured_log.clear();
+
     // A stopping/failed combat host or ended event is battle end: CLAIM_REWARD + report.
     sleep_ms(110);
     fake_host_stopping = true;
@@ -871,6 +881,23 @@ int main() {
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::CUP);
         pgr_gbl::set_league_config("nonsense", 0, "", true);
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        // Pinned/pre-made party detection: auto-pick off, pinned slot or pinned name keeps
+        // the selected league/party; plain auto team stays auto.
+        {
+            pgr_gbl_league::TeamPrefs prefs;
+            assert(!pgr_gbl_league::team_is_pinned(prefs));
+            prefs.auto_pick = false;
+            assert(pgr_gbl_league::team_is_pinned(prefs));
+            assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "auto-pick off") == 0);
+            prefs.auto_pick = true;
+            prefs.preferred_slot = 2;
+            assert(pgr_gbl_league::team_is_pinned(prefs));
+            assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "party slot pinned") == 0);
+            prefs.preferred_slot = 0;
+            prefs.preferred_name = "Dragonite";
+            assert(pgr_gbl_league::team_is_pinned(prefs));
+            assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "party name pinned") == 0);
+        }
         pgr_gbl::reset_for_test();
     }
 
@@ -1032,12 +1059,14 @@ int main() {
         ctx.last_switch_ms = ctx.now_ms - 1000;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index < 0 && d.cooldown_ms > 0 && d.swap_score > 0.0);
-        assert(std::strcmp(d.why, "swap_cooldown") == 0);
+        assert(std::strcmp(d.why, "cooldown_active") == 0);
+        assert(std::strcmp(d.block_detail, "swap_cooldown") == 0);
         ctx.last_switch_ms = 0;
         ctx.game_switch_timer_ms = 30000;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index < 0 && d.cooldown_ms >= 30000 && d.swap_score > 0.0);
-        assert(std::strcmp(d.why, "game_switch_timer") == 0);
+        assert(std::strcmp(d.why, "cooldown_active") == 0);
+        assert(std::strcmp(d.block_detail, "game_switch_timer") == 0);
         ctx.game_switch_timer_ms = 0;
         // Unknown own typing still reports a nonzero bench swap_score, never swaps healthy.
         ctx.active_type[0] = 0;
@@ -1475,7 +1504,8 @@ int main() {
         ctx.last_switch_ms = ctx.now_ms - 1000;  // 44s left of the 45s cooldown
         Decision blocked = decide(ctx, pbench, 1, ppolicy);
         assert(blocked.swap_index < 0 && blocked.cooldown_ms > 0);
-        assert(std::strcmp(blocked.why, "swap_cooldown") == 0);
+        assert(std::strcmp(blocked.why, "cooldown_active") == 0);
+        assert(std::strcmp(blocked.block_detail, "swap_cooldown") == 0);
         assert(blocked.net_delta > 0.0 && blocked.swap_score > 0.0);
         ctx.post_charge_zero_turn = true;
         Decision post = decide(ctx, pbench, 1, ppolicy);
@@ -1491,7 +1521,8 @@ int main() {
         ctx.game_switch_timer_ms = 30000;
         Decision timer = decide(ctx, pbench, 1, ppolicy);
         assert(timer.swap_index < 0 && timer.cooldown_ms >= 30000);
-        assert(std::strcmp(timer.why, "game_switch_timer") == 0);
+        assert(std::strcmp(timer.why, "cooldown_active") == 0);
+        assert(std::strcmp(timer.block_detail, "game_switch_timer") == 0);
         pgr_gbl::reset_for_test();
     }
 
@@ -1712,7 +1743,8 @@ int main() {
         ctx.game_switch_timer_ms = 30000;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index < 0 && d.cooldown_ms >= 30000 &&
-               std::strcmp(d.why, "game_switch_timer") == 0);
+               std::strcmp(d.why, "cooldown_active") == 0 &&
+               std::strcmp(d.block_detail, "game_switch_timer") == 0);
         ctx.game_switch_timer_ms = 0;
         // Voluntary swap unavailable blocks.
         ctx.voluntary_swap_available = false;
@@ -1723,7 +1755,7 @@ int main() {
         // 45s cooldown blocks; active post-charge deadline allows; expired deadline blocks.
         ctx.last_switch_ms = ctx.now_ms - 1000;
         d = decide(ctx, bench, 1, policy);
-        assert(d.swap_index < 0 && d.cooldown_ms > 0 && std::strcmp(d.why, "swap_cooldown") == 0);
+        assert(d.swap_index < 0 && d.cooldown_ms > 0 && std::strcmp(d.why, "cooldown_active") == 0);
         ctx.post_charge_window_until_ms = ctx.now_ms + 100;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index == 0 && d.post_charge_window && std::strcmp(d.why, "post-charge swap") == 0);
@@ -2012,7 +2044,8 @@ int main() {
         ctx.game_switch_timer_ms = 9219;
         Decision timed = decide(ctx, bench, 1, policy);
         assert(timed.swap_index < 0 && timed.cooldown_ms == 9219);
-        assert(std::strcmp(timed.why, "game_switch_timer") == 0);
+        assert(std::strcmp(timed.why, "cooldown_active") == 0);
+        assert(std::strcmp(timed.block_detail, "game_switch_timer") == 0);
         ctx.last_switch_ms = ctx.now_ms - 1000;
         ctx.game_switch_timer_ms = 0;
         ctx.active_hp = 0;
@@ -2021,9 +2054,70 @@ int main() {
         ctx.active_hp = 120;
         ctx.last_switch_ms = 0;
         ctx.gesture_disabled = true;
-        assert(!has_voluntary_swap_available(ctx));
+        // The fast-attack gesture lock must NOT block voluntary swaps when the turn,
+        // cooldown, bench and matchup gates all pass.
+        assert(has_voluntary_swap_available(ctx));
         Decision gated = decide(ctx, bench, 1, policy);
-        assert(gated.swap_index < 0 && std::strcmp(gated.why, "voluntary_swap_unavailable") == 0);
+        assert(gated.swap_index >= 0 && gated.voluntary_swap &&
+               std::strcmp(gated.why, "better matchup") == 0);
+        // switchTimerMs=0: the local 2 s charge animation lock must not block the swap.
+        ctx.last_charge_ms = ctx.now_ms - 300;
+        assert(decide(ctx, bench, 1, policy).swap_index >= 0);
+        // With a live game switch timer the animation lock still dominates and labels why.
+        ctx.game_switch_timer_ms = 1000;  // 1700 ms animation lock > 1000 ms timer
+        Decision anim_blocked = decide(ctx, bench, 1, policy);
+        assert(anim_blocked.swap_index < 0 && anim_blocked.cooldown_ms > 0 &&
+               std::strcmp(anim_blocked.why, "cooldown_active") == 0 &&
+               std::strcmp(anim_blocked.block_detail, "switch_timer_lock") == 0);
+        ctx.game_switch_timer_ms = 0;
+        ctx.last_charge_ms = 0;
+        // Explicit turn / UI / cinematic block reasons.
+        ctx.gesture_disabled = false;
+        ctx.swap_available_turn = 5;
+        ctx.current_turn = 4;
+        Decision turn_locked = decide(ctx, bench, 1, policy);
+        assert(turn_locked.swap_index < 0 && std::strcmp(turn_locked.why, "swap_turn_locked") == 0);
+        ctx.current_turn = 5;
+        assert(decide(ctx, bench, 1, policy).swap_index >= 0);
+        ctx.swap_available_turn = 0;
+        ctx.current_turn = 0;
+        ctx.ui_input_blocked = true;
+        Decision ui_blocked = decide(ctx, bench, 1, policy);
+        assert(ui_blocked.swap_index < 0 && std::strcmp(ui_blocked.why, "ui_input_blocked") == 0);
+        ctx.ui_input_blocked = false;
+        ctx.cinematic_watermark = true;
+        Decision cinematic = decide(ctx, bench, 1, policy);
+        assert(cinematic.swap_index < 0 &&
+               std::strcmp(cinematic.why, "cinematic_watermark") == 0);
+        ctx.cinematic_watermark = false;
+        Decision no_bench = decide(ctx, bench, 0, policy);
+        assert(no_bench.swap_index < 0 && std::strcmp(no_bench.why, "no_bench") == 0);
+        // Delta below threshold emits its own block reason.
+        Policy strict = policy;
+        strict.min_delta = 100.0;
+        Decision small_delta = decide(ctx, bench, 1, strict);
+        assert(small_delta.swap_index < 0 &&
+               std::strcmp(small_delta.why, "delta_below_threshold") == 0);
+        // Catch swap: incoming Flying nuke resisted by the Electric bench but not by the
+        // active Grass type, while the bench is still the better matchup.
+        ctx.foe_charged[0].type = 3;  // Flying
+        ctx.foe_charged[0].power = 120;
+        ctx.foe_charged[0].energy = 55;
+        ctx.foe_charged[0].seconds = 2.0;
+        ctx.foe_charged[0].known = true;
+        ctx.foe_charged[0].charged = true;
+        ctx.foe_energy = 60;
+        Decision catch_sw = decide(ctx, bench, 1, policy);
+        assert(catch_sw.swap_index == 0 && catch_sw.swap_kind == SwapKind::Catch &&
+               std::strcmp(catch_sw.why, "catch swap") == 0);
+        // Sacrificial swap: low HP active with no incoming nuke classification.
+        ctx.foe_charged[0].known = false;
+        ctx.foe_charged[0].charged = false;
+        ctx.foe_energy = 0;
+        ctx.active_hp = 20;
+        Decision sac_sw = decide(ctx, bench, 1, policy);
+        assert(sac_sw.swap_index == 0 && sac_sw.swap_kind == SwapKind::Sacrificial);
+        ctx.active_hp = 120;
 
         // Live tick: post-charge swap queued during an authoritative switch timer;
         // banked stays 1 while dispatch is pending and after the bounded pending timeout.
@@ -2262,6 +2356,195 @@ int main() {
             assert(pgr_gbl::g_league_hub_recoveries == 0);
         }
         pgr_gbl::clear_ui_stage_locked();
+    }
+
+    // --- MatchEnd wiring, once-per-match summary and post-match Decision/STAY silence ---
+    {
+        pgr_gbl::reset_for_test();
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1; telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1; telemetry.combat_active = 1;
+        telemetry.hp = 100; telemetry.max_hp = 100; telemetry.energy = 10;
+        telemetry.shields = 2; telemetry.foe_shields = 2;
+        telemetry.charge_choice = -1; telemetry.shield_choice = -1;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 921);
+        captured_log.clear();
+        callback_count = 0;
+        pgr_gbl::tick(1, nullptr);  // latch match
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.turns = 7;
+            pgr_gbl::g_match.cmp_wins = 3;
+            pgr_gbl::g_match.swaps_ok = 2;
+        }
+        sleep_ms(110);
+        fake_host_stopping = true;
+        captured_log.clear();
+        pgr_gbl::tick(1, nullptr);  // battle end -> MatchEnd + CLAIM_REWARD
+        assert(captured_log.find("op=MatchEnd") != std::string::npos);
+        assert(captured_log.find("sessionToken=") != std::string::npos);
+        assert(captured_log.find("turns=7") != std::string::npos);
+        assert(captured_log.find("cmp_wins=3") != std::string::npos);
+        assert(captured_log.find("swaps_ok=2") != std::string::npos);
+        assert(captured_log.find("outcome=1") != std::string::npos);
+        // Lingering results-screen combat signals must not emit another MatchEnd, loop
+        // Decision/STAY or re-latch a fake match.
+        for (int i = 0; i < 3; ++i) {
+            sleep_ms(110);
+            captured_log.clear();
+            callback_count = 0;
+            pgr_gbl::tick(1, nullptr);
+            assert(captured_log.find("op=MatchEnd") == std::string::npos);
+            assert(captured_log.find("decision=STAY") == std::string::npos);
+            assert(callback_count == 0);
+        }
+        sleep_ms(950);
+        telemetry_valid = false;
+        fake_host_stopping = false;
+        captured_log.clear();
+        pgr_gbl::tick(1, nullptr);  // combat gone -> close match and release busy
+        assert(!pgr_gbl::match_active() && !pgr_gbl::busy());
+        sleep_ms(110);
+        captured_log.clear();
+        pgr_gbl::tick(1, nullptr);
+        assert(captured_log.find("decision=STAY") == std::string::npos);
+        assert(captured_log.find("op=Decision") == std::string::npos);
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- ShieldEV shields reconcile with shields_spent and MatchEnd ---------------------
+    {
+        enum { T_WATER = 11, T_GRASS = 12, T_ICE = 15 };
+        pgr_gbl::reset_for_test();
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1; telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1; telemetry.combat_active = 1;
+        telemetry.hp = 40; telemetry.max_hp = 100; telemetry.energy = 0;
+        telemetry.shields = 2; telemetry.foe_shields = 2;
+        telemetry.active_dex = 3; telemetry.active_type[0] = T_GRASS;
+        telemetry.active_attack = 180.0; telemetry.active_defense = 150.0;
+        telemetry.active_fast_type = T_GRASS; telemetry.active_fast_power = 10;
+        telemetry.active_fast_energy = 8; telemetry.active_fast_ms = 1000;
+        telemetry.foe_dex = 131; telemetry.foe_type[0] = T_WATER; telemetry.foe_type[1] = T_ICE;
+        telemetry.foe_hp = 140; telemetry.foe_max_hp = 140;
+        telemetry.charge_choice = -1; telemetry.shield_choice = -1;
+        telemetry.incoming_charged_id = 0;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 927);
+        pgr_gbl::tick(1, nullptr);  // latch, shields_start=2
+        std::string all_log;
+        sleep_ms(110);
+        telemetry.incoming_charged_id = 55;
+        telemetry.shield_choice = 1;
+        telemetry.foe_charge_type[0] = T_ICE;
+        telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 60;
+        captured_log.clear();
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(last_action == pgr_gbl::Action::SHIELD_YES);
+        assert(captured_log.find("op=ShieldEV") != std::string::npos);
+        assert(captured_log.find("shields=2") != std::string::npos);
+        assert(captured_log.find("shields_spent=0") != std::string::npos);
+        all_log += captured_log;
+        // Simulate the shield dispatch consuming one shield and a stale zero from one source.
+        sleep_ms(110);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.shields_spent = 1;
+            pgr_gbl::g_match.last_shield = pgr_gbl::clock_ms() - pgr_gbl::kShieldCooldownMs - 10;
+            pgr_gbl::g_match.last_incoming = 0;
+        }
+        telemetry.shields = 0;
+        telemetry.incoming_charged_id = 56;
+        captured_log.clear();
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(last_action == pgr_gbl::Action::SHIELD_YES);
+        assert(captured_log.find("shields=1") != std::string::npos);
+        assert(captured_log.find("shields_spent=1") != std::string::npos);
+        all_log += captured_log;
+        sleep_ms(110);
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.shields_spent = 2;
+        }
+        captured_log.clear();
+        fake_host_stopping = true;
+        pgr_gbl::tick(1, nullptr);  // MatchEnd summary
+        assert(captured_log.find("op=MatchEnd") != std::string::npos);
+        assert(captured_log.find("sessionToken=") != std::string::npos);
+        assert(captured_log.find("shields_spent=2") != std::string::npos);
+        assert(all_log.find("op=ShieldEV") != std::string::npos);
+        assert(all_log.find("shields=2") != std::string::npos);
+        assert(all_log.find("shields=1") != std::string::npos);
+        assert(all_log.find("shields=0") == std::string::npos);
+        fake_host_stopping = false;
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- Voluntary swap allowed with gestureDisabled=1 and switchTimerMs=0 ----------------
+    {
+        enum { T_WATER = 11, T_GRASS = 12, T_ELECTRIC = 13, T_ICE = 15 };
+        pgr_gbl::reset_for_test();
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1; telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1; telemetry.combat_active = 1;
+        telemetry.hp = 120; telemetry.max_hp = 150; telemetry.energy = 10;
+        telemetry.shields = 1; telemetry.foe_shields = 1;
+        telemetry.active_dex = 3; telemetry.active_type[0] = T_GRASS;
+        telemetry.active_attack = 180.0; telemetry.active_defense = 150.0;
+        telemetry.active_fast_type = T_GRASS; telemetry.active_fast_power = 10;
+        telemetry.active_fast_energy = 8; telemetry.active_fast_ms = 1000;
+        telemetry.active_charge_type[0] = T_GRASS; telemetry.active_charge_power[0] = 90;
+        telemetry.active_charge_energy[0] = 60; telemetry.active_charge_ms[0] = 2500;
+        telemetry.foe_dex = 131; telemetry.foe_type[0] = T_WATER; telemetry.foe_type[1] = T_ICE;
+        telemetry.foe_hp = 140; telemetry.foe_max_hp = 140; telemetry.foe_energy = 0;
+        telemetry.foe_fast_type = T_WATER; telemetry.foe_fast_power = 12;
+        telemetry.foe_fast_energy = 10;
+        telemetry.foe_charge_type[0] = T_WATER; telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 50;
+        telemetry.charge_choice = -1; telemetry.shield_choice = -1;
+        telemetry.switch_timer_ms = 0;
+        telemetry.bench_count = 1;
+        telemetry.bench_index[0] = 1; telemetry.bench_id[0] = 777;
+        telemetry.bench_hp[0] = 140; telemetry.bench_max_hp[0] = 150;
+        telemetry.bench_type[0][0] = T_ELECTRIC;
+        telemetry.bench_attack[0] = 200.0; telemetry.bench_defense[0] = 170.0;
+        telemetry.bench_fast_type[0] = T_ELECTRIC; telemetry.bench_fast_power[0] = 12;
+        telemetry.bench_fast_energy[0] = 10; telemetry.bench_fast_ms[0] = 1000;
+        telemetry.bench_charge_type[0] = T_ELECTRIC; telemetry.bench_charge_power[0] = 90;
+        telemetry.bench_charge_energy[0] = 55; telemetry.bench_charge_ms[0] = 2400;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 923);
+        pgr_gbl::g_gesture_disabled.store(true, std::memory_order_release);
+        const uint64_t now0 = pgr_gbl::clock_ms();
+        {
+            std::lock_guard<std::mutex> lock(pgr_gbl::g_mu);
+            pgr_gbl::g_match.last_charge = now0 - 300;  // local 2 s animation lock
+            pgr_gbl::g_match.post_charge_window_until = 0;
+        }
+        captured_log.clear();
+        callback_count = 0; last_action = pgr_gbl::Action::NONE;
+        pgr_gbl::tick(1, nullptr);
+        assert(pgr_gbl::g_match.swap_pending && pgr_gbl::g_match.swap_target == 777);
+        assert(captured_log.find("op=Switch") != std::string::npos);
+        assert(captured_log.find("gestureDisabled=1") != std::string::npos);
+        assert(captured_log.find("switchTimerMs=0") != std::string::npos);
+        assert(captured_log.find("voluntary=1") != std::string::npos);
+        assert(captured_log.find("swapKind=1") != std::string::npos);
+        assert(captured_log.find("blockDetail=none") != std::string::npos);
+        pgr_gbl::g_gesture_disabled.store(false, std::memory_order_release);
+        telemetry_valid = false;
+        pgr_gbl::reset_for_test();
     }
 
     std::puts("PASS gbl_autopvp stale token, actions, shield, tank and watchdog gates");

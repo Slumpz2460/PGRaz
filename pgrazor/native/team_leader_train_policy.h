@@ -1,0 +1,147 @@
+#pragma once
+// Pure Team Leader VNext Training rules shared with the host C++ checks. Mirrors
+// pgrazor/src/dev/pgrazor/TeamLeaderTrainPolicy.java (Java 8) for the exact Result enums,
+// leader template ids, preset sizing and backoff schedule.
+#include <cstdint>
+#include <cstring>
+
+namespace pgr_team_leader {
+
+constexpr int kLeaderBlanche = 9;
+constexpr int kLeaderCandela = 10;
+constexpr int kLeaderSpark = 11;
+
+constexpr int kPresetBronze = 10;
+constexpr int kPresetSilver = 100;
+constexpr int kPresetGold = 1000;
+constexpr int kPresetPlatinum = 2000;
+
+constexpr int kMinTarget = 1;
+constexpr int kMaxTarget = 100000;
+constexpr int kMinCooldownMs = 0;
+constexpr int kMaxCooldownMs = 600000;
+constexpr int kMinJitterMs = 0;
+constexpr int kMaxJitterMs = 60000;
+constexpr int kMinPauseThreshold = 1;
+constexpr int kMaxPauseThreshold = 100;
+constexpr int kDefaultPauseThreshold = 3;
+constexpr long long kBaseBackoffMs = 1000;
+constexpr long long kMaxBackoffMs = 30000;
+
+// Local bridge guard codes for missing capture state (separate from RPC Result enums).
+constexpr int kLocalNoServiceInstance = 10;
+constexpr int kLocalNullMethodInfo = 11;
+constexpr int kLocalEmptyOpponentId = 12;
+constexpr int kLocalEmptyRoster = 13;
+constexpr int kLocalPromiseNull = 14;
+
+// Game profile the Team Leader RPC layout was verified against (for guard/unsupported logs).
+constexpr const char *kGameBuildLabel = "0.441.2/2026121002";
+
+constexpr const char *local_error_reason(int code) noexcept {
+  switch (code) {
+    case kLocalNoServiceInstance: return "no_service_instance";
+    case kLocalNullMethodInfo: return "null_method_info";
+    case kLocalEmptyOpponentId: return "empty_opponent_id";
+    case kLocalEmptyRoster: return "empty_roster";
+    case kLocalPromiseNull: return "promise_null";
+    // Missing RPC MethodInfo is a capture-pending guard: preserve captured roots and
+    // allow retry after the live VNext/legacy service is observed once.
+    default: return "";
+  }
+}
+
+inline bool is_capture_pending(int code) noexcept { return code == kLocalNullMethodInfo; }
+
+inline const char *local_error_recovery(int code) noexcept {
+  return code == kLocalNullMethodInfo ? "open_team_leader_battle_once_or_retry" : "";
+}
+
+enum Outcome { kOutcomeSuccess = 0, kOutcomeTransient = 1, kOutcomeHardStop = 2 };
+
+// StartTeamLeaderBattleOutProto.Types.Result
+constexpr const char *start_result_name(int code) noexcept {
+  switch (code) {
+    case 0: return "Unset";
+    case 1: return "Success";
+    case 2: return "ErrorPlayerBelowMinimumLevel";
+    case 3: return "ErrorPokemonLineupIneligibleForLeague";
+    case 4: return "ErrorPlayerIneligibleForCombat";
+    case 5: return "ErrorVnextDisabled";
+    case 6: return "ErrorRvnConnection";
+    case 7: return "Error";
+    default: return "Unknown";
+  }
+}
+
+// CompleteTeamLeaderBattleOutProto.Types.Result
+constexpr const char *complete_result_name(int code) noexcept {
+  switch (code) {
+    case 0: return "Unset";
+    case 1: return "Success";
+    case 2: return "ErrorBattleRecordNotFound";
+    case 3: return "ErrorBattleNotCompleted";
+    case 4: return "Error";
+    default: return "Unknown";
+  }
+}
+
+inline int classify_start(int code) noexcept {
+  if (code == 1) return kOutcomeSuccess;
+  if (code >= 2 && code <= 5) return kOutcomeHardStop;
+  // 6 ErrorRvnConnection, 7 Error, and unset/unknown replies retry with backoff.
+  return kOutcomeTransient;
+}
+
+inline int classify_complete(int code) noexcept {
+  if (code == 1) return kOutcomeSuccess;
+  // 2 ErrorBattleRecordNotFound, 3 ErrorBattleNotCompleted, 4 Error and unset retry.
+  return kOutcomeTransient;
+}
+
+inline long long backoff_ms(int consecutive_failures) noexcept {
+  if (consecutive_failures <= 0) return 0;
+  long long delay = kBaseBackoffMs;
+  for (int i = 1; i < consecutive_failures && delay < kMaxBackoffMs; ++i) delay *= 2;
+  return delay > kMaxBackoffMs ? kMaxBackoffMs : delay;
+}
+
+inline int clamp_target(int value) noexcept {
+  if (value < kMinTarget) return kMinTarget;
+  if (value > kMaxTarget) return kMaxTarget;
+  return value;
+}
+
+inline int clamp_pause_threshold(int value) noexcept {
+  if (value < kMinPauseThreshold) return kMinPauseThreshold;
+  if (value > kMaxPauseThreshold) return kMaxPauseThreshold;
+  return value;
+}
+
+inline bool is_raw_template_id(const char *value) noexcept {
+  return value && (std::strcmp(value, "9") == 0 || std::strcmp(value, "10") == 0 ||
+                   std::strcmp(value, "11") == 0);
+}
+
+inline int normalize_leader(int leader_id) noexcept {
+  if (leader_id == kLeaderCandela || leader_id == kLeaderSpark) return leader_id;
+  return kLeaderBlanche;
+}
+
+inline const char *default_template_id(int leader_id) noexcept {
+  switch (normalize_leader(leader_id)) {
+    case kLeaderCandela: return "10";
+    case kLeaderSpark: return "11";
+    default: return "9";
+  }
+}
+
+inline const char *leader_name(int leader_id) noexcept {
+  switch (normalize_leader(leader_id)) {
+    case kLeaderCandela: return "Candela";
+    case kLeaderSpark: return "Spark";
+    default: return "Blanche";
+  }
+}
+
+}  // namespace pgr_team_leader

@@ -259,15 +259,26 @@ int main() {
     check(d.swap_index == 0 && d.party_index == 1, "water bench swaps into fire foe");
     check(d.swap_score > d.active_score, "swap score logged above active score");
     check(d.foe_types[0] == FIRE && d.foe_types[1] == 0, "foe_types surfaced");
-    // Switch-timer lock after a recent charge blocks swaps.
+    // With the game timer exposed, the 2 s charge animation lock blocks while dominant.
     ctx.last_charge_ms = ctx.now_ms - 500;
+    ctx.game_switch_timer_ms = 1000;  // 1500 ms animation lock > 1000 ms game timer
     d = decide(ctx, bench, 2, policy);
-    check(d.swap_index < 0 && std::strcmp(d.why, "switch_timer_lock") == 0 && d.cooldown_ms > 0, "switch lock blocks swap after charged move");
+    check(d.swap_index < 0 && std::strcmp(d.why, "cooldown_active") == 0 &&
+          std::strcmp(d.block_detail, "switch_timer_lock") == 0 && d.cooldown_ms > 0,
+          "switch lock blocks swap after charged move while game timer active");
+    // With switchTimerMs=0 the stale local animation lock must not block a legal swap.
+    ctx.game_switch_timer_ms = 0;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index == 0 && d.voluntary_swap && d.cooldown_ms == 0,
+          "switchTimerMs=0 allows voluntary swap despite local charge lock");
     // Cooldown after a recent swap blocks more swaps (no thrashing).
     ctx.last_charge_ms = 0;
     ctx.last_switch_ms = ctx.now_ms - 1000;
     d = decide(ctx, bench, 2, policy);
-    check(d.swap_index < 0 && d.cooldown_ms > 0, "swap cooldown blocks thrash");
+    check(d.swap_index < 0 && d.cooldown_ms > 0 &&
+          std::strcmp(d.why, "cooldown_active") == 0 &&
+          std::strcmp(d.block_detail, "swap_cooldown") == 0,
+          "swap cooldown blocks thrash with blockDetail=swap_cooldown");
     // Energy carryover: within 2 fast moves of a lethal charged attack, stay.
     ctx.last_switch_ms = 0;
     ctx.active_energy = 46;  // needs 14 more -> within 2 fast moves of 60
@@ -299,11 +310,45 @@ int main() {
     ctx.active_hp = 120;
     ctx.game_switch_timer_ms = 30000;
     d = decide(ctx, bench, 2, policy);
-    check(d.swap_index < 0 && d.cooldown_ms >= 30000 && std::strcmp(d.why, "game_switch_timer") == 0,
+    check(d.swap_index < 0 && d.cooldown_ms >= 30000 && std::strcmp(d.why, "cooldown_active") == 0 &&
+          std::strcmp(d.block_detail, "game_switch_timer") == 0,
           "game switch timer blocks normal swap");
     ctx.active_hp = 0;
     d = decide(ctx, bench, 2, policy);
     check(d.swap_index == 0 && std::strcmp(d.why, "fainted") == 0, "fainted active bypasses switch timer");
+
+    // blockDetail parity: winning branch always names its own blocker.
+    {
+        SwitchContext empty = ctx;
+        BenchMon dead[1];
+        dead[0].index = 1; dead[0].hp = 0; dead[0].max_hp = 150;
+        dead[0].type[0] = WATER; dead[0].known = true;
+        Decision none = decide(empty, dead, 1, policy);
+        check(none.swap_index < 0 && std::strcmp(none.why, "no_bench") == 0 &&
+              std::strcmp(none.block_detail, "no_surviving_bench") == 0,
+              "no_bench branch sets blockDetail=no_surviving_bench");
+        SwitchContext stay_ctx;
+        stay_ctx.active_type[0] = WATER; stay_ctx.active_type[1] = 0;
+        stay_ctx.active_attack = 240; stay_ctx.active_defense = 180;
+        stay_ctx.active_hp = 150; stay_ctx.active_max_hp = 150; stay_ctx.active_energy = 0;
+        stay_ctx.active_fast = move(WATER, 15, 10, 1.0, false);
+        stay_ctx.active_charged[0] = move(WATER, 120, 60, 2.4, true);
+        stay_ctx.foe_type[0] = FIRE; stay_ctx.foe_type[1] = 0;
+        stay_ctx.foe_attack = 120; stay_ctx.foe_defense = 100;
+        stay_ctx.foe_hp = 140; stay_ctx.foe_max_hp = 140;
+        stay_ctx.now_ms = 200000;
+        BenchMon weak[1];
+        weak[0].index = 1; weak[0].hp = 150; weak[0].max_hp = 150;
+        weak[0].type[0] = NORMAL; weak[0].type[1] = 0;
+        weak[0].attack = 20; weak[0].defense = 20;
+        weak[0].fast = move(NORMAL, 2, 2, 1.0, false);
+        weak[0].charged[0] = move(NORMAL, 5, 5, 3.0, true);
+        weak[0].known = true;
+        Decision stay = decide(stay_ctx, weak, 1, policy);
+        check(stay.swap_index < 0 && std::strcmp(stay.why, "delta_below_threshold") == 0 &&
+              std::strcmp(stay.block_detail, "matcher_stay") == 0,
+              "delta_below_threshold branch sets blockDetail=matcher_stay");
+    }
 
     if (failures) { std::printf("gbl_policy_test: %d failure(s)\n", failures); return 1; }
     std::printf("gbl_policy_test: OK\n");

@@ -195,6 +195,7 @@ def payload_assets(download=False):
     sources = art_receipt.get('license_sources', [])
     if len(sources) != len(names): raise RuntimeError('All five ART dependency licenses required')
     for name, source in zip(names, sources): assets['pgrazor/art-notices/' + name] = Path(source)
+    assets['pgrazor/team-leader.png'] = Path(build.team_leader_asset())
     for name, path in build.map_icon_assets().items(): assets['pgrazor/map-icons/' + name] = Path(path)
     for name, path in build.feed_icon_assets().items(): assets['pgrazor/feed-icons/pokemon/' + name] = Path(path)
     return assets

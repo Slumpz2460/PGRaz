@@ -50,7 +50,9 @@ final class SettingsPanel {
     private final LinearLayout panel, content, body, home, results;
     private final ScrollView bodyScroll;
     private TextView coords, speedReadout, homeStatus;
-    private View closeIcon, themeIcon, backIcon;
+    private View closeIcon, themeIcon, backIcon, footerRule;
+    private LinearLayout backGroup;
+    private TextView backLabel;
     private TextView title, versionLabel, discord;
     private SettingsUi.Dot homeDot;
     private LinearLayout updateRow;
@@ -365,7 +367,7 @@ final class SettingsPanel {
         for(int i=0;i<pages.size();i++)pages.get(i).setVisibility(i==index?View.VISIBLE:View.GONE);
         searchBar.setVisibility(index<0?View.VISIBLE:View.GONE);
         set(title,index<0?EncounterCounter.title():pageTitles.get(index));
-        backIcon.setVisibility(index<0?View.GONE:View.VISIBLE);
+        backGroup.setVisibility(index<0?View.GONE:View.VISIBLE);
         // The theme toggle and version make room for the longer page titles; theme is also under Display & Performance.
         themeIcon.setVisibility(index<0?View.VISIBLE:View.GONE);versionLabel.setVisibility(index<0&&!shortWindow?View.VISIBLE:View.GONE);
         final int y=index<0?homeScroll:0;bodyScroll.post(()->bodyScroll.scrollTo(0,y));
@@ -374,17 +376,25 @@ final class SettingsPanel {
     SettingsPanel(Activity activity, Host host) {
         this.activity = activity; this.host = host;
         android.content.res.Configuration config=activity.getResources().getConfiguration();
-        // Short windows (a phone in landscape) keep only the controls that navigate; version and
-        // the community footer move out of the way so the scrolling body keeps a usable viewport.
+        // Short windows (a phone in landscape) keep only the controls that navigate; the version
+        // label moves out of the header so the scrolling body keeps a usable viewport. The
+        // community link stays pinned in its own footer and the body keeps scroll clearance.
         shortWindow=config.screenHeightDp>0&&config.screenHeightDp<480;
         int gutter=dp(SettingsUi.gutter(activity));
         panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(gutter, dp(8), gutter, dp(12));
         panel.setBackgroundColor(Theme.bg());
         content = new LinearLayout(activity); content.setOrientation(LinearLayout.VERTICAL);
         panel.addView(content,new LinearLayout.LayoutParams(-1,-1));
-        // Full-screen settings header: back (on a category page), title, theme and close controls.
+        // Full-screen settings header: an in-place "< Back" drill-down control on category pages,
+        // then title, theme and close. No side-by-side flyout replaces the current page.
         LinearLayout header = new LinearLayout(activity); header.setOrientation(LinearLayout.HORIZONTAL); header.setGravity(Gravity.CENTER_VERTICAL); header.setMinimumHeight(dp(56));
-        backIcon = new BackIcon(activity); backIcon.setVisibility(View.GONE); header.addView(backIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        backGroup = new LinearLayout(activity); backGroup.setOrientation(LinearLayout.HORIZONTAL); backGroup.setGravity(Gravity.CENTER_VERTICAL); backGroup.setVisibility(View.GONE);
+        backIcon = new BackIcon(activity); backGroup.addView(backIcon, new LinearLayout.LayoutParams(dp(32), dp(48)));
+        backLabel = text("Back", (int)Theme.TYPE_META, accent()); backLabel.setTypeface(Theme.medium()); backLabel.setGravity(Gravity.CENTER_VERTICAL);
+        backLabel.setPadding(0, 0, dp(10), 0); backLabel.setClickable(true); backLabel.setFocusable(true); backLabel.setContentDescription("Back to all settings");
+        backLabel.setBackground(SettingsUi.pressable(activity)); backLabel.setOnClickListener(v -> open(-1));
+        backGroup.addView(backLabel, new LinearLayout.LayoutParams(-2, dp(48)));
+        header.addView(backGroup, new LinearLayout.LayoutParams(-2, dp(48)));
         backIcon.setOnClickListener(v -> open(-1));
         // Title and version stack so the title keeps its width on small phones.
         LinearLayout titles = new LinearLayout(activity); titles.setOrientation(LinearLayout.VERTICAL); titles.setGravity(Gravity.CENTER_VERTICAL);
@@ -432,16 +442,21 @@ final class SettingsPanel {
 
         body = new LinearLayout(activity); body.setOrientation(LinearLayout.VERTICAL);
         bodyScroll = new ScrollView(activity); bodyScroll.setFillViewport(false); bodyScroll.setVerticalScrollBarEnabled(false);
+        bodyScroll.setClipToPadding(false); bodyScroll.setPadding(0,0,0,dp(20));
         bodyScroll.addView(body, new ScrollView.LayoutParams(-1,-2));
         content.addView(bodyScroll, new LinearLayout.LayoutParams(-1,0,1));
 
+        // Dedicated pinned footer outside the scrolling body: the last card always scrolls fully
+        // clear above the link instead of sitting under a floating label.
+        LinearLayout footer = new LinearLayout(activity); footer.setOrientation(LinearLayout.VERTICAL); footer.setMinimumHeight(dp(48));
+        footerRule = new View(activity); footerRule.setBackgroundColor(Theme.border()); footer.addView(footerRule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
         discord = text("Join our Discord", (int)Theme.TYPE_META, accent());
-        discord.setGravity(Gravity.CENTER); discord.setMinimumHeight(dp(44)); discord.setPadding(dp(8),dp(8),dp(8),dp(8));
+        discord.setGravity(Gravity.CENTER); discord.setMinimumHeight(dp(44)); discord.setPadding(dp(8),dp(4),dp(8),dp(8));
         discord.setContentDescription("Join the PGRazor Discord community");
         discord.setClickable(true); discord.setFocusable(true);
         discord.setBackground(SettingsUi.pressable(activity));
-        content.addView(discord, new LinearLayout.LayoutParams(-1,-2));
-        if(shortWindow)discord.setVisibility(View.GONE);
+        footer.addView(discord, new LinearLayout.LayoutParams(-1,dp(44)));
+        content.addView(footer, new LinearLayout.LayoutParams(-1,-2));
         discord.setOnClickListener(v -> {
             try { activity.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://discord.gg/9QqfkDSQX3"))); }
             catch (android.content.ActivityNotFoundException unavailable) {
@@ -1041,6 +1056,7 @@ final class SettingsPanel {
         travel(tasks, "Auto Rocket", () -> AutoRocketDialog.show(activity));
         travel(tasks, "Auto Max", () -> AutoMaxDialog.show(activity));
         travel(tasks, "Auto Gym", () -> AutoGymDialog.show(activity));
+        launch(tasks, "Team Leader VNext Training", () -> TeamLeaderTrainDialog.show(activity));
         travel(tasks, "PokéStop Tour", () -> StampRallyDialog.show(activity));
         launch(tasks, "Remote Gym Feeding", () -> AutomationPanel.showRemoteFeed(activity));
         launch(tasks, "Send & Open Gifts", () -> GiftBatchDialog.show(activity));
@@ -1071,22 +1087,22 @@ final class SettingsPanel {
         acrylicSwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.acrylicUi())return; Control.setAcrylicUi(checked); host.applyTheme(); });
         uiScale=button("UI scale: "+Control.uiScalePercent()+"%");look.addView(uiScale);
         uiScale.setOnClickListener(v->{final int[] values={100,75,50,25};String[] labels={"100%","75%","50%","25%"};int selected=0;for(int i=0;i<values.length;i++)if(values[i]==Control.uiScalePercent())selected=i;
-            Theme.show(Theme.builder(dialogContext()).setTitle("Overlay scale").setSingleChoiceItems(labels,selected,(dialog,which)->{host.releaseJoystick(true);Control.setUiScalePercent(values[which]);host.refresh();dialog.dismiss();}).setNegativeButton("Cancel",null));});
+            SheetPicker.show(activity,"Overlay scale",labels,selected,which->{host.releaseJoystick(true);Control.setUiScalePercent(values[which]);host.refresh();});});
         quickMenuScale=button("R menu size: "+Control.quickMenuScalePercent()+"%");look.addView(quickMenuScale);
         quickMenuScale.setOnClickListener(v->{
             final int[] values={75,85,100,115,130};String[] labels={"75%","85%","100%","115%","130%"};
             int selected=2;for(int i=0;i<values.length;i++)if(values[i]==Control.quickMenuScalePercent())selected=i;
-            Theme.show(Theme.builder(dialogContext()).setTitle("R menu size").setSingleChoiceItems(labels,selected,(dialog,which)->{
-                Control.setQuickMenuScalePercent(values[which]);host.refresh();dialog.dismiss();
-            }).setNegativeButton("Cancel",null));
+            SheetPicker.show(activity,"R menu size",labels,selected,which->{
+                Control.setQuickMenuScalePercent(values[which]);host.refresh();
+            });
         });
         quickMenuOpacity=button("R menu opacity: "+Control.quickMenuOpacityPercent()+"%");look.addView(quickMenuOpacity);
         quickMenuOpacity.setOnClickListener(v->{
             final int[] values={50,60,70,80,90,100};String[] labels={"50%","60%","70%","80%","90%","100%"};
             int selected=5;for(int i=0;i<values.length;i++)if(values[i]==Control.quickMenuOpacityPercent())selected=i;
-            Theme.show(Theme.builder(dialogContext()).setTitle("R menu opacity").setSingleChoiceItems(labels,selected,(dialog,which)->{
-                Control.setQuickMenuOpacityPercent(values[which]);host.refresh();dialog.dismiss();
-            }).setNegativeButton("Cancel",null));
+            SheetPicker.show(activity,"R menu opacity",labels,selected,which->{
+                Control.setQuickMenuOpacityPercent(values[which]);host.refresh();
+            });
         });
         Button positions=button("Overlay positions");look.addView(positions);
         positions.setOnClickListener(v->host.overlayPositions());
@@ -1117,7 +1133,7 @@ final class SettingsPanel {
         caption(battery, "Turns the screen off after 5 s in your pocket. The game and automation keep running.");
 
         LinearLayout menu = group(page,"Quick menu entries");
-        caption(menu,"Check a shortcut to show it, drag the handle to reorder it, and expand a category. A red slash means the feature is off. Settings always stays at the bottom. Expand Account & display in the R menu to configure the HUD and its live stats.");
+        caption(menu,"Check a shortcut to show it, drag the handle to reorder it, and expand a section. A red slash means the feature is off. Settings always stays at the bottom. Expand Overlay in the R menu to configure the HUD and its live stats.");
         iconsOnlySwitch = switchRow(menu, "Icons only"); iconsOnlySwitch.setChecked(Control.quickMenuIconsOnly());
         iconsOnlySwitch.setOnCheckedChangeListener((v,checked) -> { if(checked==Control.quickMenuIconsOnly())return; Control.setQuickMenuIconsOnly(checked); host.refresh(); });
         addMenuRowLimit(menu);
@@ -1508,6 +1524,8 @@ final class SettingsPanel {
         if(homeDot!=null)homeDot.setColor(telemetryColor());
         for(MenuIcon icon:homeIcons)icon.invalidate();
         if(backIcon!=null)backIcon.invalidate();
+        if(backLabel!=null)backLabel.setTextColor(accent());
+        if(footerRule!=null)footerRule.setBackgroundColor(Theme.border());
         if(closeIcon!=null)closeIcon.invalidate();
         if(themeIcon!=null){themeIcon.setContentDescription(Control.darkTheme()?"Switch to light theme":"Switch to dark theme");themeIcon.invalidate();}
     }

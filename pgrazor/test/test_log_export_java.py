@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class LogExportJavaTests(unittest.TestCase):
     def test_bundle(self):
         sdk = android_sdk_path()
-        android = sdk / 'platforms' / os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36.1') / 'android.jar'
+        android = sdk / 'platforms' / os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36') / 'android.jar'
         json_sources = sorted((sdk / 'sources').glob('android-*/org/json'), reverse=True)
         if not json_sources or not android.is_file():
             self.skipTest('Android SDK platform and JSON sources are required')

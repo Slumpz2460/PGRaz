@@ -98,6 +98,12 @@ def main(argv=None):
                 extra_flags = ['-fexceptions', '-pthread']
                 included = {'batch_gbl_test':'batch_gbl.cpp','gbl_autopvp_test':'gbl_autopvp.cpp','gbl_jni_test':'gbl_jni.cpp'}[source.stem]
                 entry['included_source_sha256'] = native_build.sha256(root/'native'/included)
+            if source.stem == 'smart_battle_gen_test':
+                extra_flags = ['-pthread', '-I'+str(root/'native')]
+                entry['included_source_sha256'] = {name: native_build.sha256(root/'native/smart_battle_gen'/name)
+                                                   for name in ('smart_battle.cpp','pvp_predictor_cold.cpp',
+                                                                'smart_battle.hpp','pvp_predictor_cold.hpp',
+                                                                'offsets_pvp_predictor.hpp')}
             if source.stem == 'auto_throw_controller_test':
                 extra_flags = ['-fexceptions']
                 entry['included_source_sha256'] = native_build.sha256(root/'native/auto_throw_controller.inc')
@@ -203,7 +209,7 @@ def main(argv=None):
                 entry['dobby_sha256'] = native_build.sha256(dobby)
                 if source.stem == 'encounter_host_test':
                     dependencies = ('hook_engine.cpp', 'throws.cpp', 'auto_raid.cpp', 'map_catch.cpp', 'trade.cpp', 'incense_guard.cpp', 'gift_batch.cpp', 'friends.cpp', 'dailies.cpp', 'remote_gym.cpp', 'onboarding.cpp',
-                                    'gym_runtime.cpp', 'gym_automation.cpp', 'batch_evolution.cpp', 'batch_purify.cpp', 'batch_showcase.cpp', 'batch_gbl.cpp', 'gbl_autopvp.cpp', 'gbl_jni.cpp', 'pvp_rank.cpp', 'evolve_transfer.cpp',
+                                    'gym_runtime.cpp', 'gym_automation.cpp', 'batch_evolution.cpp', 'batch_purify.cpp', 'batch_showcase.cpp', 'batch_gbl.cpp', 'gbl_autopvp.cpp', 'gbl_jni.cpp', 'smart_battle_gen/smart_battle.cpp', 'pvp_rank.cpp', 'evolve_transfer.cpp',
                                     'buddy_emotion.cpp', 'profile_scroll.cpp', 'menu_visibility.cpp', 'vgp_controller.cpp', 'smart_catch.cpp',
                                     'smart_catch_binding.cpp', 'vgp_discovery.cpp', 'research.cpp', 'session_stats.cpp', 'scene_cache.cpp', 'route_gift.cpp', 'storage_iv.cpp',
                                     'ar_values.cpp', 'ar_throw.cpp', 'catch_chance.cpp', 'cutscene_skip.cpp', 'catch_presentation.cpp', 'rocket_swap.cpp', 'smart_battle.cpp', 'rocket_combat.cpp', 'heal.cpp', 'auto_boost.cpp', 'egg_preview.cpp', 'trainer_level.cpp', 'auto_rocket.cpp', 'auto_max.cpp', 'auto_gym.cpp', 'stamp_rally.cpp', 'radius_spin.cpp', 'shundo.cpp', 'shiny_scan.cpp', 'nearby_snapshot.cpp', 'battery.cpp', 'pokemon_dump.cpp', 'conceal_username.cpp', 'bulk_transfer.cpp', 'hatch_transfer.cpp')

@@ -22,6 +22,14 @@ def release_version(root):
         raise ValueError('Invalid PGRazor version')
     return 'v' + version.removeprefix('v')
 
+def team_leader_asset():
+    """Bundled Team Leader VNext Training icon at assets/team-leader.png."""
+    source = ROOT / 'assets/team-leader.png'
+    root = (ROOT / 'assets').resolve()
+    if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(root):
+        raise FileNotFoundError('assets/team-leader.png is missing')
+    return source
+
 def map_icon_assets():
     """Bundled POI marker PNGs plus the Pokemon name table for assets/pgrazor/map-icons.
 
@@ -58,8 +66,8 @@ def feed_icon_assets():
     return icons
 
 SDK = Path(os.environ.get('ANDROID_HOME', str(Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Android/Sdk')))
-TOOLS = SDK / 'build-tools' / os.environ.get('PGRAZOR_BUILD_TOOLS', '36.1.0')
-ANDROID = SDK / 'platforms' / os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36.1') / 'android.jar'
+TOOLS = SDK / 'build-tools' / os.environ.get('PGRAZOR_BUILD_TOOLS', '36.0.0')
+ANDROID = SDK / 'platforms' / os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36') / 'android.jar'
 BUILD = ROOT / 'build'
 
 def run(*args):
@@ -110,6 +118,12 @@ def main():
     run('java','-cp',BUILD/'tests','dev.pgrazor.FeedSpotsTest')
     run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/UpdateRules.java',ROOT/'test/UpdateRulesTest.java')
     run('java','-cp',BUILD/'tests','dev.pgrazor.UpdateRulesTest')
+    run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/TeamLeaderTrainPolicy.java',ROOT/'test/TeamLeaderTrainPolicyTest.java')
+    run('java','-cp',BUILD/'tests','dev.pgrazor.TeamLeaderTrainPolicyTest')
+    run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/UiText.java',ROOT/'test/UiTextTest.java')
+    run('java','-cp',BUILD/'tests','dev.pgrazor.UiTextTest')
+    run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/GblSessionGuard.java',ROOT/'src/dev/pgrazor/GblTeamOptions.java',ROOT/'test/GblSelectionTest.java')
+    run('java','-cp',BUILD/'tests','dev.pgrazor.GblSelectionTest')
     if args.test_only: return
     version = release_version(ROOT)
     # Fresh outputs prevent a failed compiler from silently reusing old classes.
@@ -132,6 +146,7 @@ def main():
         out.write(BUILD/'dex/classes.dex','classes.dex')
         for name,path in map_icon_assets().items(): out.write(path,'assets/pgrazor/map-icons/'+name)
         for name,path in feed_icon_assets().items(): out.write(path,'assets/pgrazor/feed-icons/pokemon/'+name)
+        out.write(team_leader_asset(),'assets/team-leader.png')
     run(TOOLS/'zipalign.exe','-f','4',unsigned,BUILD/'preview-aligned.apk')
     apk=BUILD/'pgrazor-preview.apk'
     run(TOOLS/'apksigner.bat','sign',*signing_args(),'--out',apk,BUILD/'preview-aligned.apk')

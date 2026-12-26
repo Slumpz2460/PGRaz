@@ -523,6 +523,9 @@ struct ShieldEvInput {
     bool bait_move = false;
     bool foe_move_prior = false; // incoming move is unobserved PRIOR, not OBSERVED
     double bait_ratio = 1.0; // per-match/species bait / nuke ratio
+    // AttackBoostsToBroadcast (+0x50) / AttackBoostBroadcastSerialWatermark (+0x64):
+    // a pending boost broadcast raises the incoming damage estimate before spending a shield.
+    bool boost_pending = false;
 };
 
 struct ShieldEvResult {
@@ -553,6 +556,7 @@ inline ShieldEvResult shield_ev(const ShieldEvInput &in) noexcept {
     if (out.hp_ratio > 1.0) out.hp_ratio = 1.0;
     out.damage = damage_estimate(double(in.incoming_power), in.attack, in.defense,
                                  in.incoming_type, in.attacker_types, in.defender_types);
+    if (in.boost_pending) out.damage *= 1.25;
     out.lethal = hp > 0.0 && out.damage >= hp;
     out.damage_fraction = hp > 0.0 ? out.damage / hp : (out.damage > 0.0 ? 2.0 : 0.0);
     if (out.damage_fraction < 0.0) out.damage_fraction = 0.0;

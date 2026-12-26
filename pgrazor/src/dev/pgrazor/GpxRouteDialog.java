@@ -133,9 +133,8 @@ public final class GpxRouteDialog {
             GpxRoute r = routes.get(i);
             names[i] = String.format(Locale.US, "%s\n%d stops", title(r.name, i), r.points().length);
         }
-        AlertDialog dialog = ChoiceList.attach(Theme.builder(Theme.wrap(activity)).setTitle("Choose a route (" + routes.size() + ")")
-            .setNegativeButton("Cancel", null).create(), names, which -> deliverImported(activity, routes.get(which), where, selection));
-        present(activity, dialog);
+        SheetPicker.show(activity, "Choose a route (" + routes.size() + ")", names, -1,
+            which -> deliverImported(activity, routes.get(which), where, selection));
     }
 
     private static void deliverImported(Activity activity, GpxRoute route, String where, Selection selection) {
@@ -244,17 +243,22 @@ public final class GpxRouteDialog {
         }
 
         private void showList(List<GpxStore.Entry> entries) {
-            AlertDialog.Builder builder = Theme.builder(Theme.wrap(activity))
-                .setTitle("Saved routes (" + entries.size() + ")").setNegativeButton("Close", null);
-            if (entries.isEmpty()) builder.setMessage("No saved routes yet. Import a GPX file, or save a route you build on the map.");
-            AlertDialog dialog = builder.create();
+            if (entries.isEmpty()) {
+                AlertDialog dialog = Theme.builder(Theme.wrap(activity))
+                    .setTitle("Saved routes (0)").setNegativeButton("Close", null)
+                    .setMessage("No saved routes yet. Import a GPX file, or save a route you build on the map.").create();
+                list.track(dialog, null);
+                present(activity, dialog);
+                return;
+            }
             String[] rows = new String[entries.size()];
             for (int i = 0; i < rows.length; i++) {
                 GpxStore.Entry e = entries.get(i);
                 rows[i] = String.format(Locale.US, "%s\n%d stops", e.name, e.count);
             }
-            list.track(dialog, entries.isEmpty() ? null : ChoiceList.attachScrollable(dialog, rows, which -> showEntry(entries.get(which))));
-            present(activity, dialog);
+            AlertDialog dialog = SheetPicker.show(activity, "Saved routes (" + entries.size() + ")", rows, -1,
+                which -> showEntry(entries.get(which)));
+            list.track(dialog, null);
         }
 
         private void showEntry(GpxStore.Entry entry) {

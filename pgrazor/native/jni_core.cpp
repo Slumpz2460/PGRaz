@@ -13,6 +13,8 @@
 #include "pgrazor_internal.h"
 #include "runtime_transport_jni.h"
 #include "gbl_jni.h"
+#include "team_leader_train_jni.h"
+#include "smart_battle_gen/smart_battle.hpp"
 #include "runtime_bootstrap.h"
 #include "runtime_host.h"
 
@@ -98,5 +100,9 @@ jint JNI_OnLoad(JavaVM *vm, void *) {
     env->DeleteLocalRef(clazz);
     if(pgrazor_register_runtime_transport(env)!=0)return JNI_ERR;
     if(pgrazor_register_gbl_jni(vm,env)!=0)return JNI_ERR;
+    // GblAutomationConfig bindings are best-effort: a missing config class must not
+    // invalidate the rest of the core registration.
+    (void)pgrazor_register_smart_battle_gen_jni(vm, env);
+    (void)pgrazor_register_team_leader_jni(vm, env);
     return JNI_VERSION_1_6;
 }

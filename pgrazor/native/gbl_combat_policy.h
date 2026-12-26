@@ -3,6 +3,7 @@
 // The live VNext loop fills these structs and acts on the answers; tests drive the
 // same functions without a game process. Every skip has a short, exact reason for
 // the PGRazorGBL action log.
+#include <cstdint>
 #include <string>
 
 namespace pgr_gbl_combat {
@@ -30,6 +31,14 @@ struct ChargeDecision {
     int wanted = 0;                 // 0 -> charge 1, 1 -> charge 2
     const char *reason = "energy";  // reason for a trigger or a skip
 };
+
+// A stuck input_blocked latch (no shield prompt, no fresh trace block) must not keep
+// suppressing a charged move at full energy. Called by the live tick after the grace window.
+inline bool should_clear_stale_input_block(bool input_blocked, bool shield_prompt,
+                                           bool trace_blocked, uint64_t blocked_ms,
+                                           uint64_t grace_ms) {
+    return input_blocked && !shield_prompt && !trace_blocked && blocked_ms >= grace_ms;
+}
 
 inline ChargeDecision decide_charge(const ChargeInput &in) {
     ChargeDecision out;

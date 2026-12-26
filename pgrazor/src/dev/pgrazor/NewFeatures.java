@@ -60,20 +60,20 @@ final class NewFeatures {
         private static final String WORD = "NEW";
         private final Paint chip = new Paint(Paint.ANTI_ALIAS_FLAG);
         private Paint label(Paint base) {
-            Paint p = new Paint(base); p.setTextSize(base.getTextSize() * 0.6f); p.setTypeface(Theme.medium());
-            p.setLetterSpacing(0.08f); p.setFakeBoldText(true); return p;
+            Paint p = new Paint(base); p.setTextSize(base.getTextSize() * 0.54f); p.setTypeface(Theme.medium());
+            p.setLetterSpacing(0.04f); p.setFakeBoldText(false); return p;
         }
         @Override public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
             Paint p = label(paint);
-            return Math.round(p.measureText(WORD) + p.getTextSize() * 1.2f);
+            return Math.round(p.measureText(WORD) + p.getTextSize() * 1.05f);
         }
         @Override public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
             Paint p = label(paint);
-            float w = p.measureText(WORD) + p.getTextSize() * 1.2f, h = p.getTextSize() * 1.55f;
+            float w = p.measureText(WORD) + p.getTextSize() * 1.05f, h = p.getTextSize() * 1.42f;
             Paint.FontMetrics m = paint.getFontMetrics();
             float mid = y + (m.ascent + m.descent) / 2f;
             RectF r = new RectF(x, mid - h / 2f, x + w, mid + h / 2f);
-            chip.setColor((Theme.accent() & 0x00ffffff) | 0x33000000);
+            chip.setColor((Theme.accent() & 0x00ffffff) | 0x26000000);
             c.drawRoundRect(r, h / 2f, h / 2f, chip);
             p.setColor(Theme.accent()); p.setTextAlign(Paint.Align.CENTER);
             Paint.FontMetrics lm = p.getFontMetrics();

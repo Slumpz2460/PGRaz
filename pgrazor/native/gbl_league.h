@@ -393,6 +393,7 @@ struct TeamCandidate {
     bool mega_capable = false;
     int cp = 0;
     int type[2] = {0, 0};
+    bool types_known = true;  // false when GameMaster type lookup failed: keep the box entry
     int species_rank = 0;  // PvPoke meta position (1 = best, 0 = unranked)
     int iv_rank = 0;       // IV stat-product rank 1..4096 (0 = unknown)
     int iv_attack = -1;    // IVs 0..15 (-1 = unknown)
@@ -443,9 +444,12 @@ inline bool eligible(const TeamCandidate &c, const LeagueInfo &league, const cha
         if (why) *why = reason;
         return false;
     };
-    if (league.banned_mask && ((type_bit(c.type[0]) | type_bit(c.type[1])) & league.banned_mask))
+    // Unknown types (type lookup failed) never drop a valid box entry from standard leagues;
+    // cup type masks still apply whenever the GameMaster types were read.
+    if (league.banned_mask && c.types_known &&
+        ((type_bit(c.type[0]) | type_bit(c.type[1])) & league.banned_mask))
         return reject("banned type");
-    if (league.allowed_mask) {
+    if (league.allowed_mask && c.types_known) {
         const uint32_t bits = type_bit(c.type[0]) | type_bit(c.type[1]);
         if ((bits & league.allowed_mask) == 0) return reject("type not allowed in cup");
     }
@@ -518,6 +522,22 @@ struct TeamPrefs {
     std::string preferred_name; // optional species/party name to prefer when eligible
     bool auto_pick = true;      // false: keep the game's current party and just confirm
 };
+
+// True when the user pinned the pre-made party (auto-pick off, a party slot, or a party
+// name). The runner then keeps the league and party already selected in the game and
+// only validates/confirms that party before queueing; it never rotates leagues or
+// re-opens the party picker.
+inline bool team_is_pinned(const TeamPrefs &prefs) {
+    return !prefs.auto_pick || (prefs.preferred_slot >= 1 && prefs.preferred_slot <= 3) ||
+           !prefs.preferred_name.empty();
+}
+
+inline const char *team_pin_reason(const TeamPrefs &prefs) {
+    if (!prefs.auto_pick) return "auto-pick off";
+    if (prefs.preferred_slot >= 1 && prefs.preferred_slot <= 3) return "party slot pinned";
+    if (!prefs.preferred_name.empty()) return "party name pinned";
+    return "auto";
+}
 
 struct TeamPick {
     int order[3] = {-1, -1, -1};
