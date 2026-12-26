@@ -5787,8 +5787,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     if (__android_log_print) {
                         __android_log_print(
                             4, "PGRazorGBL",
-                            "op=MatchEnd party_id=%d turns=%d swaps_ok=%d swaps_blocked=%d "
+                            "op=MatchEnd sessionToken=%llu party_id=%d turns=%d swaps_ok=%d swaps_blocked=%d "
                             "cmp_wins=%d shields_spent=%d pred_hits=%d pred_misses=%d outcome=%d",
+                            static_cast<unsigned long long>(token),
                             pid, turns, m.swaps_ok, m.swaps_blocked, cmp_wins,
                             shields_spent, pred_hits, pred_misses, completion_result);
                     }

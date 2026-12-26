@@ -61,6 +61,18 @@ public final class AutomationPanel {
             AutoMax.running(), () -> AutoMaxDialog.show(activity));
         task(ui, group, holder, recolor, "gym.png", false, "Auto Gym*", "Battles gyms in an area and places defenders",
             AutoGym.running(), () -> AutoGymDialog.show(activity));
+        task(ui, group, holder, recolor, "team-leader.png", false, "Team Leader VNext Training",
+            "Trains against Blanche, Candela or Spark through the VNext Team Leader RPC",
+            TeamLeaderTrain.running() || TeamLeaderTrain.paused(), () -> TeamLeaderTrainDialog.show(activity),
+            ctx -> {
+                try (java.io.InputStream in = activity.getAssets().open("team-leader.png")) {
+                    return BitmapFactory.decodeStream(in);
+                } catch (Exception missing) {
+                    try (java.io.InputStream fallback = PgAssets.open(ctx, "pgrazor/team-leader.png")) {
+                        return BitmapFactory.decodeStream(fallback);
+                    }
+                }
+            });
         category(ui, body, group, "Exploring", recolor);
         task(ui, group, holder, recolor, "auto-tour.png", false, "PokéStop Tour*", "Visits a GPX list of PokéStops to stamp or spin them",
             StampRally.running(), () -> StampRallyDialog.show(activity));
@@ -147,9 +159,16 @@ public final class AutomationPanel {
         group.clear();
     }
 
+    private interface IconLoader { Bitmap load(Context ui) throws Exception; }
+
     /** One task tile: icon, name, and a status line while it runs or is blocked; tapping opens its dialog. */
     private static void task(Context ui, java.util.List<View> group, AlertDialog[] holder, java.util.List<Runnable> recolor, String icon, boolean tint,
                              String label, String about, boolean running, Runnable open) {
+        task(ui, group, holder, recolor, icon, tint, label, about, running, open, null);
+    }
+
+    private static void task(Context ui, java.util.List<View> group, AlertDialog[] holder, java.util.List<Runnable> recolor, String icon, boolean tint,
+                             String label, String about, boolean running, Runnable open, IconLoader loader) {
         // A trailing * marks a task that walks or teleports: it is shown switched off while Location spoofing is off.
         final boolean travel = label.endsWith("*"); final String name = travel ? label.substring(0, label.length() - 1) : label;
         final boolean off = travel && !running && !Control.desiredEnabled();
@@ -159,8 +178,10 @@ public final class AutomationPanel {
         LinearLayout tile = new LinearLayout(ui); tile.setGravity(Gravity.CENTER);
         ImageView image = new ImageView(ui); image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         Bitmap bitmap = null;
-        try (java.io.InputStream in = PgAssets.open(ui, "pgrazor/map-icons/" + icon)) { bitmap = BitmapFactory.decodeStream(in); }
-        catch (Exception missing) { }
+        try {
+            if (loader != null) bitmap = loader.load(ui);
+            else try (java.io.InputStream in = PgAssets.open(ui, "pgrazor/map-icons/" + icon)) { bitmap = BitmapFactory.decodeStream(in); }
+        } catch (Exception missing) { }
         if (bitmap != null) {
             image.setImageBitmap(bitmap); tile.addView(image, new LinearLayout.LayoutParams(Theme.dp(ui, 28), Theme.dp(ui, 28)));
             if (tint) recolor.add(() -> image.setColorFilter(Theme.accent(), PorterDuff.Mode.SRC_IN));  // white art: theme accent
@@ -203,6 +224,7 @@ public final class AutomationPanel {
         else if (StampRally.running()) StampRallyDialog.show(activity);
         else if (BatchPurifySettings.enabled()) BatchPurifySettings.show(activity);
         else if (BatchShowcaseSettings.enabled()) BatchShowcaseSettings.show(activity);
+        else if (TeamLeaderTrain.running() || TeamLeaderTrain.paused()) TeamLeaderTrainDialog.show(activity);
         else if (OneShotAutomation.remoteFeedRunning()) showRemoteFeed(activity);
         else if (OneShotAutomation.overlayVisible()) showIncense(activity);  // a session, or the hold after one
         else show(activity);

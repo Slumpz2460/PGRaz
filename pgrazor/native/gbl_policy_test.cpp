@@ -275,7 +275,10 @@ int main() {
     ctx.last_charge_ms = 0;
     ctx.last_switch_ms = ctx.now_ms - 1000;
     d = decide(ctx, bench, 2, policy);
-    check(d.swap_index < 0 && d.cooldown_ms > 0, "swap cooldown blocks thrash");
+    check(d.swap_index < 0 && d.cooldown_ms > 0 &&
+          std::strcmp(d.why, "cooldown_active") == 0 &&
+          std::strcmp(d.block_detail, "swap_cooldown") == 0,
+          "swap cooldown blocks thrash with blockDetail=swap_cooldown");
     // Energy carryover: within 2 fast moves of a lethal charged attack, stay.
     ctx.last_switch_ms = 0;
     ctx.active_energy = 46;  // needs 14 more -> within 2 fast moves of 60
@@ -313,6 +316,39 @@ int main() {
     ctx.active_hp = 0;
     d = decide(ctx, bench, 2, policy);
     check(d.swap_index == 0 && std::strcmp(d.why, "fainted") == 0, "fainted active bypasses switch timer");
+
+    // blockDetail parity: winning branch always names its own blocker.
+    {
+        SwitchContext empty = ctx;
+        BenchMon dead[1];
+        dead[0].index = 1; dead[0].hp = 0; dead[0].max_hp = 150;
+        dead[0].type[0] = WATER; dead[0].known = true;
+        Decision none = decide(empty, dead, 1, policy);
+        check(none.swap_index < 0 && std::strcmp(none.why, "no_bench") == 0 &&
+              std::strcmp(none.block_detail, "no_surviving_bench") == 0,
+              "no_bench branch sets blockDetail=no_surviving_bench");
+        SwitchContext stay_ctx;
+        stay_ctx.active_type[0] = WATER; stay_ctx.active_type[1] = 0;
+        stay_ctx.active_attack = 240; stay_ctx.active_defense = 180;
+        stay_ctx.active_hp = 150; stay_ctx.active_max_hp = 150; stay_ctx.active_energy = 0;
+        stay_ctx.active_fast = move(WATER, 15, 10, 1.0, false);
+        stay_ctx.active_charged[0] = move(WATER, 120, 60, 2.4, true);
+        stay_ctx.foe_type[0] = FIRE; stay_ctx.foe_type[1] = 0;
+        stay_ctx.foe_attack = 120; stay_ctx.foe_defense = 100;
+        stay_ctx.foe_hp = 140; stay_ctx.foe_max_hp = 140;
+        stay_ctx.now_ms = 200000;
+        BenchMon weak[1];
+        weak[0].index = 1; weak[0].hp = 150; weak[0].max_hp = 150;
+        weak[0].type[0] = NORMAL; weak[0].type[1] = 0;
+        weak[0].attack = 20; weak[0].defense = 20;
+        weak[0].fast = move(NORMAL, 2, 2, 1.0, false);
+        weak[0].charged[0] = move(NORMAL, 5, 5, 3.0, true);
+        weak[0].known = true;
+        Decision stay = decide(stay_ctx, weak, 1, policy);
+        check(stay.swap_index < 0 && std::strcmp(stay.why, "delta_below_threshold") == 0 &&
+              std::strcmp(stay.block_detail, "matcher_stay") == 0,
+              "delta_below_threshold branch sets blockDetail=matcher_stay");
+    }
 
     if (failures) { std::printf("gbl_policy_test: %d failure(s)\n", failures); return 1; }
     std::printf("gbl_policy_test: OK\n");

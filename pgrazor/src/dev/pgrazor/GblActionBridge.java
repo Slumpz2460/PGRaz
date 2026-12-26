@@ -382,6 +382,10 @@ public final class GblActionBridge {
             return false;
         }
         loadPrefs(app);
+        if (TeamLeaderTrain.enabled() || TeamLeaderTrain.running() || TeamLeaderTrain.paused()) {
+            logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:team_leader_training_active");
+            return false;
+        }
         final int mode, day, set;
         final boolean shield, custom;
         final int customWins, accountLeagueTab, accountTeamSlot;

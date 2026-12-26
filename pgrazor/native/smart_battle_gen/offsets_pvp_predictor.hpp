@@ -79,6 +79,20 @@ namespace CombatVNextGestureHandler {
 constexpr uint64_t kGetSuppressFastAttackOnChargeButtonTap = 0x97AA35CULL;
 }  // namespace CombatVNextGestureHandler
 
+namespace CombatChallengeRpcService {
+// Niantic.Holoholo.Combat.Challenge.CombatChallengeRpcService (0.441.2 VNext Team Leader).
+constexpr uint64_t kOpenTeamLeaderVNextCombatSession = 0xABCEFC0ULL;  // slot 14
+constexpr uint64_t kCompleteTeamLeaderVNextCombatSession = 0xABCF0D0ULL;  // slot 15
+constexpr int kOpenTeamLeaderVNextCombatSessionSlot = 14;
+constexpr int kCompleteTeamLeaderVNextCombatSessionSlot = 15;
+}  // namespace CombatChallengeRpcService
+
+namespace CombatChallengeService {
+// CombatChallengeService.CompleteNpcBattle(string opponentId), fallback/reference (slot 32).
+constexpr uint64_t kCompleteNpcBattle = 0xABD3A8CULL;
+constexpr int kCompleteNpcBattleSlot = 32;
+}  // namespace CombatChallengeService
+
 namespace BattlePartyService {
 // BattlePartyService & CombatChallengeService (0.441.2).
 constexpr uint64_t kGetFirstBrokenCondition = 0xABC17E4ULL;
@@ -148,6 +162,9 @@ constexpr uint64_t kPartySubmitCombatChallengePokemonRva =
 constexpr uint64_t kPartyWaitForOpponentVNextRva = rva::BattlePartyService::kWaitForOpponentVNext;
 constexpr uint64_t kPartyGetEligibleCombatLeaguesRva = rva::BattlePartyService::kGetEligibleCombatLeagues;
 constexpr uint64_t kPartyVerifyEligibilityRva = rva::BattlePartyService::kVerifyEligibility;
+constexpr uint64_t kTeamLeaderOpenRva = rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession;
+constexpr uint64_t kTeamLeaderCompleteRva = rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession;
+constexpr uint64_t kCompleteNpcBattleRva = rva::CombatChallengeService::kCompleteNpcBattle;
 constexpr uint64_t kMoveGetMove2IsPurifiedExclusiveRva = rva::Move::kGetMove2IsPurifiedExclusive;
 constexpr uint64_t kUpdateRemainingActorResourceVisualsRva = rva::Visuals::kUpdateRemainingActorResourceVisuals;
 constexpr uint64_t kSetEnemyNameplateRva = rva::Visuals::kSetEnemyNameplate;
@@ -219,6 +236,26 @@ constexpr size_t kStatChanges = 0x60;
 constexpr size_t kTurn = 0x70;
 constexpr size_t kType = 0x78;
 }  // namespace BattleTurnAction
+
+// Team Leader VNext RPC protos (0.441.2, cold-path only).
+namespace StartTeamLeaderBattleProto {
+constexpr size_t kRoster = 0x10;         // RepeatedField<ulong>
+constexpr size_t kNpcTemplateId = 0x18;  // string
+}  // namespace StartTeamLeaderBattleProto
+
+namespace StartTeamLeaderBattleOutProto {
+constexpr size_t kResult = 0x10;          // StartTeamLeaderBattleOutProto.Types.Result
+constexpr size_t kPvpBattleDetail = 0x18; // PvpBattleDetail
+}  // namespace StartTeamLeaderBattleOutProto
+
+namespace CompleteTeamLeaderBattleProto {
+constexpr size_t kNpcTemplateId = 0x10;  // string
+}  // namespace CompleteTeamLeaderBattleProto
+
+namespace CompleteTeamLeaderBattleOutProto {
+constexpr size_t kResult = 0x10;         // CompleteTeamLeaderBattleOutProto.Types.Result
+constexpr size_t kBattleResults = 0x18;  // BattleResults
+}  // namespace CompleteTeamLeaderBattleOutProto
 
 // CombatMoveSettingsProto / CombatMoveBuffsProto (0.441.2, cold-path only).
 namespace CombatMoveSettingsProto {
@@ -312,6 +349,16 @@ static_assert(off::CombatMoveSettingsProto::kEnergyDelta == 0x2C, "move energy d
 static_assert(off::CombatMoveSettingsProto::kBuffs == 0x30, "move buffs must stay +0x30");
 static_assert(off::CombatMoveBuffsProto::kBuffActivationChance == 0x20,
               "buff activation chance must stay +0x20");
+static_assert(off::StartTeamLeaderBattleProto::kRoster == 0x10, "StartTeamLeaderBattleProto.Roster must stay +0x10");
+static_assert(off::StartTeamLeaderBattleProto::kNpcTemplateId == 0x18, "StartTeamLeaderBattleProto.NpcTemplateId must stay +0x18");
+static_assert(off::StartTeamLeaderBattleOutProto::kResult == 0x10, "StartTeamLeaderBattleOutProto.Result must stay +0x10");
+static_assert(off::StartTeamLeaderBattleOutProto::kPvpBattleDetail == 0x18, "StartTeamLeaderBattleOutProto.PvpBattleDetail must stay +0x18");
+static_assert(off::CompleteTeamLeaderBattleProto::kNpcTemplateId == 0x10, "CompleteTeamLeaderBattleProto.NpcTemplateId must stay +0x10");
+static_assert(off::CompleteTeamLeaderBattleOutProto::kResult == 0x10, "CompleteTeamLeaderBattleOutProto.Result must stay +0x10");
+static_assert(off::CompleteTeamLeaderBattleOutProto::kBattleResults == 0x18, "CompleteTeamLeaderBattleOutProto.BattleResults must stay +0x18");
+static_assert(rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSessionSlot == 14, "OpenTeamLeaderVNextCombatSession slot must stay 14");
+static_assert(rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSessionSlot == 15, "CompleteTeamLeaderVNextCombatSession slot must stay 15");
+static_assert(rva::CombatChallengeService::kCompleteNpcBattleSlot == 32, "CompleteNpcBattle slot must stay 32");
 static_assert(kRematchProtoRewardStatus == 0x14, "CombatRematchProto.RewardStatus must stay +0x14");
 static_assert(kRematchProtoCombatRematch == 0x30, "CombatRematchProto.CombatRematch must stay +0x30");
 static_assert(kCcbIsLocalPlayerRva == 0 && kCcbIsLocalPlayerOffset == 0,

@@ -2368,6 +2368,7 @@ int main() {
         captured_log.clear();
         pgr_gbl::tick(1, nullptr);  // battle end -> MatchEnd + CLAIM_REWARD
         assert(captured_log.find("op=MatchEnd") != std::string::npos);
+        assert(captured_log.find("sessionToken=") != std::string::npos);
         assert(captured_log.find("turns=7") != std::string::npos);
         assert(captured_log.find("cmp_wins=3") != std::string::npos);
         assert(captured_log.find("swaps_ok=2") != std::string::npos);
@@ -2460,6 +2461,7 @@ int main() {
         fake_host_stopping = true;
         pgr_gbl::tick(1, nullptr);  // MatchEnd summary
         assert(captured_log.find("op=MatchEnd") != std::string::npos);
+        assert(captured_log.find("sessionToken=") != std::string::npos);
         assert(captured_log.find("shields_spent=2") != std::string::npos);
         assert(all_log.find("op=ShieldEV") != std::string::npos);
         assert(all_log.find("shields=2") != std::string::npos);

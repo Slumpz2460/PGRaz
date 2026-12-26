@@ -73,6 +73,7 @@ static std::unordered_map<int, std::string> g_rocket_keys;
 #include "friends.h"
 #include "trade.h"
 #include "dailies.h"
+#include "team_leader_train.h"
 #include "auto_raid.h"
 #include "auto_rocket.h"
 #include "auto_max.h"
@@ -2919,6 +2920,8 @@ static int api_tick(uint64_t proven_tid) {
   PGR_LAP(lap,"trade");
     pgr_dailies_tick(os_tid, &g_md);
   PGR_LAP(lap,"dailies");
+    pgr_team_leader_tick(os_tid, &g_md);
+  PGR_LAP(lap,"team_leader");
     pgr_research_tick(os_tid, &g_md);
   PGR_LAP(lap,"research");
     pgr_session_stats_tick(os_tid, &g_md);

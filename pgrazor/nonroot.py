@@ -295,6 +295,7 @@ def package(source, *,research_runtime=False,panel_only=False,download=False,pre
                           'relinking':'Retain the recorded local ART build session and pinned source trees for LGPL relinking; debug objects are not APK assets.',
                           'runtime_validation':'UNTESTED'}
     # POI marker art loaded by the Java map via AssetManager at pgrazor/map-icons/<name>.
+    assets['assets/team-leader.png']=build.team_leader_asset()
     for icon_name,icon_path in build.map_icon_assets().items(): assets['assets/pgrazor/map-icons/'+icon_name]=icon_path
     for icon_name,icon_path in build.feed_icon_assets().items(): assets['assets/pgrazor/feed-icons/pokemon/'+icon_name]=icon_path
     certificates=[]

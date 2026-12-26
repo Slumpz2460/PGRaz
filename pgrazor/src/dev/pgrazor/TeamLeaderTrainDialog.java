@@ -1,0 +1,306 @@
+package dev.pgrazor;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * Team Leader VNext Training entry dialog, opened from the Battles group of the existing
+ * Automation tab. Uses programmatic views only (no res/values changes): START/END gravity,
+ * clipped rows and ellipsized labels. Loads assets/team-leader.png through the AssetManager
+ * for the Automation row icon.
+ */
+public final class TeamLeaderTrainDialog {
+    private TeamLeaderTrainDialog() {}
+
+    public static void show(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        final Context ui = Theme.wrap(activity);
+        LinearLayout body = new LinearLayout(ui);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int pad = Theme.dp(ui, 16);
+        body.setPadding(pad, pad, pad, pad);
+        body.setClipChildren(true);
+        body.setClipToPadding(true);
+
+        TextView description = label(ui, "Trains against a Team Leader through the VNext RPC: "
+                + "OpenTeamLeaderVNextCombatSession then CompleteTeamLeaderVNextCombatSession. "
+                + "Off by default; cannot run during a GBL/PvP match.");
+        description.setMaxLines(3);
+        description.setEllipsize(TextUtils.TruncateAt.END);
+        body.addView(description);
+
+        final boolean[] updating = {true};
+        final CheckBox enable = new CheckBox(ui);
+        enable.setText("Enable Team Leader VNext Training");
+        enable.setGravity(Gravity.START);
+        enable.setChecked(TeamLeaderTrain.enabled());
+        enable.setOnCheckedChangeListener((button, on) -> {
+            if (updating[0]) return;
+            if (!TeamLeaderTrain.setEnabled(on)) {
+                Toast.makeText(activity, TeamLeaderTrain.message(), Toast.LENGTH_SHORT).show();
+                updating[0] = true;
+                button.setChecked(TeamLeaderTrain.enabled());
+                updating[0] = false;
+            } else if (on) {
+                Toast.makeText(activity, "Team Leader training enabled", Toast.LENGTH_SHORT).show();
+            }
+        });
+        body.addView(enable);
+
+        final EditText targetInput = numberInput(ui);
+        targetInput.setText(String.valueOf(TeamLeaderTrain.target()));
+        body.addView(fieldRow(ui, label(ui, "Target battles"), targetInput));
+
+        LinearLayout presets = new LinearLayout(ui);
+        presets.setOrientation(LinearLayout.HORIZONTAL);
+        presets.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        presets.setClipChildren(true);
+        presets.setClipToPadding(true);
+        for (int i = 0; i < TeamLeaderTrainPolicy.PRESETS.length; i++) {
+            final int preset = TeamLeaderTrainPolicy.PRESETS[i];
+            Button button = new Button(ui);
+            button.setText(TeamLeaderTrainPolicy.PRESET_LABELS[i]);
+            button.setAllCaps(false);
+            button.setSingleLine(true);
+            button.setEllipsize(TextUtils.TruncateAt.END);
+            button.setGravity(Gravity.CENTER);
+            button.setOnClickListener(v -> {
+                targetInput.setText(String.valueOf(preset));
+                TeamLeaderTrain.setTarget(preset);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(Theme.dp(ui, 2), 0, Theme.dp(ui, 2), 0);
+            presets.addView(button, lp);
+        }
+        body.addView(presets);
+
+        TextView leaderLabel = label(ui, "Leader");
+        body.addView(leaderLabel);
+        final RadioGroup leaders = new RadioGroup(ui);
+        leaders.setOrientation(RadioGroup.HORIZONTAL);
+        leaders.setGravity(Gravity.START);
+        leaders.setClipChildren(true);
+        final RadioButton[] leaderButtons = new RadioButton[TeamLeaderTrainPolicy.LEADER_IDS.length];
+        int selected = 0;
+        final int currentLeader = TeamLeaderTrain.leaderId();
+        for (int i = 0; i < TeamLeaderTrainPolicy.LEADER_IDS.length; i++) {
+            final int id = TeamLeaderTrainPolicy.LEADER_IDS[i];
+            RadioButton choice = new RadioButton(ui);
+            choice.setId(i + 1);
+            choice.setText(TeamLeaderTrainPolicy.LEADER_NAMES[i] + " (" + id + ")");
+            choice.setSingleLine(true);
+            choice.setEllipsize(TextUtils.TruncateAt.END);
+            choice.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            leaders.addView(choice, new RadioGroup.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            leaderButtons[i] = choice;
+            if (id == currentLeader) selected = i;
+        }
+        leaders.check(leaderButtons[selected].getId());
+        leaders.setOnCheckedChangeListener((group, checkedId) -> {
+            if (checkedId >= 1 && checkedId <= TeamLeaderTrainPolicy.LEADER_IDS.length) {
+                TeamLeaderTrain.setLeader(TeamLeaderTrainPolicy.LEADER_IDS[checkedId - 1]);
+            }
+        });
+        body.addView(leaders);
+
+        final EditText overrideInput = textInput(ui);
+        overrideInput.setHint("Optional NpcTemplateId override (default 9/10/11)");
+        overrideInput.setText(TeamLeaderTrain.npcOverride());
+        body.addView(fieldRow(ui, label(ui, "NpcTemplateId"), overrideInput));
+
+        final EditText cooldownInput = numberInput(ui);
+        cooldownInput.setText(String.valueOf(TeamLeaderTrain.cooldownMs()));
+        body.addView(fieldRow(ui, label(ui, "Cooldown (ms)"), cooldownInput));
+
+        final EditText jitterInput = numberInput(ui);
+        jitterInput.setText(String.valueOf(TeamLeaderTrain.jitterMs()));
+        body.addView(fieldRow(ui, label(ui, "Jitter (ms)"), jitterInput));
+
+        final EditText thresholdInput = numberInput(ui);
+        thresholdInput.setText(String.valueOf(TeamLeaderTrain.pauseThreshold()));
+        body.addView(fieldRow(ui, label(ui, "Pause after N errors"), thresholdInput));
+
+        Runnable applyFields = () -> {
+            if (updating[0]) return;
+            applyNumber(targetInput, 0);
+            applyNumber(cooldownInput, 1);
+            applyNumber(jitterInput, 2);
+            applyNumber(thresholdInput, 3);
+            TeamLeaderTrain.setNpcOverride(overrideInput.getText().toString());
+        };
+        TextWatcher watcher = new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) { applyFields.run(); }
+        };
+        targetInput.addTextChangedListener(watcher);
+        overrideInput.addTextChangedListener(watcher);
+        cooldownInput.addTextChangedListener(watcher);
+        jitterInput.addTextChangedListener(watcher);
+        thresholdInput.addTextChangedListener(watcher);
+
+        LinearLayout actions = new LinearLayout(ui);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        actions.setClipChildren(true);
+        final Button start = actionButton(ui, "Start");
+        final Button stop = actionButton(ui, "Stop");
+        final Button reset = actionButton(ui, "Reset");
+        actions.addView(start);
+        actions.addView(stop);
+        actions.addView(reset);
+        body.addView(actions);
+
+        final TextView status = label(ui, TeamLeaderTrain.statusLine());
+        status.setMaxLines(2);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setGravity(Gravity.START);
+        body.addView(status);
+
+        ScrollView scroll = new ScrollView(ui);
+        scroll.setFillViewport(true);
+        scroll.setClipChildren(true);
+        scroll.addView(body);
+        AlertDialog dialog = Theme.builder(ui).setTitle("Team Leader VNext Training").setView(scroll)
+                .setPositiveButton("Close", null).create();
+        Handler handler = new Handler(Looper.getMainLooper());
+        Runnable refresh = new Runnable() {
+            public void run() {
+                if (!dialog.isShowing()) return;
+                boolean running = TeamLeaderTrain.running();
+                boolean paused = TeamLeaderTrain.paused();
+                updating[0] = true;
+                enable.setChecked(TeamLeaderTrain.enabled());
+                updating[0] = false;
+                boolean editable = !running && !paused;
+                targetInput.setEnabled(editable);
+                overrideInput.setEnabled(editable);
+                cooldownInput.setEnabled(editable);
+                jitterInput.setEnabled(editable);
+                thresholdInput.setEnabled(editable);
+                leaders.setEnabled(editable);
+                for (RadioButton choice : leaderButtons) choice.setEnabled(editable);
+                if (presets.getChildCount() > 0) for (int i = 0; i < presets.getChildCount(); i++) presets.getChildAt(i).setEnabled(editable);
+                start.setEnabled(TeamLeaderTrain.enabled() && editable);
+                stop.setEnabled(running);
+                reset.setEnabled(TeamLeaderTrain.enabled() || running || paused || TeamLeaderTrain.completed() > 0);
+                status.setText(TeamLeaderTrain.statusLine());
+                handler.postDelayed(this, 250L);
+            }
+        };
+        start.setOnClickListener(v -> {
+            applyFields.run();
+            if (TeamLeaderTrain.start()) {
+                Toast.makeText(activity, "Team Leader training started", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(activity, TeamLeaderTrain.message(), Toast.LENGTH_SHORT).show();
+            }
+            refresh.run();
+        });
+        stop.setOnClickListener(v -> { TeamLeaderTrain.stop(); refresh.run(); });
+        reset.setOnClickListener(v -> {
+            properResetFields(targetInput, overrideInput, cooldownInput, jitterInput, thresholdInput,
+                    leaderButtons, leaders);
+            TeamLeaderTrain.reset();
+            refresh.run();
+        });
+        DialogLifecycle.bind(activity, dialog, () -> handler.removeCallbacks(refresh));
+        dialog.setOnShowListener(d -> {
+            Theme.style(body);
+            Theme.chrome(dialog);
+            handler.post(refresh);
+        });
+        dialog.show();
+    }
+
+    private static void properResetFields(EditText target, EditText override, EditText cooldown,
+                                           EditText jitter, EditText threshold, RadioButton[] leaders,
+                                           RadioGroup group) {
+        target.setText(String.valueOf(TeamLeaderTrainPolicy.DEFAULT_TARGET));
+        override.setText("");
+        cooldown.setText(String.valueOf(TeamLeaderTrainPolicy.DEFAULT_COOLDOWN_MS));
+        jitter.setText(String.valueOf(TeamLeaderTrainPolicy.DEFAULT_JITTER_MS));
+        threshold.setText(String.valueOf(TeamLeaderTrainPolicy.DEFAULT_PAUSE_THRESHOLD));
+        if (leaders.length > 0) group.check(leaders[0].getId());
+    }
+
+    private static void applyNumber(EditText field, int kind) {
+        String raw = field.getText().toString().trim();
+        if (raw.isEmpty()) {
+            field.setError(kind == 0 ? "Enter a target" : "Enter a number");
+            return;
+        }
+        try {
+            int value = Integer.parseInt(raw);
+            if (kind == 0) TeamLeaderTrain.setTarget(value);
+            else if (kind == 1) TeamLeaderTrain.setCooldownMs(value);
+            else if (kind == 2) TeamLeaderTrain.setJitterMs(value);
+            else TeamLeaderTrain.setPauseThreshold(value);
+            field.setError(null);
+        } catch (NumberFormatException bad) {
+            field.setError("Enter a number");
+        }
+    }
+
+    private static TextView label(Context ui, String text) {
+        TextView view = new TextView(ui);
+        view.setText(text);
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        return view;
+    }
+
+    private static EditText numberInput(Context ui) {
+        EditText input = textInput(ui);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        return input;
+    }
+
+    private static EditText textInput(Context ui) {
+        EditText input = new EditText(ui);
+        input.setSingleLine(true);
+        input.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        input.setEllipsize(TextUtils.TruncateAt.END);
+        return input;
+    }
+
+    private static LinearLayout fieldRow(Context ui, TextView label, View field) {
+        LinearLayout row = new LinearLayout(ui);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(true);
+        row.setClipToPadding(true);
+        row.addView(label, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(field, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private static Button actionButton(Context ui, String text) {
+        Button button = new Button(ui);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setGravity(Gravity.CENTER);
+        return button;
+    }
+}
