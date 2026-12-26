@@ -54,6 +54,10 @@ extern "C" bool pgraz_sbg_combat_state_stuck(uint64_t, int32_t *) __attribute__(
 extern "C" void pgraz_sbg_clear_wait_opponent() __attribute__((weak));
 extern "C" bool pgraz_sbg_foe_predictor_read(void *, int) __attribute__((weak));
 extern "C" void pgraz_sbg_foe_predictor_reset() __attribute__((weak));
+extern "C" void pgraz_sbg_foe_predictor_reset_candidates() __attribute__((weak));
+extern "C" bool pgraz_sbg_read_match_ledger(void *, int) __attribute__((weak));
+extern "C" void pgraz_sbg_match_ledger_reset() __attribute__((weak));
+extern "C" void pgraz_sbg_match_ledger_note(int32_t, int32_t) __attribute__((weak));
 extern "C" void pgraz_sbg_foe_predictor_observe(int32_t, int32_t, int32_t, int32_t, int32_t)
     __attribute__((weak));
 extern "C" bool pgraz_sbg_foe_predictor_set_candidate(int, int32_t, int32_t, int32_t, int32_t, int32_t)
@@ -193,8 +197,12 @@ struct MatchState {
     int swaps_blocked = 0;
     int cmp_wins = 0;
     int shields_spent = 0;
+    int shields_start = 0;       // max shield count observed for this match
     int last_turn_seen = 0;
     bool summary_logged = false;
+    // Set after QUIT_MATCH is dispatched or battle_over/EndCombatBattle ends the match:
+    // stop op=Switch/STAY/Decision logging ticks while the post-match screen settles.
+    bool post_match_silence = false;
     const char *last_swap_block = "";
     uint64_t last_swap_block_ms = 0;
     // POD foe predictor snapshot for this frame (read from smart_battle_gen).
@@ -308,6 +316,38 @@ void reconcile_swap_state_locked(MatchState &m, const Telemetry &t, uint64_t now
     if (cur_dex > 0) m.last_active_dex = cur_dex;
 }
 
+// Reconciles the two shield sources (BattleActorState.get_RemainingCombatShields 0x964F350
+// and BattlePokemonState.CurrentShields +0x6C) with the per-match shields_spent ledger.
+// The max observed count at match start minus shields_spent is the remaining count, so a
+// stale 0 from one source cannot make ShieldEV log shields=0 while MatchEnd reports
+// shields_spent>0 (or vice versa). Zero allocation, owner thread only.
+void reconcile_shields_locked(Telemetry &t, MatchState &m) noexcept {
+    if (!t.valid) return;
+    int observed = -1;
+    if (t.remaining_shields >= 0) observed = t.remaining_shields;
+    if (t.current_shields >= 0 && (observed < 0 || t.current_shields > observed))
+        observed = t.current_shields;
+    if (t.shields >= 0 && (observed < 0 || t.shields > observed)) observed = t.shields;
+    if (observed > m.shields_start) m.shields_start = observed;
+    int effective = observed;
+    if (m.shields_start > 0) {
+        if (m.shields_spent < 0) m.shields_spent = 0;
+        if (m.shields_spent > m.shields_start) m.shields_spent = m.shields_start;
+        if (m.shields_spent > 0) {
+            // The per-match spend ledger gives the remaining count, so a stale 0 or
+            // stale high count from one shield source cannot contradict MatchEnd.
+            effective = m.shields_start - m.shields_spent;
+        } else if (effective < 0) {
+            effective = m.shields_start;
+        }
+    } else if (effective < 0) {
+        return;
+    }
+    t.shields = effective;
+    t.remaining_shields = effective;
+    t.current_shields = effective;
+}
+
 std::mutex g_mu;
 Mode g_mode = Mode::OFF;
 uint64_t g_token = 0;
@@ -319,6 +359,10 @@ MatchState g_match{};
 Telemetry g_last_telemetry{};
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_in_callback{false};
+// Latched after a match ends until no combat signal remains or a new EnterState fires,
+// so lingering results-screen combat flags cannot re-latch a fake match and log STAY loops.
+std::atomic<bool> g_post_match_hold{false};
+uint64_t g_post_match_hold_enter_ms = 0;
 std::vector<std::pair<Action, uint64_t>> g_matches_ended;
 std::string g_last_guard;
 uint64_t g_last_guard_ms = 0;
@@ -494,11 +538,13 @@ Telemetry telemetry_from_dobby_snapshot(const pgr_sbg::CombatSnapshot &snap) noe
     t.hp = me->current_health;
     t.max_hp = me->max_health;
     t.energy = me->current_energy;
-    t.shields = me->current_shields >= 0 ? me->current_shields : me->remaining_shields;
+    // Actor-level get_RemainingCombatShields (0x964F350) is authoritative; +0x6C is the
+    // fallback when the actor count is unavailable.
+    t.shields = me->remaining_shields >= 0 ? me->remaining_shields : me->current_shields;
     t.foe_hp = foe->current_health;
     t.foe_max_hp = foe->max_health;
     t.foe_energy = foe->current_energy;
-    t.foe_shields = foe->current_shields >= 0 ? foe->current_shields : foe->remaining_shields;
+    t.foe_shields = foe->remaining_shields >= 0 ? foe->remaining_shields : foe->current_shields;
     t.active_dex = me->species_id;
     t.foe_dex = foe->species_id;
     t.active_type[0] = me->type[0] > 0 ? me->type[0] : 0;
@@ -702,7 +748,8 @@ void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
                   "op=Switch mode=%d(%s) sessionToken=%llu decision=%s why=%s swap_score=%.2f "
                   "active_score=%.2f delta=%.2f foe_types=%d/%d cooldown_ms=%llu "
                   "switchTimerMs=%d fastPhase=%d postCharge=%d forceSwap=%d banked=%d voluntary=%d "
-                  "gestureDisabled=%d swapKind=%d blockDetail=%s active_dex=%d foe_dex=%d hp=%d/%d bench=%d action=%s",
+                  "gestureDisabled=%d swapKind=%d blockDetail=%s active_dex=%d foe_dex=%d hp=%d/%d "
+                  "bench=%d turn=%d swapAvailTurn=%d action=%s",
                   int(mode), mode_name(mode), static_cast<unsigned long long>(token), name, why,
                   decision.swap_score, decision.active_score, decision.net_delta,
                   decision.foe_types[0], decision.foe_types[1],
@@ -714,7 +761,8 @@ void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
                   int(decision.swap_kind),
                   decision.block_detail && decision.block_detail[0] ? decision.block_detail : "none",
                   telemetry.active_dex, telemetry.foe_dex, telemetry.hp, telemetry.max_hp,
-                  telemetry.bench_count, action ? action : "NONE");
+                  telemetry.bench_count, telemetry.current_turn, telemetry.swap_available_turn,
+                  action ? action : "NONE");
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
 
@@ -722,7 +770,7 @@ void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
 // and decision. Emitted on every shield evaluation (including blocked/skipped decisions).
 void log_shield_ev_locked(const pgr_gbl_predict::ShieldEvResult &ev, const Telemetry &telemetry,
                           double bait_ratio, const char *decision, const char *move_source,
-                          Mode mode, uint64_t token) {
+                          int shields_spent, Mode mode, uint64_t token) {
     if (!__android_log_print) return;
     const uint64_t now = clock_ms();
     const std::string key = std::string("shield_ev:") + (decision ? decision : "?") + ":" +
@@ -738,11 +786,12 @@ void log_shield_ev_locked(const pgr_gbl_predict::ShieldEvResult &ev, const Telem
     char line[512];
     std::snprintf(line, sizeof(line),
                   "op=ShieldEV mode=%d(%s) sessionToken=%llu decision=%s shield_ev=%.2f "
-                  "ko_prob=%.2f bait_ratio=%.2f shields=%d foe_shields=%d move_source=%s prior=%d "
-                  "symmetry_penalty=%.2f",
+                  "ko_prob=%.2f bait_ratio=%.2f shields=%d foe_shields=%d shields_spent=%d "
+                  "move_source=%s prior=%d symmetry_penalty=%.2f",
                   int(mode), mode_name(mode), static_cast<unsigned long long>(token),
                   decision ? decision : "skip", ev.net_ev, ev.ko_prob, bait_ratio,
-                  telemetry.shields, telemetry.foe_shields, move_source ? move_source : "unknown",
+                  telemetry.shields, telemetry.foe_shields, shields_spent,
+                  move_source ? move_source : "unknown",
                   ev.symmetry_penalty > 0.0 ? 1 : 0, ev.symmetry_penalty);
     __android_log_print(4, "PGRazorGBL", "%s", line);
 }
@@ -751,6 +800,8 @@ void clear_pressed_charge();
 
 void clear_match_locked() {
     g_match = MatchState{};
+    g_post_match_hold.store(false, std::memory_order_release);
+    g_post_match_hold_enter_ms = 0;
     g_matches_ended.clear();
     clear_observed_foe_moves_locked();
     clear_pressed_charge();
@@ -5323,6 +5374,16 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         if (combat_trace.party_id > 0 && telemetry.party_id <= 0)
             telemetry.party_id = combat_trace.party_id;
         if (combat_trace.cinematic_until_ms > now) telemetry.cinematic_watermark = 1;
+        // Dobby-observed battle turn (BattleTurnAction.Turn +0x70), swap-available turn
+        // (BattleActorState +0x78) and shield sources (0x964F350 / +0x6C).
+        if (combat_trace.current_turn > telemetry.current_turn)
+            telemetry.current_turn = combat_trace.current_turn;
+        if (combat_trace.swap_available_turn > 0)
+            telemetry.swap_available_turn = combat_trace.swap_available_turn;
+        if (telemetry.remaining_shields < 0 && combat_trace.remaining_shields >= 0)
+            telemetry.remaining_shields = combat_trace.remaining_shields;
+        if (telemetry.current_shields < 0 && combat_trace.current_shields >= 0)
+            telemetry.current_shields = combat_trace.current_shields;
     }
     if (telemetry.valid && telemetry.overfarm_cap <= 0) telemetry.overfarm_cap = kOverfarmCapEnergy;
 
@@ -5413,7 +5474,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 MatchState &m = g_match;
                 m.charge_check = false;
                 if (evaluated && still) m.charge_ms = now > kFastTapPauseMs ? now - kFastTapPauseMs : 0;
-                if (__android_log_print) {
+                if (__android_log_print && !m.post_match_silence) {
                     const char *detail = evaluated ? (still ? "still_charged_retry" : "energy_spent")
                                                    : "display_unavailable";
                     log_decision_locked("CHARGE_CHECK", telemetry.energy,
@@ -5452,6 +5513,15 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             return;
         }
         MatchState &m = g_match;
+        // ShieldEV / MatchEnd shield reconciliation happens before any decision or log.
+        reconcile_shields_locked(telemetry, m);
+        if (m.active && have_trace && combat_trace.current_turn > m.turns)
+            m.turns = combat_trace.current_turn;
+        if (m.active && telemetry.party_id <= 0 && have_trace && combat_trace.party_id > 0)
+            telemetry.party_id = combat_trace.party_id;
+        // Keep the persistent POD match ledger current before EndCombatBattle/ExitState.
+        if (m.active && pgraz_sbg_match_ledger_note)
+            pgraz_sbg_match_ledger_note(m.turns, m.cmp_wins);
         // Read-only move counting and overfarm headroom for the matchup card/hints. These
         // fields are logged/rendered only; they never feed choose_action or tank decisions.
         if (m.active && telemetry.valid) {
@@ -5495,39 +5565,58 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             diag_only = true;
         }
         if (!m.active) {
-            // A stopped/failed combat host from another feature is bypassed only while no
-            // live battle is visible; a brief host flicker must not trap AutoWin pre-battle
-            // when telemetry.combat_active or the battle UI is already active.
-            if (!combat || ((host_stopping || host_failed) && !live_battle)) {
+            const bool post_hold = g_post_match_hold.load(std::memory_order_acquire);
+            const bool new_enter = post_hold && have_trace && combat_trace.state_enter_ms &&
+                combat_trace.state_enter_ms != g_post_match_hold_enter_ms;
+            if (post_hold && new_enter) {
+                // A fresh CombatVNextBattleState.EnterState proves a new match started.
+                g_post_match_hold.store(false, std::memory_order_release);
+                g_post_match_hold_enter_ms = 0;
+            } else if (post_hold && combat) {
+                // Lingering post-match/results-screen combat signals: stay silent instead
+                // of latching a fake match and looping Decision/STAY ticks.
                 awaiting_combat = true;
-                drive_ui = true;
-                if (host_stopping) {
-                    log_guard_locked("guard:combat_host_stopping:bypass_prebattle", active_mode, token);
-                } else if (host_failed) {
-                    log_guard_locked("guard:combat_host_failed:bypass_prebattle", active_mode, token);
-                }
-                if (state_stuck) {
-                    if (pgraz_sbg_clear_wait_opponent) pgraz_sbg_clear_wait_opponent();
-                    log_guard_locked(stuck_state == 1
-                                         ? "guard:watchdog_WaitForOpponentVNext_stuck"
-                                         : "guard:watchdog_CombatVNextBattleState_stuck",
-                                     active_mode, token);
-                }
-                g_busy.store(false, std::memory_order_release);
             } else {
-                if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
-                    log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
-                    clear_guard_state_locked();
+                if (post_hold) {
+                    g_post_match_hold.store(false, std::memory_order_release);
+                    g_post_match_hold_enter_ms = 0;
                 }
-                clear_observed_foe_moves_locked();
-                m = MatchState{};
-                m.active = true;
-                m.started = now;
-                m.last_combat = now;
-                m.pod_bait_x100 = 100;
-                started_match = true;
-                if (pgraz_sbg_foe_predictor_reset) pgraz_sbg_foe_predictor_reset();
-                g_busy.store(true, std::memory_order_release);
+                // A stopped/failed combat host from another feature is bypassed only while no
+                // live battle is visible; a brief host flicker must not trap AutoWin pre-battle
+                // when telemetry.combat_active or the battle UI is already active.
+                if (!combat || ((host_stopping || host_failed) && !live_battle)) {
+                    awaiting_combat = true;
+                    drive_ui = true;
+                    if (host_stopping) {
+                        log_guard_locked("guard:combat_host_stopping:bypass_prebattle", active_mode, token);
+                    } else if (host_failed) {
+                        log_guard_locked("guard:combat_host_failed:bypass_prebattle", active_mode, token);
+                    }
+                    if (state_stuck) {
+                        if (pgraz_sbg_clear_wait_opponent) pgraz_sbg_clear_wait_opponent();
+                        log_guard_locked(stuck_state == 1
+                                             ? "guard:watchdog_WaitForOpponentVNext_stuck"
+                                             : "guard:watchdog_CombatVNextBattleState_stuck",
+                                         active_mode, token);
+                    }
+                    g_busy.store(false, std::memory_order_release);
+                } else {
+                    if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
+                        log_entry("CombatStart", active_mode, token, "combat_guard_cleared", busy_flags_locked());
+                        clear_guard_state_locked();
+                    }
+                    clear_observed_foe_moves_locked();
+                    m = MatchState{};
+                    m.active = true;
+                    m.started = now;
+                    m.last_combat = now;
+                    m.pod_bait_x100 = 100;
+                    started_match = true;
+                    reconcile_shields_locked(telemetry, m);
+                    if (pgraz_sbg_foe_predictor_reset) pgraz_sbg_foe_predictor_reset();
+                    if (pgraz_sbg_match_ledger_reset) pgraz_sbg_match_ledger_reset();
+                    g_busy.store(true, std::memory_order_release);
+                }
             }
         }
         if (!awaiting_combat) {
@@ -5552,7 +5641,11 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (pgraz_sbg_foe_predictor_set_candidate && telemetry.foe_dex > 0) {
                 if (m.pod_candidate_dex != telemetry.foe_dex) {
                     m.pod_candidate_dex = telemetry.foe_dex;
-                    if (pgraz_sbg_foe_predictor_reset) pgraz_sbg_foe_predictor_reset();
+                    // Keep this match's pred_hits/pred_misses while swapping the candidate set.
+                    if (pgraz_sbg_foe_predictor_reset_candidates)
+                        pgraz_sbg_foe_predictor_reset_candidates();
+                    else if (pgraz_sbg_foe_predictor_reset)
+                        pgraz_sbg_foe_predictor_reset();
                     int slot = 0;
                     for (int i = 0; i < 2 && slot < 4; ++i) {
                         if (telemetry.foe_charge_power[i] <= 0 &&
@@ -5642,8 +5735,12 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                         telemetry.current_turn);
                 }
             }
-        } else if (battle_over || timed_out) {
+        } else if (battle_over || timed_out || m.ended) {
             m.ended = true;
+            m.post_match_silence = true;
+            // Hold off re-latching post-match/results-screen combat signals as a new match.
+            g_post_match_hold.store(true, std::memory_order_release);
+            g_post_match_hold_enter_ms = have_trace ? combat_trace.state_enter_ms : 0;
             if (!m.reported) {
                 m.reported = true;
                 report = true;
@@ -5656,7 +5753,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                         : (completion_result == 0 ? 0.0 : 0.5);
                     m.predictor.note_result(telemetry.foe_dex, outcome);
                 }
-                // ONE compact match-end summary at Complete/EndCombatBattle.
+                // ONE compact match-end summary at Complete/EndCombatBattle. The persistent
+                // POD ledger was finalized by the lifecycle hook before the predictor reset,
+                // so party_id, turns, cmp_wins, pred_hits and pred_misses stay populated.
                 if (!m.summary_logged) {
                     m.summary_logged = true;
                     pgr_sbg::FoeMovePredictor fp{};
@@ -5666,14 +5765,32 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                         pred_hits = fp.pred_hits;
                         pred_misses = fp.pred_misses;
                     }
-                    const int pid = telemetry.party_id > 0 ? telemetry.party_id : snap.party_id;
+                    pgr_sbg::MatchLedger ledger{};
+                    const bool have_ledger = pgraz_sbg_read_match_ledger &&
+                        pgraz_sbg_read_match_ledger(&ledger, int(sizeof(ledger)));
+                    if (have_ledger) {
+                        if (ledger.pred_hits > pred_hits) pred_hits = ledger.pred_hits;
+                        if (ledger.pred_misses > pred_misses) pred_misses = ledger.pred_misses;
+                    }
+                    int turns = m.turns;
+                    if (have_trace && combat_trace.current_turn > turns)
+                        turns = combat_trace.current_turn;
+                    if (have_ledger && ledger.turns > turns) turns = ledger.turns;
+                    int cmp_wins = m.cmp_wins;
+                    if (have_ledger && ledger.cmp_wins > cmp_wins) cmp_wins = ledger.cmp_wins;
+                    int pid = telemetry.party_id > 0 ? telemetry.party_id : snap.party_id;
+                    if (pid <= 0 && have_trace) pid = combat_trace.party_id;
+                    if (pid <= 0 && have_ledger) pid = ledger.party_id;
+                    const int shields_spent =
+                        m.shields_start > 0 && m.shields_spent > m.shields_start
+                            ? m.shields_start : m.shields_spent;
                     if (__android_log_print) {
                         __android_log_print(
                             4, "PGRazorGBL",
                             "op=MatchEnd party_id=%d turns=%d swaps_ok=%d swaps_blocked=%d "
                             "cmp_wins=%d shields_spent=%d pred_hits=%d pred_misses=%d outcome=%d",
-                            pid, m.turns, m.swaps_ok, m.swaps_blocked, m.cmp_wins,
-                            m.shields_spent, pred_hits, pred_misses, completion_result);
+                            pid, turns, m.swaps_ok, m.swaps_blocked, cmp_wins,
+                            shields_spent, pred_hits, pred_misses, completion_result);
                     }
                 }
             }
@@ -5786,7 +5903,8 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 if (shield_evaluated) {
                     log_shield_ev_locked(shield_ev_result, telemetry,
                                          m.predictor.bait_ratio(telemetry.foe_dex),
-                                         shield_decision, shield_src, active_mode, token);
+                                         shield_decision, shield_src, m.shields_spent,
+                                         active_mode, token);
                 }
                 if (shield_why == "shields=0" || shield_why == "toggle off" ||
                     shield_why == "cooldown" || shield_why == "shield unknown") {
@@ -6032,8 +6150,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                         }
                     }
                 }
-                log_switch_decision_locked(decision, sw_t, action_name(action), queued,
-                                           active_mode, token);
+                if (!m.post_match_silence)
+                    log_switch_decision_locked(decision, sw_t, action_name(action), queued,
+                                               active_mode, token);
             }
             if (input_blocked && (action == Action::TAP_FAST || action == Action::CHARGE_1 || action == Action::CHARGE_2)) {
                 skip_why = "input_blocked";
@@ -6274,7 +6393,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                               active_mode, token);
                     }
                 }
-                if (__android_log_print) {
+                if (__android_log_print && !(m.post_match_silence && action == Action::QUIT_MATCH)) {
                     const uint64_t since_charge = m.last_charge && now >= m.last_charge ? now - m.last_charge : UINT64_MAX;
                     const uint64_t since_shield = m.last_shield && now >= m.last_shield ? now - m.last_shield : UINT64_MAX;
                     const uint64_t lock_charge = since_charge < kChargeSwitchLockMs ? kChargeSwitchLockMs - since_charge : 0;
@@ -6295,6 +6414,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                         swap_score, telemetry.foe_type[0], telemetry.foe_type[1],
                                         swap_cooldown_ms, detail.c_str(), active_mode, token);
                 }
+                // After the first QUIT_MATCH is dispatched, stop Decision/STAY ticks until
+                // the match actually closes (no idle post-match log loop).
+                if (action == Action::QUIT_MATCH) m.post_match_silence = true;
             }
         }
         // deliver_action re-checks the token; a changed token drops this action.
@@ -6302,7 +6424,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     } else if (combat && telemetry.valid && !manual_leave_prompt) {
         // Stay decision: still emit the throttled log with energy/shield/switch timer.
         std::lock_guard<std::mutex> lock(g_mu);
-        if (g_mode == active_mode && g_token == token) {
+        if (g_mode == active_mode && g_token == token &&
+            !g_match.ended && !g_match.post_match_silence &&
+            !g_post_match_hold.load(std::memory_order_acquire)) {
             const std::string detail = !skip_why.empty() ? skip_why : (swap_why ? swap_why : "none");
             // Rate-limit repeated STAY/wait lines to one per reason per 2.5s window.
             char stay_key[96];

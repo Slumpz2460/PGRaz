@@ -259,10 +259,18 @@ int main() {
     check(d.swap_index == 0 && d.party_index == 1, "water bench swaps into fire foe");
     check(d.swap_score > d.active_score, "swap score logged above active score");
     check(d.foe_types[0] == FIRE && d.foe_types[1] == 0, "foe_types surfaced");
-    // Switch-timer lock after a recent charge blocks swaps.
+    // With the game timer exposed, the 2 s charge animation lock blocks while dominant.
     ctx.last_charge_ms = ctx.now_ms - 500;
+    ctx.game_switch_timer_ms = 1000;  // 1500 ms animation lock > 1000 ms game timer
     d = decide(ctx, bench, 2, policy);
-    check(d.swap_index < 0 && std::strcmp(d.why, "switch_timer_lock") == 0 && d.cooldown_ms > 0, "switch lock blocks swap after charged move");
+    check(d.swap_index < 0 && std::strcmp(d.why, "cooldown_active") == 0 &&
+          std::strcmp(d.block_detail, "switch_timer_lock") == 0 && d.cooldown_ms > 0,
+          "switch lock blocks swap after charged move while game timer active");
+    // With switchTimerMs=0 the stale local animation lock must not block a legal swap.
+    ctx.game_switch_timer_ms = 0;
+    d = decide(ctx, bench, 2, policy);
+    check(d.swap_index == 0 && d.voluntary_swap && d.cooldown_ms == 0,
+          "switchTimerMs=0 allows voluntary swap despite local charge lock");
     // Cooldown after a recent swap blocks more swaps (no thrashing).
     ctx.last_charge_ms = 0;
     ctx.last_switch_ms = ctx.now_ms - 1000;
@@ -299,7 +307,8 @@ int main() {
     ctx.active_hp = 120;
     ctx.game_switch_timer_ms = 30000;
     d = decide(ctx, bench, 2, policy);
-    check(d.swap_index < 0 && d.cooldown_ms >= 30000 && std::strcmp(d.why, "game_switch_timer") == 0,
+    check(d.swap_index < 0 && d.cooldown_ms >= 30000 && std::strcmp(d.why, "cooldown_active") == 0 &&
+          std::strcmp(d.block_detail, "game_switch_timer") == 0,
           "game switch timer blocks normal swap");
     ctx.active_hp = 0;
     d = decide(ctx, bench, 2, policy);

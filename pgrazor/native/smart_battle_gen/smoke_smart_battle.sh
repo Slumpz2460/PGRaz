@@ -9,7 +9,7 @@
 #
 # Optional environment overrides:
 #   PKG=com.nianticlabs.pokemongo  SETS=3  TIMEOUT_S=0
-#   TAG=pgraz_smart_battle  GBL_TAG=PGRazorGBL
+#   TAG=PGRazorGBL  GBL_TAG=PGRazorGBL
 #
 # This script never calls root tools. It works from adb shell (non-root) and also
 # works when root is present without relying on it.
@@ -17,7 +17,7 @@
 # Checks:
 #   1. libil2cpp.so mapping from /proc/<pid>/maps when readable, otherwise from the
 #      library's own /proc/self/maps "pgraz_smart_battle" mapping log line.
-#   2. pgraz_smart_battle Dobby hook logs: every hook line has rc=0 armed=1, summary
+#   2. PGRazorGBL Dobby hook logs: every hook line has rc=0 armed=1, summary
 #      "SMART_BATTLE_GEN hooks armed=<armed> total=<total> ... rc=0".
 #   3. Zero "out of range" warnings and zero "hook failed" log lines.
 #   4. Zero crash buffers or tombstones for the game process (tombstone directory is
@@ -27,7 +27,7 @@ set -u
 
 PKG="${PKG:-com.nianticlabs.pokemongo}"
 SETS="${SETS:-3}"
-TAG="${TAG:-pgraz_smart_battle}"
+TAG="${TAG:-PGRazorGBL}"
 GBL_TAG="${GBL_TAG:-PGRazorGBL}"
 TIMEOUT_S="${TIMEOUT_S:-0}"
 
@@ -77,11 +77,11 @@ EOF
 else
     map_line="$(printf '%s\n' "$logs" | grep "mapping libil2cpp.so base=" | tail -n 1)"
     if [ -z "$map_line" ]; then
-        bad "libil2cpp.so mapping not found in /proc/<pid>/maps or pgraz_smart_battle logs"
+        bad "libil2cpp.so mapping not found in /proc/<pid>/maps or PGRazorGBL logs"
     else
         base="$(printf '%s' "$map_line" | sed -n 's/.*base=\(0x[0-9a-fA-F]*\).*/\1/p')"
         end="$(printf '%s' "$map_line" | sed -n 's/.*end=\(0x[0-9a-fA-F]*\).*/\1/p')"
-        note "libil2cpp.so mapped (pgraz_smart_battle /proc/self/maps log) base=$base end=$end"
+        note "libil2cpp.so mapped (PGRazorGBL /proc/self/maps log) base=$base end=$end"
     fi
 fi
 
@@ -106,7 +106,7 @@ else
     fi
     dobby_ok="$(printf '%s\n' "$logs" | grep -c "hook=DobbyHook .* rc=0 armed=1")"
     if [ "${dobby_ok:-0}" -le 0 ]; then
-        bad "no 'pgraz_smart_battle' hook=DobbyHook rc=0 logs found"
+        bad "no 'SMART_BATTLE_GEN' hook=DobbyHook rc=0 logs found"
     elif [ -n "${total:-}" ] && [ "$dobby_ok" -lt "$total" ]; then
         bad "only $dobby_ok DobbyHook rc=0 log line(s) for $total hook(s)"
     else

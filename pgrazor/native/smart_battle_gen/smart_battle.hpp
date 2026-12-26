@@ -182,7 +182,10 @@ struct CombatTrace {
     int32_t ui_mode;
     int32_t verify_eligibility;
     int32_t broken_condition;
-    int32_t remaining_shields;
+    int32_t remaining_shields;      // BattleActorState.get_RemainingCombatShields (0x964F350)
+    int32_t current_shields;        // BattlePokemonState.CurrentShields (+0x6C)
+    int32_t current_turn;           // BattleTurnAction.Turn (+0x70)
+    int32_t swap_available_turn;    // BattleActorState.SwapAvailableTurn (+0x78)
     int32_t party_id;
     uint8_t input_blocked;
     uint8_t fast_attack_inputs_disabled;
@@ -194,6 +197,23 @@ struct CombatTrace {
 };
 static_assert(std::is_trivially_copyable_v<CombatTrace>, "CombatTrace must be POD");
 static_assert(std::is_standard_layout_v<CombatTrace>, "CombatTrace must be standard layout");
+
+// Per-match ledger persisted across the EndCombatBattle (0x96EB83C) / ExitState (0x96EBB60)
+// lifecycle resets. finalize copies party_id, turns, cmp_wins and the POD foe predictor's
+// pred_hits/pred_misses BEFORE the predictor ledger is cleared, so op=MatchEnd always sees
+// the captured match stats once per match.
+struct MatchLedger {
+    int32_t party_id;
+    int32_t turns;
+    int32_t cmp_wins;
+    int32_t pred_hits;
+    int32_t pred_misses;
+    uint8_t valid;
+    uint8_t ended;
+    uint8_t reserved[2];
+};
+static_assert(std::is_trivially_copyable_v<MatchLedger>, "MatchLedger must be POD");
+static_assert(std::is_standard_layout_v<MatchLedger>, "MatchLedger must be standard layout");
 
 constexpr uint64_t kWaitOpponentStuckMs = 30000;
 constexpr uint64_t kBattleStateStuckMs = 90000;
@@ -259,6 +279,14 @@ void record_foe_prediction_result(FoeMovePredictor &p, int32_t observed_move_id)
 int32_t foe_predictor_bait_x100(const FoeMovePredictor &p) noexcept;
 void read_match_foe_predictor(FoeMovePredictor &out) noexcept;
 void reset_match_foe_predictor() noexcept;
+// Resets only the candidate set for a new foe species while keeping this match's
+// pred_hits/pred_misses counters.
+void reset_match_foe_predictor_candidates() noexcept;
+
+// ----- Per-match summary ledger (owner thread, POD) ---------------------------
+void read_match_ledger(MatchLedger &out) noexcept;
+void reset_match_ledger() noexcept;
+void note_match_ledger(int32_t turns, int32_t cmp_wins) noexcept;
 
 // ----- Lifecycle reset callbacks (zero allocation, no lock) --------------------
 enum LifecycleResetKind : uint8_t {

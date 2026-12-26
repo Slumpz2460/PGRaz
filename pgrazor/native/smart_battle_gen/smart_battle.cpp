@@ -36,8 +36,11 @@ namespace { std::atomic<int32_t> g_reward_status{kRewardUnset}; }
 
 namespace {
 
-constexpr const char *kTag = "pgraz_smart_battle";
-constexpr uint8_t kHookCount = 30;
+// Use the shared PGRazorGBL logcat tag so Dobby hook registration lines are visible
+// with the same `logcat -s PGRazorGBL` filter as the GBL decision logs. Every hook line
+// still carries the searchable "SMART_BATTLE_GEN hook=DobbyHook" text.
+constexpr const char *kTag = "PGRazorGBL";
+constexpr uint8_t kHookCount = 32;
 
 uint64_t clock_ms() noexcept {
     timespec t{};
@@ -107,6 +110,8 @@ enum HookObs : uint8_t {
     kObsGetLeagues,
     kObsVerifyEligibility,
     kObsMove2Purified,
+    kObsSetAttack,
+    kObsSetShield,
 };
 
 constexpr uint64_t kHookRvas[kHookCount] = {
@@ -140,6 +145,8 @@ constexpr uint64_t kHookRvas[kHookCount] = {
     rva::BattlePartyService::kGetEligibleCombatLeagues,    // 27
     rva::BattlePartyService::kVerifyEligibility,           // 28
     rva::Move::kGetMove2IsPurifiedExclusive,               // 29
+    rva::BattleTurnAction::kSetAttack,                     // 30 battle turn counter
+    rva::BattleTurnAction::kSetShield,                     // 31 battle turn counter
 };
 
 constexpr const char *const kHookNames[kHookCount] = {
@@ -173,6 +180,8 @@ constexpr const char *const kHookNames[kHookCount] = {
     "BattlePartyService.GetEligibleCombatLeagues",
     "BattlePartyService.VerifyEligibility",
     "Move.get_Move2IsPurifiedExclusive",
+    "BattleTurnAction.SetAttack",
+    "BattleTurnAction.SetShield",
 };
 
 constexpr uint8_t kHookKinds[kHookCount] = {
@@ -180,8 +189,8 @@ constexpr uint8_t kHookKinds[kHookCount] = {
     kHookLifecycle, kHookLifecycle, kHookLifecycle, kHookLifecycle,
     kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve,
     kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve,
-    kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve,
-    kHookObserve, kHookObserve, kHookObserve,
+    kHookObserve, kHookObserve, kHookObserve, kHookObserve,     kHookObserve, kHookObserve, kHookObserve, kHookObserve, kHookObserve,
+    kHookObserve, kHookObserve,
 };
 
 constexpr uint8_t kHookObs[kHookCount] = {
@@ -191,7 +200,7 @@ constexpr uint8_t kHookObs[kHookCount] = {
     kObsDisableFastAttackInputs, kObsIsInputBlocked, kObsUpdateUiMode, kObsRefreshSwapWidget,
     kObsFadeSideSwapUI, kObsSuppressFastAttack, kObsFirstBrokenCondition, kObsOpenChallenge,
     kObsCompleteBattle, kObsSubmitChallenge, kObsWaitForOpponent, kObsGetLeagues,
-    kObsVerifyEligibility, kObsMove2Purified,
+    kObsVerifyEligibility, kObsMove2Purified, kObsSetAttack, kObsSetShield,
 };
 
 constexpr LifecycleEvent kHookEvents[kHookCount] = {
@@ -204,6 +213,7 @@ constexpr LifecycleEvent kHookEvents[kHookCount] = {
     kLifecycleCombatSync, kLifecycleGetFirstBrokenCondition, kLifecycleOpenChallenge,
     kLifecycleCompleteBattle, kLifecycleSubmitCombatChallenge, kLifecycleWaitForOpponent,
     kLifecycleCombatSync, kLifecycleVerifyEligibility, kLifecycleCombatSync,
+    kLifecycleCombatSync, kLifecycleCombatSync,
 };
 
 constexpr bool hook_tables_consistent() noexcept {
@@ -245,6 +255,9 @@ std::atomic<int32_t> g_trace_ui_mode{0};
 std::atomic<int32_t> g_trace_verify_eligibility{0};
 std::atomic<int32_t> g_trace_broken_condition{0};
 std::atomic<int32_t> g_trace_remaining_shields{-1};
+std::atomic<int32_t> g_trace_current_shields{-1};
+std::atomic<int32_t> g_trace_current_turn{0};
+std::atomic<int32_t> g_trace_swap_available_turn{0};
 std::atomic<int32_t> g_trace_party_id{0};
 std::atomic<uint8_t> g_trace_input_blocked{0};
 std::atomic<uint8_t> g_trace_fast_attack_disabled{0};
@@ -259,6 +272,11 @@ std::atomic<LifecycleResetCallback> g_reset_callbacks[kMaxLifecycleCallbacks]{};
 
 // Per-match POD foe predictor. Unity owner thread only; reset by the lifecycle hooks.
 FoeMovePredictor g_foe_predictor{};
+
+// Per-match summary ledger and external counters published by the GBL owner tick.
+MatchLedger g_match_ledger{};
+std::atomic<int32_t> g_ledger_external_turns{0};
+std::atomic<int32_t> g_ledger_external_cmp_wins{0};
 
 // Rate-limited hit-count breadcrumbs for the hooks that drive combat state:
 // CombatVNext.Start (0), ShieldModal.Open (5), EnergyMaybeChanged (7), EnterState (8)
@@ -296,18 +314,66 @@ void handle_observation(uint8_t obs, uintptr_t result, uintptr_t a0, uintptr_t a
     switch (obs) {
         case kObsUpdateActorFromProto: {
             if (a0) {
+                const uint8_t *actor = static_cast<const uint8_t *>(reinterpret_cast<const void *>(a0));
                 int32_t party_id = 0;
-                std::memcpy(&party_id,
-                            static_cast<const uint8_t *>(reinterpret_cast<const void *>(a0)) +
-                                off::BattleActorState::kPartyId,
-                            sizeof(party_id));
+                std::memcpy(&party_id, actor + off::BattleActorState::kPartyId, sizeof(party_id));
                 g_trace_party_id.store(party_id, std::memory_order_relaxed);
+                if (party_id > 0) g_match_ledger.party_id = party_id;  // owner thread only
+                int32_t swap_turn = 0;
+                std::memcpy(&swap_turn, actor + off::BattleActorState::kSwapAvailableTurn,
+                            sizeof(swap_turn));
+                if (swap_turn > 0)
+                    g_trace_swap_available_turn.store(swap_turn, std::memory_order_relaxed);
             }
             break;
         }
-        case kObsRemainingCombatShields:
-            g_trace_remaining_shields.store(static_cast<int32_t>(result), std::memory_order_relaxed);
+        case kObsRemainingCombatShields: {
+            // Both actors call get_RemainingCombatShields; only tag the local party actor
+            // when the actor's PartyId (+0x70) is readable and differs from ours.
+            bool local = true;
+            if (a0) {
+                int32_t actor_party = 0;
+                std::memcpy(&actor_party,
+                            static_cast<const uint8_t *>(reinterpret_cast<const void *>(a0)) +
+                                off::BattleActorState::kPartyId,
+                            sizeof(actor_party));
+                const int32_t local_party = g_trace_party_id.load(std::memory_order_relaxed);
+                if (actor_party > 0 && local_party > 0 && actor_party != local_party) local = false;
+            }
+            if (local)
+                g_trace_remaining_shields.store(static_cast<int32_t>(result),
+                                                std::memory_order_relaxed);
             break;
+        }
+        case kObsUpdatePokemonFromProto: {
+            if (a0) {
+                int32_t shields = 0;
+                std::memcpy(&shields,
+                            static_cast<const uint8_t *>(reinterpret_cast<const void *>(a0)) +
+                                off::BattlePokemonState::kCurrentShields,
+                            sizeof(shields));
+                if (shields >= 0)
+                    g_trace_current_shields.store(shields, std::memory_order_relaxed);
+            }
+            break;
+        }
+        case kObsSetAttack:
+        case kObsSetShield: {
+            // BattleTurnAction.SetAttack/SetShield: battle turn counter Turn (+0x70).
+            if (a0) {
+                int32_t turn = 0;
+                std::memcpy(&turn,
+                            static_cast<const uint8_t *>(reinterpret_cast<const void *>(a0)) +
+                                off::BattleTurnAction::kTurn,
+                            sizeof(turn));
+                if (turn > 0) {
+                    const int32_t prev = g_trace_current_turn.load(std::memory_order_relaxed);
+                    if (turn > prev)
+                        g_trace_current_turn.store(turn, std::memory_order_relaxed);
+                }
+            }
+            break;
+        }
         case kObsDisableFastAttackInputs:
             g_trace_fast_attack_disabled.store(1, std::memory_order_relaxed);
             g_trace_input_blocked_until_ms.store(now + 400, std::memory_order_relaxed);
@@ -471,6 +537,8 @@ PGR_SBG_DEFINE_OBSERVATION_HOOK(hook_wait_opponent, 26, kObsWaitForOpponent)
 PGR_SBG_DEFINE_OBSERVATION_HOOK(hook_get_leagues, 27, kObsGetLeagues)
 PGR_SBG_DEFINE_OBSERVATION_HOOK(hook_verify_eligibility, 28, kObsVerifyEligibility)
 PGR_SBG_DEFINE_OBSERVATION_HOOK(hook_move2_purified, 29, kObsMove2Purified)
+PGR_SBG_DEFINE_OBSERVATION_HOOK(hook_set_attack, 30, kObsSetAttack)
+PGR_SBG_DEFINE_OBSERVATION_HOOK(hook_set_shield, 31, kObsSetShield)
 
 #undef PGR_SBG_DEFINE_LIFECYCLE_HOOK
 #undef PGR_SBG_DEFINE_OBSERVATION_HOOK
@@ -508,6 +576,8 @@ void *const kHookReplacements[kHookCount] = {
     reinterpret_cast<void *>(&hook_get_leagues),
     reinterpret_cast<void *>(&hook_verify_eligibility),
     reinterpret_cast<void *>(&hook_move2_purified),
+    reinterpret_cast<void *>(&hook_set_attack),
+    reinterpret_cast<void *>(&hook_set_shield),
 };
 
 }  // namespace
@@ -560,6 +630,9 @@ void reset_for_test() noexcept {
     reset_init_once();
     reset_combat_trace_for_test();
     reset_match_foe_predictor();
+    reset_match_ledger();
+    g_ledger_external_turns.store(0, std::memory_order_release);
+    g_ledger_external_cmp_wins.store(0, std::memory_order_release);
     clear_lifecycle_reset_callbacks_for_test();
     g_reward_status.store(kRewardUnset, std::memory_order_release);
     g_post_match_continue_pref.store(false, std::memory_order_release);
@@ -587,6 +660,9 @@ void reset_combat_trace_for_test() noexcept {
     g_trace_verify_eligibility.store(0, std::memory_order_relaxed);
     g_trace_broken_condition.store(0, std::memory_order_relaxed);
     g_trace_remaining_shields.store(-1, std::memory_order_relaxed);
+    g_trace_current_shields.store(-1, std::memory_order_relaxed);
+    g_trace_current_turn.store(0, std::memory_order_relaxed);
+    g_trace_swap_available_turn.store(0, std::memory_order_relaxed);
     g_trace_party_id.store(0, std::memory_order_relaxed);
     g_trace_input_blocked.store(0, std::memory_order_relaxed);
     g_trace_fast_attack_disabled.store(0, std::memory_order_relaxed);
@@ -618,6 +694,9 @@ CombatTrace read_combat_trace() noexcept {
     t.verify_eligibility = g_trace_verify_eligibility.load(std::memory_order_acquire);
     t.broken_condition = g_trace_broken_condition.load(std::memory_order_acquire);
     t.remaining_shields = g_trace_remaining_shields.load(std::memory_order_acquire);
+    t.current_shields = g_trace_current_shields.load(std::memory_order_acquire);
+    t.current_turn = g_trace_current_turn.load(std::memory_order_acquire);
+    t.swap_available_turn = g_trace_swap_available_turn.load(std::memory_order_acquire);
     t.party_id = g_trace_party_id.load(std::memory_order_acquire);
     t.input_blocked = g_trace_input_blocked.load(std::memory_order_acquire);
     t.fast_attack_inputs_disabled = g_trace_fast_attack_disabled.load(std::memory_order_acquire);
@@ -824,6 +903,47 @@ void reset_match_foe_predictor() noexcept {
     reset_foe_move_predictor(g_foe_predictor);
 }
 
+void reset_match_foe_predictor_candidates() noexcept {
+    const int32_t hits = g_foe_predictor.pred_hits;
+    const int32_t misses = g_foe_predictor.pred_misses;
+    reset_foe_move_predictor(g_foe_predictor);
+    g_foe_predictor.pred_hits = hits;
+    g_foe_predictor.pred_misses = misses;
+}
+
+void read_match_ledger(MatchLedger &out) noexcept {
+    out = g_match_ledger;
+}
+
+void reset_match_ledger() noexcept {
+    g_match_ledger = MatchLedger{};
+}
+
+void note_match_ledger(int32_t turns, int32_t cmp_wins) noexcept {
+    if (turns > 0) g_ledger_external_turns.store(turns, std::memory_order_release);
+    if (cmp_wins > 0) g_ledger_external_cmp_wins.store(cmp_wins, std::memory_order_release);
+    if (turns > g_match_ledger.turns) g_match_ledger.turns = turns;
+    if (cmp_wins > g_match_ledger.cmp_wins) g_match_ledger.cmp_wins = cmp_wins;
+}
+
+// Copies the live POD predictor/trace stats into the persistent per-match ledger BEFORE
+// the predictor is cleared by EndCombatBattle (0x96EB83C) / ExitState (0x96EBB60).
+void finalize_match_ledger() noexcept {
+    if (g_foe_predictor.pred_hits > g_match_ledger.pred_hits)
+        g_match_ledger.pred_hits = g_foe_predictor.pred_hits;
+    if (g_foe_predictor.pred_misses > g_match_ledger.pred_misses)
+        g_match_ledger.pred_misses = g_foe_predictor.pred_misses;
+    const int32_t party = g_trace_party_id.load(std::memory_order_acquire);
+    if (party > 0) g_match_ledger.party_id = party;
+    int32_t turns = g_trace_current_turn.load(std::memory_order_acquire);
+    const int32_t ext_turns = g_ledger_external_turns.load(std::memory_order_acquire);
+    if (ext_turns > turns) turns = ext_turns;
+    if (turns > g_match_ledger.turns) g_match_ledger.turns = turns;
+    const int32_t ext_cmp = g_ledger_external_cmp_wins.load(std::memory_order_acquire);
+    if (ext_cmp > g_match_ledger.cmp_wins) g_match_ledger.cmp_wins = ext_cmp;
+    if (g_match_ledger.valid) g_match_ledger.ended = 1;
+}
+
 bool register_lifecycle_reset_callback(LifecycleResetCallback cb) noexcept {
     if (!cb) return false;
     for (int i = 0; i < kMaxLifecycleCallbacks; ++i) {
@@ -881,6 +1001,15 @@ void apply_lifecycle_event(CombatSnapshot &snap, LifecycleEvent event, void *ins
             g_trace_state_enter_ms.store(now_ms, std::memory_order_relaxed);
             g_trace_battle_state.store(1, std::memory_order_relaxed);
             g_trace_wait_opponent_since_ms.store(0, std::memory_order_release);
+            g_trace_remaining_shields.store(-1, std::memory_order_relaxed);
+            g_trace_current_shields.store(-1, std::memory_order_relaxed);
+            g_trace_current_turn.store(0, std::memory_order_relaxed);
+            g_trace_swap_available_turn.store(0, std::memory_order_relaxed);
+            g_trace_party_id.store(0, std::memory_order_relaxed);
+            g_match_ledger = MatchLedger{};
+            g_match_ledger.valid = 1;
+            g_ledger_external_turns.store(0, std::memory_order_release);
+            g_ledger_external_cmp_wins.store(0, std::memory_order_release);
             reset_match_foe_predictor();
             dispatch_lifecycle_reset(kResetEnterState);
             return;
@@ -918,6 +1047,7 @@ void apply_lifecycle_event(CombatSnapshot &snap, LifecycleEvent event, void *ins
             g_trace_state_end_ms.store(now_ms, std::memory_order_relaxed);
             g_trace_battle_state.store(2, std::memory_order_relaxed);
             g_trace_wait_opponent_since_ms.store(0, std::memory_order_release);
+            finalize_match_ledger();
             reset_match_foe_predictor();
             dispatch_lifecycle_reset(kResetEndCombatBattle);
             return;
@@ -941,6 +1071,7 @@ void apply_lifecycle_event(CombatSnapshot &snap, LifecycleEvent event, void *ins
             g_trace_state_exit_ms.store(now_ms, std::memory_order_relaxed);
             g_trace_battle_state.store(3, std::memory_order_relaxed);
             g_trace_wait_opponent_since_ms.store(0, std::memory_order_release);
+            finalize_match_ledger();
             reset_match_foe_predictor();
             dispatch_lifecycle_reset(kResetExitState);
             return;
@@ -1480,11 +1611,17 @@ void pgr_sbg_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *metadata) n
     snap.fast_attack_disabled = trace.fast_attack_inputs_disabled;
     snap.suppress_fast_attack_charge = trace.suppress_fast_attack_on_charge;
     snap.swap_widget_ready = trace.swap_widget_ready;
-    if (trace.party_id > 0) snap.party_id = trace.party_id;
+    if (trace.party_id > 0) {
+        snap.party_id = trace.party_id;
+        g_match_ledger.party_id = trace.party_id;  // owner thread only
+    }
+    if (trace.current_turn > snap.current_turn) snap.current_turn = trace.current_turn;
+    if (trace.current_turn > g_match_ledger.turns) g_match_ledger.turns = trace.current_turn;
     if (t.valid) {
         snap.valid = 1;
         snap.tick_ms = now;
         if (t.current_turn > 0) snap.current_turn = t.current_turn;
+        if (t.current_turn > g_match_ledger.turns) g_match_ledger.turns = t.current_turn;
         fill_side_from_telemetry(snap, SIDE_PLAYER, t, false);
         fill_side_from_telemetry(snap, SIDE_OPPONENT, t, true);
         snap.actor_side = SIDE_PLAYER;
@@ -1540,6 +1677,25 @@ extern "C" bool pgraz_sbg_foe_predictor_read(void *out, int size) noexcept {
 
 extern "C" void pgraz_sbg_foe_predictor_reset() noexcept {
     reset_match_foe_predictor();
+}
+
+extern "C" void pgraz_sbg_foe_predictor_reset_candidates() noexcept {
+    reset_match_foe_predictor_candidates();
+}
+
+extern "C" bool pgraz_sbg_read_match_ledger(void *out, int size) noexcept {
+    if (!out || size != static_cast<int>(sizeof(MatchLedger))) return false;
+    const MatchLedger ledger = g_match_ledger;
+    std::memcpy(out, &ledger, sizeof(ledger));
+    return true;
+}
+
+extern "C" void pgraz_sbg_match_ledger_reset() noexcept {
+    reset_match_ledger();
+}
+
+extern "C" void pgraz_sbg_match_ledger_note(int32_t turns, int32_t cmp_wins) noexcept {
+    note_match_ledger(turns, cmp_wins);
 }
 
 extern "C" void pgraz_sbg_foe_predictor_observe(int32_t foe_energy, int32_t fast_energy,

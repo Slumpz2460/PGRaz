@@ -412,7 +412,7 @@ static void test_post_match_and_offsets() {
 
 static void test_hook_bounds() {
     reset_for_test();
-    CHECK(hook_rva_count() == 30);
+    CHECK(hook_rva_count() == 32);
     const uint64_t *rvas = hook_rvas();
     CHECK(rvas != nullptr);
     CHECK(rvas[0] == rva::CombatVNext::kStart);
@@ -431,6 +431,8 @@ static void test_hook_bounds() {
     CHECK(rvas[8] == 0x96E8EF4ULL);
     CHECK(rvas[2] == 0x96EB83CULL);
     CHECK(rvas[29] == 0xB34A838ULL);
+    CHECK(rvas[30] == rva::BattleTurnAction::kSetAttack);
+    CHECK(rvas[31] == rva::BattleTurnAction::kSetShield);
     // No duplicate RVAs in the hook table.
     for (size_t i = 0; i < hook_rva_count(); ++i) {
         for (size_t j = i + 1; j < hook_rva_count(); ++j) CHECK(rvas[i] != rvas[j]);
@@ -447,14 +449,14 @@ static void test_hook_bounds() {
     HookReport report{};
     validate_hook_table(base, 0x1000ULL, report);
     CHECK(report.module_found == 1);
-    CHECK(report.hook_count == 30);
-    CHECK(report.out_of_range_count == 30);
+    CHECK(report.hook_count == 32);
+    CHECK(report.out_of_range_count == 32);
     CHECK(report.armed_count == 0);
     CHECK(report.hooks_armed == 0);
 
     validate_hook_table(base, 0xC000000ULL, report);
     CHECK(report.module_found == 1);
-    CHECK(report.hook_count == 30);
+    CHECK(report.hook_count == 32);
     CHECK(report.out_of_range_count == 0);
     CHECK(report.armed_count == 0);
     CHECK(report.hooks_armed == 0);
@@ -774,6 +776,81 @@ static void test_trace_predictor_and_callbacks() {
     reset_for_test();
 }
 
+static void test_match_ledger_and_trace_wiring() {
+    reset_for_test();
+    alignas(8) unsigned char actor[0x100]{};
+    int32_t party = 424242;
+    int32_t swap_turn = 9;
+    std::memcpy(actor + off::BattleActorState::kPartyId, &party, sizeof(party));
+    std::memcpy(actor + off::BattleActorState::kSwapAvailableTurn, &swap_turn, sizeof(swap_turn));
+    handle_observation(kObsUpdateActorFromProto, 0, reinterpret_cast<uintptr_t>(actor), 0);
+    CombatTrace tr = read_combat_trace();
+    CHECK(tr.party_id == 424242);
+    CHECK(tr.swap_available_turn == 9);
+    // Local actor shield count (matching PartyId) is captured; a different party is ignored.
+    handle_observation(kObsRemainingCombatShields, 2, reinterpret_cast<uintptr_t>(actor), 0);
+    CHECK(read_combat_trace().remaining_shields == 2);
+    alignas(8) unsigned char foe_actor[0x100]{};
+    int32_t foe_party = 777;
+    std::memcpy(foe_actor + off::BattleActorState::kPartyId, &foe_party, sizeof(foe_party));
+    handle_observation(kObsRemainingCombatShields, 0, reinterpret_cast<uintptr_t>(foe_actor), 0);
+    CHECK(read_combat_trace().remaining_shields == 2);
+    // BattlePokemonState.CurrentShields (+0x6C).
+    alignas(8) unsigned char pstate[0x100]{};
+    int32_t current_shields = 1;
+    std::memcpy(pstate + off::BattlePokemonState::kCurrentShields, &current_shields,
+                sizeof(current_shields));
+    handle_observation(kObsUpdatePokemonFromProto, 0, reinterpret_cast<uintptr_t>(pstate), 0);
+    CHECK(read_combat_trace().current_shields == 1);
+    // BattleTurnAction.Turn (+0x70) from SetAttack/SetShield, monotonic max.
+    alignas(8) unsigned char action[0x100]{};
+    int32_t turn = 12;
+    std::memcpy(action + off::BattleTurnAction::kTurn, &turn, sizeof(turn));
+    handle_observation(kObsSetAttack, 0, reinterpret_cast<uintptr_t>(action), 0);
+    CHECK(read_combat_trace().current_turn == 12);
+    turn = 11;
+    std::memcpy(action + off::BattleTurnAction::kTurn, &turn, sizeof(turn));
+    handle_observation(kObsSetShield, 0, reinterpret_cast<uintptr_t>(action), 0);
+    CHECK(read_combat_trace().current_turn == 12);
+
+    // EnterState opens a fresh ledger; EndCombatBattle finalizes party_id, turns,
+    // cmp_wins and the POD predictor hits/misses BEFORE the predictor reset.
+    CombatSnapshot s = empty_snapshot();
+    apply_lifecycle_event(s, kLifecycleEnterState, nullptr, 1000);
+    handle_observation(kObsUpdateActorFromProto, 0, reinterpret_cast<uintptr_t>(actor), 0);
+    handle_observation(kObsSetAttack, 0, reinterpret_cast<uintptr_t>(action), 0);  // turn 11
+    CHECK(set_foe_move_candidate(g_foe_predictor, 0, 11, 35, 45, 2, 0));
+    CHECK(set_foe_move_candidate(g_foe_predictor, 1, 22, 55, 120, 1, 0));
+    g_foe_predictor.pred_hits = 4;
+    g_foe_predictor.pred_misses = 3;
+    note_match_ledger(12, 2);
+    apply_lifecycle_event(s, kLifecycleCombatEnd, nullptr, 9000);
+    MatchLedger ledger{};
+    read_match_ledger(ledger);
+    CHECK(ledger.valid == 1 && ledger.ended == 1);
+    CHECK(ledger.party_id == 424242);
+    CHECK(ledger.turns == 12);
+    CHECK(ledger.cmp_wins == 2);
+    CHECK(ledger.pred_hits == 4 && ledger.pred_misses == 3);
+    FoeMovePredictor fp{};
+    read_match_foe_predictor(fp);
+    CHECK(fp.pred_hits == 0 && fp.pred_misses == 0 && !fp.valid);
+    read_match_ledger(ledger);
+    CHECK(ledger.pred_hits == 4 && ledger.pred_misses == 3);
+    MatchLedger bridge{};
+    CHECK(pgr_sbg::pgraz_sbg_read_match_ledger(&bridge, int(sizeof(bridge))));
+    CHECK(bridge.party_id == 424242 && bridge.turns == 12 && bridge.cmp_wins == 2);
+    CHECK(!pgr_sbg::pgraz_sbg_read_match_ledger(&bridge, 4));
+    // ExitState keeps the finalized numbers (finalize is idempotent).
+    apply_lifecycle_event(s, kLifecycleCombatExit, nullptr, 9500);
+    read_match_ledger(ledger);
+    CHECK(ledger.party_id == 424242 && ledger.pred_hits == 4 && ledger.ended == 1);
+    reset_match_ledger();
+    read_match_ledger(ledger);
+    CHECK(ledger.party_id == 0 && ledger.turns == 0 && ledger.valid == 0);
+    reset_for_test();
+}
+
 int main() {
     test_snapshot_and_seqlock();
     test_staleness_watchdog();
@@ -785,6 +862,7 @@ int main() {
     test_owner_tick_telemetry();
     test_cold_predictor();
     test_trace_predictor_and_callbacks();
+    test_match_ledger_and_trace_wiring();
     if (failures) {
         std::printf("FAIL smart_battle_gen: %d failure(s)\n", failures);
         return 1;

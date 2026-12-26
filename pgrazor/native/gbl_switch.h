@@ -380,9 +380,15 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     const uint64_t lock_shield = since_shield < policy.switch_lock_ms ? policy.switch_lock_ms - since_shield : 0;
     const uint64_t lock_switch = since_switch < policy.cooldown_ms ? policy.cooldown_ms - since_switch : 0;
     // Authoritative game switch timer (switchTimerMs) wins over the stale local 45s lock
-    // when it is exposed; local lock only applies when the game timer is unavailable (0).
-    const uint64_t switch_wait = ctx.game_switch_timer_ms > 0 ? ctx.game_switch_timer_ms : lock_switch;
-    const uint64_t wait = std::max(switch_wait, std::max(lock_charge, lock_shield));
+    // when it is exposed. When the game reports no switch timer (0), the local 45s swap
+    // cooldown is the fallback; the 2 s charge/shield animation lock (switch_timer_lock)
+    // only adds wait while the game reports an active timer. So switchTimerMs=0,
+    // cooldown_ms=0, bench > 0, current_turn >= SwapAvailableTurn and delta >= threshold
+    // allow a voluntary/catch swap even while gestureDisabled=1 blocks fast-attack taps.
+    const bool game_timer_exposed = ctx.game_switch_timer_ms > 0;
+    const uint64_t anim_lock = std::max(lock_charge, lock_shield);
+    const uint64_t switch_wait = game_timer_exposed ? ctx.game_switch_timer_ms : lock_switch;
+    const uint64_t wait = std::max(switch_wait, game_timer_exposed ? anim_lock : 0);
     const bool fainted = ctx.active_hp <= 0;
     const bool low_hp = ctx.active_max_hp > 0 &&
                         ctx.active_hp * 100 <= ctx.active_max_hp * policy.min_hp_pct;
@@ -511,11 +517,13 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     // 0-turn post-charge deadline or a forced-KO window bypasses the cooldown gate.
     if (wait > 0 && !post_charge) {
         out.why = "cooldown_active";
-        if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
-            ctx.game_switch_timer_ms >= lock_shield)
+        // blockDetail always names the blocker that produced cooldown_ms.
+        if (game_timer_exposed && ctx.game_switch_timer_ms >= anim_lock)
             out.block_detail = "game_switch_timer";
+        else if (game_timer_exposed && anim_lock > 0)
+            out.block_detail = "switch_timer_lock";
         else
-            out.block_detail = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
+            out.block_detail = "swap_cooldown";
         return out;
     }
     if (!has_voluntary_swap_available(ctx)) {
