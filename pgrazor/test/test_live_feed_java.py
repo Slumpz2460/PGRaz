@@ -43,6 +43,7 @@ class LiveFeedJavaTests(unittest.TestCase):
                         ROOT / 'src/dev/pgrazor/RaidLineup.java', ROOT / 'test/RaidLineupTest.java',
                         ROOT / 'src/dev/pgrazor/RocketLineups.java', ROOT / 'test/RocketLineupsTest.java',
                         ROOT / 'src/dev/pgrazor/RocketCatches.java', ROOT / 'test/RocketCatchesTest.java']
+            sources += [ROOT / 'src/dev/pgrazor/I18n.java', *sorted((ROOT / 'src/dev/pgrazor').glob('I18nData*.java'))]
             control = work / 'Control.java'  # RocketLineups only logs through it
             control.write_text('package dev.pgrazor;final class Control{static void event(String kind,String detail){}}', encoding='utf-8')
             sources.append(control)
