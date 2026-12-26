@@ -412,13 +412,29 @@ static void test_post_match_and_offsets() {
 
 static void test_hook_bounds() {
     reset_for_test();
-    CHECK(hook_rva_count() == 8);
+    CHECK(hook_rva_count() == 30);
     const uint64_t *rvas = hook_rvas();
     CHECK(rvas != nullptr);
     CHECK(rvas[0] == rva::CombatVNext::kStart);
     CHECK(rvas[4] == rva::CombatVNext::kExit);
     CHECK(rvas[5] == rva::ShieldModal::kOpen);
     CHECK(rvas[6] == rva::ShieldModal::kDismiss);
+    // Manifest anchor parity: every verified 0.441.2 anchor is wired in the hook table.
+    CHECK(kManifestAnchorCount == 24);
+    for (size_t i = 0; i < kManifestAnchorCount; ++i) {
+        bool found = false;
+        for (size_t j = 0; j < hook_rva_count(); ++j) {
+            if (rvas[j] == kManifestAnchorRvas[i]) found = true;
+        }
+        CHECK(found);
+    }
+    CHECK(rvas[8] == 0x96E8EF4ULL);
+    CHECK(rvas[2] == 0x96EB83CULL);
+    CHECK(rvas[29] == 0xB34A838ULL);
+    // No duplicate RVAs in the hook table.
+    for (size_t i = 0; i < hook_rva_count(); ++i) {
+        for (size_t j = i + 1; j < hook_rva_count(); ++j) CHECK(rvas[i] != rvas[j]);
+    }
 
     const uintptr_t base = 0x700000000000ULL;
     CHECK(rva_in_module(rva::ShieldModal::kOpen, base, 0xAC00000ULL));
@@ -431,14 +447,14 @@ static void test_hook_bounds() {
     HookReport report{};
     validate_hook_table(base, 0x1000ULL, report);
     CHECK(report.module_found == 1);
-    CHECK(report.hook_count == 8);
-    CHECK(report.out_of_range_count == 8);
+    CHECK(report.hook_count == 30);
+    CHECK(report.out_of_range_count == 30);
     CHECK(report.armed_count == 0);
     CHECK(report.hooks_armed == 0);
 
-    validate_hook_table(base, 0xAC00000ULL, report);
+    validate_hook_table(base, 0xC000000ULL, report);
     CHECK(report.module_found == 1);
-    CHECK(report.hook_count == 8);
+    CHECK(report.hook_count == 30);
     CHECK(report.out_of_range_count == 0);
     CHECK(report.armed_count == 0);
     CHECK(report.hooks_armed == 0);
@@ -689,6 +705,75 @@ static void test_cold_predictor() {
     set_post_match_continue(false);
 }
 
+static int g_reset_enter = 0, g_reset_end = 0, g_reset_exit = 0;
+static void on_lifecycle_reset(LifecycleResetKind kind) noexcept {
+    if (kind == kResetEnterState) ++g_reset_enter;
+    else if (kind == kResetEndCombatBattle) ++g_reset_end;
+    else if (kind == kResetExitState) ++g_reset_exit;
+}
+
+static void test_trace_predictor_and_callbacks() {
+    reset_for_test();
+    clear_lifecycle_reset_callbacks_for_test();
+    g_reset_enter = g_reset_end = g_reset_exit = 0;
+    CHECK(register_lifecycle_reset_callback(&on_lifecycle_reset));
+    CHECK(!register_lifecycle_reset_callback(nullptr));
+    CombatSnapshot s = empty_snapshot();
+    apply_lifecycle_event(s, kLifecycleEnterState, reinterpret_cast<void *>(0x1234), 1000);
+    CHECK(s.in_battle == 1 && s.tick_ms == 1000 && g_reset_enter == 1);
+    apply_lifecycle_event(s, kLifecycleWaitForOpponent, nullptr, 1200);
+    CHECK(read_combat_trace().wait_opponent_since_ms == 1200);
+    int32_t stuck = 0;
+    CHECK(!is_combat_state_stuck(1200 + kWaitOpponentStuckMs - 1, stuck));
+    CHECK(is_combat_state_stuck(1200 + kWaitOpponentStuckMs, stuck) && stuck == 1);
+    clear_wait_opponent_trace();
+    CHECK(read_combat_trace().wait_opponent_since_ms == 0 && !is_combat_state_stuck(1500, stuck));
+    // Entered battle state stuck (no WaitForOpponentVNext stamp).
+    apply_lifecycle_event(s, kLifecycleEnterState, nullptr, 5000);
+    CHECK(!is_combat_state_stuck(5000 + kBattleStateStuckMs - 1, stuck));
+    CHECK(is_combat_state_stuck(6000 + kBattleStateStuckMs, stuck) && stuck == 2);
+    apply_observation_result(kLifecycleVerifyEligibility, 0, 7000);
+    apply_observation_result(kLifecycleGetFirstBrokenCondition, 2, 7100);
+    CombatTrace tr = read_combat_trace();
+    CHECK(tr.verify_eligibility == 0 && tr.verify_eligibility_ms == 7000);
+    CHECK(tr.broken_condition == 2 && tr.broken_condition_ms == 7100);
+    apply_lifecycle_event(s, kLifecycleCompleteBattle, nullptr, 8000);
+    tr = read_combat_trace();
+    CHECK(tr.complete_last_ms == 8000 && tr.complete_hits == 1);
+    apply_lifecycle_event(s, kLifecycleCombatEnd, nullptr, 9000);
+    CHECK(g_reset_end == 1 && read_combat_trace().state_end_ms == 9000);
+    apply_lifecycle_event(s, kLifecycleCombatExit, nullptr, 9500);
+    CHECK(g_reset_exit == 1 && read_combat_trace().state_exit_ms == 9500);
+    clear_lifecycle_reset_callbacks_for_test();
+
+    // POD foe move predictor: fixed candidates, energy-delta narrowing, bait/nuke role.
+    FoeMovePredictor p;
+    reset_foe_move_predictor(p);
+    CHECK(!p.valid && p.last_role == kFoeRoleUnknown && foe_predictor_bait_x100(p) == 100);
+    CHECK(set_foe_move_candidate(p, 0, 11, 35, 45, 2, 0));   // bait
+    CHECK(set_foe_move_candidate(p, 1, 22, 55, 120, 1, 0));  // nuke
+    CHECK(!set_foe_move_candidate(p, 0, 0, 10, 10, 1, 0));
+    CHECK(!set_foe_move_candidate(p, 4, 33, 10, 10, 1, 0));
+    CHECK(p.valid && p.candidate_count == 2);
+    observe_foe_energy_pod(p, 60, 8, 2, 120, 100);  // high shields/hp -> bait
+    CHECK(p.last_role == kFoeRoleBait && foe_predictor_bait_x100(p) == 150);
+    observe_foe_energy_pod(p, 60, 8, 1, 120, 30);   // low hp -> nuke
+    CHECK(p.last_role == kFoeRoleNuke && foe_predictor_bait_x100(p) == 60);
+    p.last_predicted_slot = 1;
+    record_foe_prediction_result(p, 22);
+    CHECK(p.pred_hits == 1 && (p.seen_mask & 2u));
+    record_foe_prediction_result(p, 11);
+    CHECK(p.pred_misses == 1 && (p.seen_mask & 1u));
+    // Energy delta 35 (60 -> 25) matches only slot 0 and rules out slot 1.
+    observe_foe_energy_pod(p, 25, 8, 1, 120, 100);
+    CHECK(p.observed_casts == 1 && (p.seen_mask & 1u) && (p.ruled_out_mask & 2u));
+    reset_match_foe_predictor();
+    FoeMovePredictor read{};
+    read_match_foe_predictor(read);
+    CHECK(!read.valid && read.pred_hits == 0);
+    reset_for_test();
+}
+
 int main() {
     test_snapshot_and_seqlock();
     test_staleness_watchdog();
@@ -699,6 +784,7 @@ int main() {
     test_hook_bounds();
     test_owner_tick_telemetry();
     test_cold_predictor();
+    test_trace_predictor_and_callbacks();
     if (failures) {
         std::printf("FAIL smart_battle_gen: %d failure(s)\n", failures);
         return 1;

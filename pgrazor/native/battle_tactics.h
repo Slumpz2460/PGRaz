@@ -83,6 +83,33 @@ inline int overfarm_headroom_energy(int energy, const int *costs, int count) {
     if (!cheapest || energy <= cheapest) return 0;
     return energy - cheapest;
 }
+// Configurable overfarm cap: clamp headroom above the cheapest charged-move cost to
+// cap_energy, aligned down to a whole fast-move EnergyDelta (+0x2C). cap_energy <= 0
+// disables the clamp and keeps the uncapped headroom.
+inline int overfarm_headroom_capped(int energy, const int *costs, int count, int cap_energy,
+                                    int fast_energy) {
+    const int headroom = overfarm_headroom_energy(energy, costs, count);
+    if (cap_energy <= 0) return headroom;
+    int cap = cap_energy;
+    if (fast_energy > 0) cap = (cap / fast_energy) * fast_energy;
+    if (cap <= 0) cap = cap_energy;
+    return headroom > cap ? cap : headroom;
+}
+// Fast-move turn timing: DurationTurns (+0x28) wins when known; otherwise the
+// duration_ms value is bucketed to 1..5 turns (500 ms per turn).
+inline int fast_move_turns_aligned(int duration_turns, int duration_ms) {
+    if (duration_turns >= 1) return duration_turns > 5 ? 5 : duration_turns;
+    if (duration_ms <= 0) return 1;
+    const int turns = (duration_ms + 250) / 500;
+    return turns < 1 ? 1 : (turns > 5 ? 5 : turns);
+}
+// Projected energy after N fast-move turns using EnergyDelta (+0x2C).
+inline int projected_energy_after_turns(int energy, int fast_energy, int turns) {
+    if (energy < 0) energy = 0;
+    if (fast_energy < 0) fast_energy = 0;
+    if (turns < 1) turns = 1;
+    return energy + fast_energy * turns;
+}
 inline int overfarm_headroom(const Side &me, const Option *options, int count) {
     int costs[8] = {};
     int n = 0;

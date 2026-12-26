@@ -34,6 +34,7 @@ struct MoveView {
     int32_t power;
     int32_t energy_delta;  // positive gain for fast moves, positive cost for charged moves
     int32_t duration_ms;
+    int32_t duration_turns;  // CombatMoveSettingsProto.DurationTurns (+0x28), 0 when unknown
     uint8_t charged;
     uint8_t known;
     uint8_t reserved[2];
@@ -89,6 +90,12 @@ struct CombatSide {
     double attack_stat;
     double defense_stat;
     double stamina_stat;
+    // Verified 0.441.2 actor fields (copied as plain scalars on cold paths).
+    int32_t attack_boosts_to_broadcast;  // BattleActorState +0x50
+    int32_t attack_boost_watermark;      // BattleActorState +0x64
+    int32_t party_id;                    // BattleActorState +0x70
+    uint8_t move2_purified_exclusive;    // Move.get_Move2IsPurifiedExclusive
+    uint8_t reserved2[3];
     MoveView fast;
     MoveView charged[2];
 };
@@ -108,7 +115,12 @@ struct CombatSnapshot {
     uint8_t hooks_armed;
     uint8_t actor_side_resolved;
     uint8_t post_match_window;
+    uint8_t input_blocked;               // get_IsInputBlocked observation
+    uint8_t fast_attack_disabled;        // DisableFastAttackInputs observation
+    uint8_t suppress_fast_attack_charge; // gesture suppress observation
+    uint8_t swap_widget_ready;           // RefreshSwapWidget observation
     uint8_t reserved[2];
+    int32_t party_id;                    // last observed BattleActorState.PartyId (+0x70)
     CombatSide sides[kActorSideCount];
 };
 
@@ -137,7 +149,129 @@ enum LifecycleEvent : uint8_t {
     kLifecycleShieldOpen = 5,
     kLifecycleShieldDismiss = 6,
     kLifecycleEnergyMaybeChanged = 7,
+    kLifecycleEnterState = 8,
+    kLifecycleSubmitCombatChallenge = 9,
+    kLifecycleWaitForOpponent = 10,
+    kLifecycleCompleteBattle = 11,
+    kLifecycleOpenChallenge = 12,
+    kLifecycleVerifyEligibility = 13,
+    kLifecycleGetFirstBrokenCondition = 14,
 };
+
+// Lightweight POD observation trace filled by the Dobby lifecycle/hook hooks. Every
+// field is mirrored in lock-free atomics; read_combat_trace() copies them without
+// allocating or blocking. Used by the pre-queue gate, the stuck-state watchdog and
+// match-end telemetry.
+struct CombatTrace {
+    uint64_t state_enter_ms;
+    uint64_t state_end_ms;
+    uint64_t state_exit_ms;
+    uint64_t wait_opponent_since_ms;
+    uint64_t wait_opponent_last_ms;
+    uint64_t submit_last_ms;
+    uint64_t complete_last_ms;
+    uint64_t cinematic_until_ms;
+    uint64_t input_blocked_until_ms;
+    uint64_t verify_eligibility_ms;
+    uint64_t broken_condition_ms;
+    uint32_t wait_opponent_hits;
+    uint32_t submit_hits;
+    uint32_t complete_hits;
+    uint32_t open_challenge_hits;
+    uint32_t get_leagues_hits;
+    int32_t ui_mode;
+    int32_t verify_eligibility;
+    int32_t broken_condition;
+    int32_t remaining_shields;
+    int32_t party_id;
+    uint8_t input_blocked;
+    uint8_t fast_attack_inputs_disabled;
+    uint8_t suppress_fast_attack_on_charge;
+    uint8_t swap_widget_ready;
+    uint8_t battle_state;  // 0 none, 1 entered, 2 ended, 3 exited
+    uint8_t move2_purified_exclusive;
+    uint8_t reserved[2];
+};
+static_assert(std::is_trivially_copyable_v<CombatTrace>, "CombatTrace must be POD");
+static_assert(std::is_standard_layout_v<CombatTrace>, "CombatTrace must be standard layout");
+
+constexpr uint64_t kWaitOpponentStuckMs = 30000;
+constexpr uint64_t kBattleStateStuckMs = 90000;
+
+// Lock-free copy of the observation atomics. Never allocates or logs.
+CombatTrace read_combat_trace() noexcept;
+void reset_combat_trace_for_test() noexcept;
+// True when WaitForOpponentVNext or an entered CombatVNextBattleState is stuck.
+// out_state: 1 = WaitForOpponentVNext stuck, 2 = battle state stuck.
+bool combat_state_stuck(uint64_t now_ms, const CombatTrace &trace, int32_t &out_state) noexcept;
+bool is_combat_state_stuck(uint64_t now_ms, int32_t &out_state) noexcept;
+// Recovery helper: clears the WaitForOpponentVNext start stamp after a watchdog action.
+void clear_wait_opponent_trace() noexcept;
+// Records the return value of VerifyEligibility / GetFirstBrokenCondition hooks.
+void apply_observation_result(LifecycleEvent event, uintptr_t result, uint64_t now_ms) noexcept;
+
+// ----- POD foe move predictor ---------------------------------------------------
+// Fixed-size per-match POD. Reset by the EnterState / EndCombatBattle / ExitState
+// lifecycle callbacks. Candidates are narrowed from observed energy deltas and cast
+// history; cold-path CombatMoveSettingsProto / CombatMoveBuffsProto reads fill the
+// ids/costs/power/turns outside any hook. Bait vs nuke weighting shifts with shield and
+// HP pressure (high shields/HP -> bait, low HP/shield pressure -> nuke/KO).
+constexpr int kFoePredictorCandidates = 4;
+
+enum FoeMoveRole : uint8_t {
+    kFoeRoleUnknown = 0,
+    kFoeRoleBait = 1,
+    kFoeRoleNuke = 2,
+};
+
+struct FoeMovePredictor {
+    int32_t candidate_move_ids[kFoePredictorCandidates];
+    int32_t candidate_costs[kFoePredictorCandidates];
+    int32_t candidate_power[kFoePredictorCandidates];
+    int32_t candidate_turns[kFoePredictorCandidates];
+    int32_t prior_weights[kFoePredictorCandidates];
+    int32_t buff_activation_chance[kFoePredictorCandidates];
+    uint32_t seen_mask;
+    uint32_t ruled_out_mask;
+    int32_t last_observed_energy;
+    int32_t observed_casts;
+    int32_t pred_hits;
+    int32_t pred_misses;
+    int32_t last_predicted_slot;
+    int32_t last_bait_weight;
+    int32_t last_nuke_weight;
+    uint8_t candidate_count;
+    uint8_t last_role;
+    uint8_t move2_purified_exclusive;
+    uint8_t valid;
+    uint8_t reserved[4];
+};
+static_assert(std::is_trivially_copyable_v<FoeMovePredictor>, "FoeMovePredictor must be POD");
+static_assert(std::is_standard_layout_v<FoeMovePredictor>, "FoeMovePredictor must be standard layout");
+
+void reset_foe_move_predictor(FoeMovePredictor &p) noexcept;
+bool set_foe_move_candidate(FoeMovePredictor &p, int slot, int32_t move_id, int32_t energy_cost,
+                            int32_t power, int32_t duration_turns,
+                            int32_t prior_weight = 0) noexcept;
+void observe_foe_energy_pod(FoeMovePredictor &p, int32_t energy, int32_t fast_energy,
+                            int32_t foe_shields, int32_t foe_hp, int32_t my_hp) noexcept;
+void record_foe_prediction_result(FoeMovePredictor &p, int32_t observed_move_id) noexcept;
+int32_t foe_predictor_bait_x100(const FoeMovePredictor &p) noexcept;
+void read_match_foe_predictor(FoeMovePredictor &out) noexcept;
+void reset_match_foe_predictor() noexcept;
+
+// ----- Lifecycle reset callbacks (zero allocation, no lock) --------------------
+enum LifecycleResetKind : uint8_t {
+    kResetEnterState = 0,
+    kResetEndCombatBattle = 1,
+    kResetExitState = 2,
+};
+using LifecycleResetCallback = void (*)(LifecycleResetKind kind) noexcept;
+
+// Registers one fixed-size callback slot (up to 4). Returns false when full or null.
+bool register_lifecycle_reset_callback(LifecycleResetCallback cb) noexcept;
+void clear_lifecycle_reset_callbacks_for_test() noexcept;
+void dispatch_lifecycle_reset(LifecycleResetKind kind) noexcept;
 
 // ----- Seqlock -----------------------------------------------------------------
 // Single-writer publish. The writer stamps a monotonic frame_seq and publishes the whole

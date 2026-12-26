@@ -49,6 +49,16 @@ extern "C" void pgr_gbl_report_match_end(int result) __attribute__((weak));
 // Focused host tests that compile gbl_autopvp.cpp without smart_battle_gen leave it null.
 extern "C" bool pgraz_sbg_try_read_snapshot(void *, int) __attribute__((weak));
 extern "C" uint32_t pgraz_sbg_hook_hit_count(uint8_t) __attribute__((weak));
+extern "C" bool pgraz_sbg_read_combat_trace(void *, int) __attribute__((weak));
+extern "C" bool pgraz_sbg_combat_state_stuck(uint64_t, int32_t *) __attribute__((weak));
+extern "C" void pgraz_sbg_clear_wait_opponent() __attribute__((weak));
+extern "C" bool pgraz_sbg_foe_predictor_read(void *, int) __attribute__((weak));
+extern "C" void pgraz_sbg_foe_predictor_reset() __attribute__((weak));
+extern "C" void pgraz_sbg_foe_predictor_observe(int32_t, int32_t, int32_t, int32_t, int32_t)
+    __attribute__((weak));
+extern "C" bool pgraz_sbg_foe_predictor_set_candidate(int, int32_t, int32_t, int32_t, int32_t, int32_t)
+    __attribute__((weak));
+extern "C" int32_t pgraz_sbg_foe_predictor_bait_x100() __attribute__((weak));
 
 // Weak Smart Battle Gen post-match gate (strong definitions in smart_battle_gen).
 namespace pgr_sbg {
@@ -110,6 +120,13 @@ constexpr uint64_t kLeagueHubPausedBackoffMs = 30000;
 constexpr int kPartySlotCount = 5;
 // Short gate after a scene-changing click while Unity loads the black screen.
 constexpr uint64_t kSceneTransitionCooldownMs = 900;
+// Configurable overfarm energy cap aligned to fast-move EnergyDelta (+0x2C).
+constexpr int kOverfarmCapEnergy = 80;
+// Pre-queue gate backoff bounds before SubmitCombatChallengePokemon (0xABD4320).
+constexpr uint64_t kPreQueueBackoffBaseMs = 800;
+constexpr uint64_t kPreQueueBackoffMaxMs = 8000;
+// Rate limit for repeated STAY/wait decision lines.
+constexpr uint64_t kStayLogMs = 2500;
 
 uint64_t clock_ms() {
     timespec t{};
@@ -170,6 +187,20 @@ struct MatchState {
     int def_stage[kPartySlotCount] = {0};
     pgr_tactics::MoveTracker foe_moves;  // read-only foe fast-move count / catch hint
     pgr_gbl_predict::MatchPredictor predictor;  // fixed-size zero-allocation prediction state
+    // Compact match telemetry counters for the ONE match-end summary line.
+    int turns = 0;
+    int swaps_ok = 0;
+    int swaps_blocked = 0;
+    int cmp_wins = 0;
+    int shields_spent = 0;
+    int last_turn_seen = 0;
+    bool summary_logged = false;
+    const char *last_swap_block = "";
+    uint64_t last_swap_block_ms = 0;
+    // POD foe predictor snapshot for this frame (read from smart_battle_gen).
+    int pod_role = 0;
+    int pod_bait_x100 = 100;
+    int pod_candidate_dex = 0;
 };
 
 // Clears atk_stage/def_stage strictly on the outgoing party slot during a swap. The
@@ -314,6 +345,11 @@ bool g_party_rank_done = false;
 bool g_party_paused = false;
 uint64_t g_party_pause_ms = 0;
 std::string g_party_pause_reason;
+// Pre-queue validation gate state with capped backoff.
+int g_prequeue_fail_attempts = 0;
+uint64_t g_prequeue_backoff_until = 0;
+uint64_t g_stay_log_ms = 0;
+char g_stay_log_key[96] = {};
 // Cold-path TeamSelect candidate sync cache (never touched from hooks).
 std::map<uint64_t, pgr_sbg::TeamPickerCandidateCache> g_party_picker_cache;
 const PgrSharedMetadataOutput *g_metadata = nullptr;
@@ -492,6 +528,17 @@ Telemetry telemetry_from_dobby_snapshot(const pgr_sbg::CombatSnapshot &snap) noe
         t.foe_charge_ms[i] = foe->charged[i].duration_ms;
     }
     t.guaranteed_faint = (me->active_fainted || me->current_health <= 0) ? 1 : 0;
+    t.current_turn = snap.current_turn;
+    t.swap_available_turn = me->swap_available_turn;
+    t.remaining_shields = me->remaining_shields;
+    t.current_shields = me->current_shields;
+    t.attack_boosts = me->attack_boosts_to_broadcast;
+    t.boost_watermark = me->attack_boost_watermark;
+    t.party_id = me->party_id > 0 ? me->party_id : snap.party_id;
+    t.foe_attack = foe->attack_stat > 0.0 ? int(foe->attack_stat + 0.5) : 0;
+    t.active_fast_turns = me->fast.duration_turns;
+    t.overfarm_cap = kOverfarmCapEnergy;
+    t.move2_purified_exclusive = me->move2_purified_exclusive;
     return t;
 }
 
@@ -543,6 +590,8 @@ void clear_guard_state_locked() {
     g_last_charge_skip_energy = -1;
     g_switch_log_key.clear();
     g_switch_log_ms = 0;
+    g_stay_log_key[0] = '\0';
+    g_stay_log_ms = 0;
 }
 
 void log_guard_locked(const char *reason, Mode mode, uint64_t token) {
@@ -653,7 +702,7 @@ void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
                   "op=Switch mode=%d(%s) sessionToken=%llu decision=%s why=%s swap_score=%.2f "
                   "active_score=%.2f delta=%.2f foe_types=%d/%d cooldown_ms=%llu "
                   "switchTimerMs=%d fastPhase=%d postCharge=%d forceSwap=%d banked=%d voluntary=%d "
-                  "gestureDisabled=%d active_dex=%d foe_dex=%d hp=%d/%d bench=%d action=%s",
+                  "gestureDisabled=%d swapKind=%d blockDetail=%s active_dex=%d foe_dex=%d hp=%d/%d bench=%d action=%s",
                   int(mode), mode_name(mode), static_cast<unsigned long long>(token), name, why,
                   decision.swap_score, decision.active_score, decision.net_delta,
                   decision.foe_types[0], decision.foe_types[1],
@@ -662,6 +711,8 @@ void log_switch_decision_locked(const pgr_gbl_switch::Decision &decision,
                   decision.post_charge_window ? 1 : 0, decision.force_swap ? 1 : 0,
                   decision.banked_switch ? 1 : 0, decision.voluntary_swap ? 1 : 0,
                   g_gesture_disabled.load(std::memory_order_acquire) ? 1 : 0,
+                  int(decision.swap_kind),
+                  decision.block_detail && decision.block_detail[0] ? decision.block_detail : "none",
                   telemetry.active_dex, telemetry.foe_dex, telemetry.hp, telemetry.max_hp,
                   telemetry.bench_count, action ? action : "NONE");
     __android_log_print(4, "PGRazorGBL", "%s", line);
@@ -755,7 +806,8 @@ uint64_t retry_backoff(int attempts) {
 // the foe move pool. The incoming/queued charged move is preferred; otherwise the strongest
 // known or observed foe charged move is used. Zero heap allocation, noexcept.
 pgr_gbl_predict::ShieldEvInput make_shield_ev_input(
-    const Telemetry &t, const pgr_gbl_predict::MatchPredictor &pred, bool want_win) noexcept {
+    const Telemetry &t, const pgr_gbl_predict::MatchPredictor &pred, bool want_win,
+    int pod_role = 0, int pod_bait_x100 = 100) noexcept {
     pgr_gbl_predict::ShieldEvInput si;
     si.tanking = !want_win;
     int idx = -1;
@@ -807,10 +859,25 @@ pgr_gbl_predict::ShieldEvInput make_shield_ev_input(
     si.defense = t.active_defense > 0.0 ? t.active_defense : 170.0;
     si.hp = t.hp > 0 ? t.hp : 1;
     si.max_hp = t.max_hp > 0 ? t.max_hp : 1;
-    si.shields = t.shields;
+    // Shield spend gates read both BattleActorState.get_RemainingCombatShields and
+    // BattlePokemonState.CurrentShields (+0x6C); the lower known value wins.
+    {
+        const int rem = t.remaining_shields >= 0 ? t.remaining_shields : t.shields;
+        const int cur = t.current_shields >= 0 ? t.current_shields : t.shields;
+        si.shields = rem >= 0 && cur >= 0 ? std::min(rem, cur) : (rem >= 0 ? rem : cur);
+    }
     si.foe_shields = t.foe_shields >= 0 ? t.foe_shields : 1;
-    si.early_pivot = t.shields >= 2 && si.foe_shields >= 2;
+    si.early_pivot = si.shields >= 2 && si.foe_shields >= 2;
     si.bait_ratio = pred.bait_ratio(t.foe_dex);
+    // AttackBoostsToBroadcast (+0x50) / AttackBoostBroadcastSerialWatermark (+0x64):
+    // pending boost broadcasts raise the incoming damage estimate before spending a shield.
+    si.boost_pending = t.attack_boosts > 0 && t.boost_watermark < t.attack_boosts;
+    // POD foe predictor role shifts bait vs nuke/KO weighting.
+    if (pod_bait_x100 > 0 && pod_bait_x100 != 100) {
+        si.bait_ratio *= double(pod_bait_x100) / 100.0;
+    }
+    if (pod_role == 1) si.bait_move = true;
+    else if (pod_role == 2) si.bait_move = false;
     bool observed = false;
     for (int i = 0; i < pred.foe_charged_pool.count; ++i) {
         const pgr_gbl_predict::MoveBelief &mb = pred.foe_charged_pool.moves[i];
@@ -880,7 +947,11 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
         si.prompt_active = shield_prompt;
         si.incoming_charged_id = t.incoming_charged_id;
         si.shield_choice = t.shield_choice;
-        si.shields = t.shields;
+        {
+            const int rem = t.remaining_shields >= 0 ? t.remaining_shields : t.shields;
+            const int cur = t.current_shields >= 0 ? t.current_shields : t.shields;
+            si.shields = rem >= 0 && cur >= 0 ? std::min(rem, cur) : (rem >= 0 ? rem : cur);
+        }
         si.last_incoming = m.last_incoming;
         si.cooldown = m.last_shield != 0 && now >= m.last_shield &&
                       now - m.last_shield < kShieldCooldownMs &&
@@ -893,16 +964,17 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
         // bait_ratio are inside make_shield_ev_input/shield_ev; telemetry/pools stay read-only.
         const bool shield_opportunity = shield.trigger || t.incoming_charged_id > 0 || shield_prompt;
         if (shield_opportunity) {
-            const pgr_gbl_predict::ShieldEvInput ev_in = make_shield_ev_input(t, m.predictor, want_win);
+            const pgr_gbl_predict::ShieldEvInput ev_in =
+                make_shield_ev_input(t, m.predictor, want_win, m.pod_role, m.pod_bait_x100);
             const pgr_gbl_predict::ShieldEvResult ev = pgr_gbl_predict::shield_ev(ev_in);
             const char *source = shield_move_source(t, m.predictor);
-            const bool gate_ok = want_win && shield_policy && !paused && !si.cooldown && t.shields > 0;
+            const bool gate_ok = want_win && shield_policy && !paused && !si.cooldown && si.shields > 0;
             const bool use = gate_ok && ev_in.incoming_type > 0 && pgr_gbl_predict::should_shield_ev(ev_in);
             const char *decision = use ? "use" : "tank";
             if (!want_win) decision = "skip:tanking";
             else if (paused) decision = "skip:paused";
             else if (!shield_policy) decision = "skip:toggle off";
-            else if (t.shields <= 0) decision = "skip:shields=0";
+            else if (si.shields <= 0) decision = "skip:shields=0";
             else if (si.cooldown) decision = "skip:cooldown";
             if (shield_evaluated) *shield_evaluated = true;
             if (shield_ev_out) *shield_ev_out = ev;
@@ -1036,6 +1108,8 @@ void reset_party_state_locked() {
     g_party_rank_ms = 0;
     g_party_last_seen_ms = 0;
     g_party_pause_ms = 0;
+    g_prequeue_fail_attempts = 0;
+    g_prequeue_backoff_until = 0;
     // g_party_picker_cache intentionally survives here: freshness metadata is keyed by
     // PokemonProto id and reset only by reset_for_test (or bounded at 4096 rows).
 }
@@ -4384,6 +4458,48 @@ const char *action_name(Action action) {
 }
 
 // One navigation action per call; returns the current state name for throttled logs.
+// Pre-queue gate before SubmitCombatChallengePokemon (0xABD4320): validates the actor
+// PartyId (+0x70), GetFirstBrokenCondition (0xABC17E4) and VerifyEligibility (0xAFD5C20)
+// observations from the Dobby trace. Pure POD, no allocation.
+struct PreQueueGate {
+    bool ready = true;
+    const char *reason = "ready";
+    uint64_t backoff_ms = 0;
+};
+inline PreQueueGate evaluate_prequeue_gate(int party_id, bool party_id_known,
+                                           const pgr_sbg::CombatTrace &trace, bool trace_known,
+                                           uint64_t now_ms, int failures) noexcept {
+    PreQueueGate out;
+    constexpr uint64_t kFreshMs = 30000;
+    if (party_id_known && party_id <= 0) {
+        out.ready = false;
+        out.reason = "party_id_missing";
+    }
+    if (out.ready && trace_known) {
+        const bool broken_fresh = trace.broken_condition > 0 && trace.broken_condition_ms &&
+            (!now_ms || now_ms < trace.broken_condition_ms ||
+             now_ms - trace.broken_condition_ms <= kFreshMs);
+        if (broken_fresh) {
+            out.ready = false;
+            out.reason = "first_broken_condition";
+        }
+        const bool verify_fresh = trace.verify_eligibility_ms &&
+            (!now_ms || now_ms < trace.verify_eligibility_ms ||
+             now_ms - trace.verify_eligibility_ms <= kFreshMs);
+        if (out.ready && verify_fresh && trace.verify_eligibility == 0) {
+            out.ready = false;
+            out.reason = "verify_eligibility_failed";
+        }
+    }
+    if (!out.ready) {
+        // Capped exponential backoff: 800ms, 1.6s, 3.2s, 6.4s, 8s max.
+        uint64_t delay = kPreQueueBackoffBaseMs;
+        for (int i = 1; i < failures && delay < kPreQueueBackoffMaxMs; ++i) delay *= 2;
+        out.backoff_ms = delay > kPreQueueBackoffMaxMs ? kPreQueueBackoffMaxMs : delay;
+    }
+    return out;
+}
+
 std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
     (void)token;
     {
@@ -4613,6 +4729,47 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
                                         paused_reason.empty() ? "rank failed" : paused_reason.c_str(),
                                         party_clicks);
                 return ui_set_stage("party_paused");
+            }
+            // Pre-queue validation gate before party confirm / SubmitCombatChallengePokemon.
+            {
+                uint64_t backoff_until = 0;
+                int failures = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g_ui_mu);
+                    backoff_until = g_prequeue_backoff_until;
+                    failures = g_prequeue_fail_attempts;
+                }
+                if (backoff_until && now < backoff_until) {
+                    log_ui_status_throttled("PreQueue", "blocked", "backoff_active", failures);
+                    return ui_set_stage("party_wait");
+                }
+                int known_pid = 0;
+                {
+                    std::lock_guard<std::mutex> lock(g_mu);
+                    if (g_match.active) known_pid = g_last_telemetry.party_id;
+                }
+                pgr_sbg::CombatTrace trace{};
+                const bool have_trace = pgraz_sbg_read_combat_trace &&
+                    pgraz_sbg_read_combat_trace(&trace, int(sizeof(trace)));
+                const int party_id = known_pid > 0 ? known_pid : trace.party_id;
+                const bool party_id_known = party_id > 0 || known_pid != 0;
+                const PreQueueGate gate = evaluate_prequeue_gate(
+                    party_id, party_id_known, trace, have_trace, now, failures);
+                if (!gate.ready) {
+                    {
+                        std::lock_guard<std::mutex> lock(g_ui_mu);
+                        ++g_prequeue_fail_attempts;
+                        g_prequeue_backoff_until = now + gate.backoff_ms;
+                    }
+                    log_ui_status_throttled("PreQueue", "blocked", gate.reason,
+                                            g_prequeue_fail_attempts);
+                    return ui_set_stage("party_wait");
+                }
+                if (failures || backoff_until) {
+                    std::lock_guard<std::mutex> lock(g_ui_mu);
+                    g_prequeue_fail_attempts = 0;
+                    g_prequeue_backoff_until = 0;
+                }
             }
             const char *submit_used = "method";
             bool submitted = false;
@@ -5128,6 +5285,46 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         g_combat_reader_flags.store(reader_bits, std::memory_order_release);
         g_challenge_reader_flags.store(reader_bits, std::memory_order_release);
     }
+    // Lock-free Dobby lifecycle/observation trace (stuck-state watchdog + pre-queue gate).
+    pgr_sbg::CombatTrace combat_trace{};
+    bool have_trace = false;
+    if (pgraz_sbg_read_combat_trace) {
+        have_trace = pgraz_sbg_read_combat_trace(&combat_trace, int(sizeof(combat_trace)));
+    }
+    int32_t stuck_state = 0;
+    const bool state_stuck =
+        pgraz_sbg_combat_state_stuck && pgraz_sbg_combat_state_stuck(now, &stuck_state);
+    if (snapshot_live && telemetry.valid) {
+        const pgr_sbg::CombatSide &snap_me =
+            snap.sides[pgr_sbg::SIDE_PLAYER].present
+                ? snap.sides[pgr_sbg::SIDE_PLAYER]
+                : snap.sides[snap.actor_side == pgr_sbg::SIDE_OPPONENT ? pgr_sbg::SIDE_OPPONENT
+                                                                       : pgr_sbg::SIDE_PLAYER];
+        if (snap_me.present) {
+            if (telemetry.current_turn <= 0) telemetry.current_turn = snap.current_turn;
+            if (telemetry.swap_available_turn <= 0)
+                telemetry.swap_available_turn = snap_me.swap_available_turn;
+            if (telemetry.remaining_shields < 0) telemetry.remaining_shields = snap_me.remaining_shields;
+            if (telemetry.current_shields < 0) telemetry.current_shields = snap_me.current_shields;
+            if (telemetry.attack_boosts <= 0)
+                telemetry.attack_boosts = snap_me.attack_boosts_to_broadcast;
+            if (telemetry.boost_watermark <= 0)
+                telemetry.boost_watermark = snap_me.attack_boost_watermark;
+            if (telemetry.party_id <= 0) {
+                telemetry.party_id = snap_me.party_id > 0 ? snap_me.party_id : snap.party_id;
+            }
+            if (telemetry.active_fast_turns <= 0)
+                telemetry.active_fast_turns = snap_me.fast.duration_turns;
+            if (telemetry.move2_purified_exclusive == 0)
+                telemetry.move2_purified_exclusive = snap_me.move2_purified_exclusive ? 1 : 0;
+        }
+    }
+    if (have_trace) {
+        if (combat_trace.party_id > 0 && telemetry.party_id <= 0)
+            telemetry.party_id = combat_trace.party_id;
+        if (combat_trace.cinematic_until_ms > now) telemetry.cinematic_watermark = 1;
+    }
+    if (telemetry.valid && telemetry.overfarm_cap <= 0) telemetry.overfarm_cap = kOverfarmCapEnergy;
 
     bool combat_scope = false;
     bool host_stopping = false;
@@ -5170,6 +5367,11 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         try { shield_prompt = native_shield_prompt_active(); } catch (...) { shield_prompt = false; }
         // Dobby ShieldModal.Open hook is authoritative when the GUI reader says false.
         if (snapshot_live && snap.shield_modal_open) shield_prompt = true;
+        // get_IsInputBlocked / DisableFastAttackInputs observations share the same gate.
+        if (have_trace && combat_trace.input_blocked &&
+            combat_trace.input_blocked_until_ms > now) {
+            input_blocked = true;
+        }
     }
     // Clear a stale input_blocked latch when a fresh Dobby snapshot is in battle and no
     // shield modal is open (CombatVNext.Start active). Charge/swap are not skipped forever.
@@ -5262,9 +5464,14 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (hint.next_cost > 0 && telemetry.foe_energy >= hint.next_cost) telemetry.catch_state = 3;
             else if (hint.catch_swap) telemetry.catch_state = 2;
             else if (hint.next_cost > 0) telemetry.catch_state = 1;
+            // Align fast-move DurationTurns (+0x28) and EnergyDelta (+0x2C) with the
+            // configurable overfarm cap.
+            telemetry.active_fast_turns = pgr_tactics::fast_move_turns_aligned(
+                telemetry.active_fast_turns, telemetry.active_fast_ms);
+            if (telemetry.overfarm_cap <= 0) telemetry.overfarm_cap = kOverfarmCapEnergy;
             int costs[2] = {telemetry.active_charge_energy[0], telemetry.active_charge_energy[1]};
-            telemetry.overfarm_headroom = pgr_tactics::overfarm_headroom_energy(
-                telemetry.energy, costs, 2);
+            telemetry.overfarm_headroom = pgr_tactics::overfarm_headroom_capped(
+                telemetry.energy, costs, 2, telemetry.overfarm_cap, telemetry.active_fast_energy);
         }
         // Read-only telemetry snapshot: keep species/type/HP/bench/cooldown fields alive
         // across transition frames (invalid live sample) while a match is still active.
@@ -5299,6 +5506,13 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 } else if (host_failed) {
                     log_guard_locked("guard:combat_host_failed:bypass_prebattle", active_mode, token);
                 }
+                if (state_stuck) {
+                    if (pgraz_sbg_clear_wait_opponent) pgraz_sbg_clear_wait_opponent();
+                    log_guard_locked(stuck_state == 1
+                                         ? "guard:watchdog_WaitForOpponentVNext_stuck"
+                                         : "guard:watchdog_CombatVNextBattleState_stuck",
+                                     active_mode, token);
+                }
                 g_busy.store(false, std::memory_order_release);
             } else {
                 if (!g_last_guard.empty() && g_last_guard.find("early_return:") == std::string::npos) {
@@ -5310,7 +5524,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 m.active = true;
                 m.started = now;
                 m.last_combat = now;
+                m.pod_bait_x100 = 100;
                 started_match = true;
+                if (pgraz_sbg_foe_predictor_reset) pgraz_sbg_foe_predictor_reset();
                 g_busy.store(true, std::memory_order_release);
             }
         }
@@ -5320,12 +5536,56 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         if (m.active && telemetry.valid) {
             bool swap_committed_now = false;
             reconcile_swap_state_locked(m, telemetry, now, swap_committed_now);
-            if (swap_committed_now && __android_log_print) {
-                log_action_locked("SWAP", "smart_battle", "swap-committed", active_mode, token);
+            if (swap_committed_now) {
+                ++m.swaps_ok;
+                if (__android_log_print) {
+                    log_action_locked("SWAP", "smart_battle", "swap-committed", active_mode, token);
+                }
             }
         }
         // Latch real opponent moves/types as soon as live combat telemetry is available.
         if (m.active && telemetry.valid) {
+            if (telemetry.current_turn > m.turns) m.turns = telemetry.current_turn;
+            if (telemetry.current_turn > m.last_turn_seen)
+                m.last_turn_seen = telemetry.current_turn;
+            // POD foe predictor candidates from telemetry (cold owner thread, fixed-size).
+            if (pgraz_sbg_foe_predictor_set_candidate && telemetry.foe_dex > 0) {
+                if (m.pod_candidate_dex != telemetry.foe_dex) {
+                    m.pod_candidate_dex = telemetry.foe_dex;
+                    if (pgraz_sbg_foe_predictor_reset) pgraz_sbg_foe_predictor_reset();
+                    int slot = 0;
+                    for (int i = 0; i < 2 && slot < 4; ++i) {
+                        if (telemetry.foe_charge_power[i] <= 0 &&
+                            telemetry.foe_charge_energy[i] <= 0)
+                            continue;
+                        const int32_t id = i == 0
+                            ? (telemetry.foe_charge_type[0] > 0 ? telemetry.foe_charge_type[0] : 100)
+                            : 100 + (telemetry.foe_charge_type[1] > 0
+                                         ? telemetry.foe_charge_type[1]
+                                         : (telemetry.foe_charge_type[0] > 0
+                                                ? telemetry.foe_charge_type[0]
+                                                : 1));
+                        pgraz_sbg_foe_predictor_set_candidate(
+                            slot, id, telemetry.foe_charge_energy[i],
+                            telemetry.foe_charge_power[i], 0, 0);
+                        ++slot;
+                    }
+                }
+                if (pgraz_sbg_foe_predictor_observe && telemetry.foe_energy > 0) {
+                    pgraz_sbg_foe_predictor_observe(
+                        telemetry.foe_energy, telemetry.foe_fast_energy, telemetry.foe_shields,
+                        telemetry.foe_hp, telemetry.hp);
+                }
+            }
+            if (pgraz_sbg_foe_predictor_read) {
+                pgr_sbg::FoeMovePredictor fp{};
+                if (pgraz_sbg_foe_predictor_read(&fp, int(sizeof(fp)))) {
+                    m.pod_role = fp.valid ? int(fp.last_role) : 0;
+                    m.pod_bait_x100 = pgraz_sbg_foe_predictor_bait_x100
+                                          ? int(pgraz_sbg_foe_predictor_bait_x100())
+                                          : 100;
+                }
+            }
             observe_foe_moves_locked(telemetry);
             m.predictor.observe_foe(telemetry.foe_dex, telemetry.foe_energy,
                                     telemetry.foe_fast_type, telemetry.foe_fast_power,
@@ -5334,8 +5594,8 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                     telemetry.valid);
             const bool want_win_ev = active_mode == Mode::AUTO_WIN ||
                                      (active_mode == Mode::SCHEDULED && scheduled_win);
-            const pgr_gbl_predict::ShieldEvInput si =
-                make_shield_ev_input(telemetry, m.predictor, want_win_ev);
+            const pgr_gbl_predict::ShieldEvInput si = make_shield_ev_input(
+                telemetry, m.predictor, want_win_ev, m.pod_role, m.pod_bait_x100);
             m.predictor.last_shield_ev = pgr_gbl_predict::shield_ev(si);
             // Arm the monotonic 0-turn post-charge deadline even if the frame that saw the
             // charge land slipped past the old single-tick boolean window.
@@ -5358,12 +5618,30 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         const bool host_ended = !started_match && (host_stopping || host_failed);
         const bool grace_expired = m.last_combat && now >= m.last_combat &&
                                    now - m.last_combat >= kEndGraceMs && !in_transition;
-        const bool battle_over = host_ended || battle_ended_event || grace_expired;
-        if (timed_out && !m.watchdog_quit) {
+        // CompletePvpVNextCombatBattle (0xABD3B44) / EndCombatBattle (0x96EB83C) trace
+        // timestamps end the active match on the hook event itself.
+        const bool hook_completed = m.active && have_trace &&
+            ((combat_trace.complete_last_ms && combat_trace.complete_last_ms >= m.started &&
+              combat_trace.complete_last_ms <= now) ||
+             (combat_trace.state_end_ms && combat_trace.state_end_ms >= m.started &&
+              combat_trace.state_end_ms <= now));
+        const bool state_timeout = state_stuck && !m.watchdog_quit;
+        const bool battle_over = host_ended || battle_ended_event || grace_expired || hook_completed;
+        if ((timed_out || state_timeout) && !m.watchdog_quit) {
             m.watchdog_quit = true;
             m.last_quit = now;
             m.quit_attempts = 1;
             action = Action::QUIT_MATCH;
+            if (state_timeout) {
+                if (have_trace && pgraz_sbg_clear_wait_opponent) pgraz_sbg_clear_wait_opponent();
+                if (__android_log_print) {
+                    __android_log_print(4, "PGRazorGBL",
+                                        "op=Watchdog state=%s reason=stuck_state turn=%d",
+                                        stuck_state == 1 ? "WaitForOpponentVNext"
+                                                        : "CombatVNextBattleState",
+                                        telemetry.current_turn);
+                }
+            }
         } else if (battle_over || timed_out) {
             m.ended = true;
             if (!m.reported) {
@@ -5377,6 +5655,26 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                     const double outcome = completion_result == 1 ? 1.0
                         : (completion_result == 0 ? 0.0 : 0.5);
                     m.predictor.note_result(telemetry.foe_dex, outcome);
+                }
+                // ONE compact match-end summary at Complete/EndCombatBattle.
+                if (!m.summary_logged) {
+                    m.summary_logged = true;
+                    pgr_sbg::FoeMovePredictor fp{};
+                    int pred_hits = 0, pred_misses = 0;
+                    if (pgraz_sbg_foe_predictor_read &&
+                        pgraz_sbg_foe_predictor_read(&fp, int(sizeof(fp)))) {
+                        pred_hits = fp.pred_hits;
+                        pred_misses = fp.pred_misses;
+                    }
+                    const int pid = telemetry.party_id > 0 ? telemetry.party_id : snap.party_id;
+                    if (__android_log_print) {
+                        __android_log_print(
+                            4, "PGRazorGBL",
+                            "op=MatchEnd party_id=%d turns=%d swaps_ok=%d swaps_blocked=%d "
+                            "cmp_wins=%d shields_spent=%d pred_hits=%d pred_misses=%d outcome=%d",
+                            pid, m.turns, m.swaps_ok, m.swaps_blocked, m.cmp_wins,
+                            m.shields_spent, pred_hits, pred_misses, completion_result);
+                    }
                 }
             }
             const bool claim_window_elapsed = m.last_claim && now >= m.last_claim &&
@@ -5576,7 +5874,14 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 ctx.force_swap = sw_t.hp <= 0 || sw_t.guaranteed_faint != 0;
                 ctx.species_prior = m.predictor.species_prior(sw_t.foe_dex);
                 ctx.bait_ratio = m.predictor.bait_ratio(sw_t.foe_dex);
-                ctx.voluntary_swap_available = !diag_only && !input_blocked && !manual_leave_prompt &&
+                // Turn gate (SwapAvailableTurn +0x78) and vNext input/cinematic watermark
+                // flags produce explicit block reasons inside pgr_gbl_switch::decide().
+                ctx.current_turn = sw_t.current_turn;
+                ctx.swap_available_turn = sw_t.swap_available_turn;
+                ctx.ui_input_blocked = input_blocked;
+                ctx.cinematic_watermark = sw_t.cinematic_watermark != 0 ||
+                                          telemetry.cinematic_watermark != 0;
+                ctx.voluntary_swap_available = !diag_only && !manual_leave_prompt &&
                     (m.swap_fail_until == 0 || now >= m.swap_fail_until);
                 ctx.vnext_gui_missing = g_vnext_gui_missing.load(std::memory_order_acquire) &&
                                         !dobby_in_battle;
@@ -5626,6 +5931,28 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 swap_why = decision.why;
                 swap_foe0 = decision.foe_types[0];
                 swap_foe1 = decision.foe_types[1];
+                // Count voluntary-swap blocks once per reason change (or 1s), never per frame.
+                if (!diag_only && decision.swap_index < 0 && decision.why) {
+                    const char *why = decision.why;
+                    const bool is_block = std::strcmp(why, "swap_turn_locked") == 0 ||
+                        std::strcmp(why, "ui_input_blocked") == 0 ||
+                        std::strcmp(why, "cinematic_watermark") == 0 ||
+                        std::strcmp(why, "cooldown_active") == 0 ||
+                        std::strcmp(why, "no_bench") == 0 ||
+                        std::strcmp(why, "delta_below_threshold") == 0 ||
+                        std::strcmp(why, "voluntary_swap_unavailable") == 0 ||
+                        std::strcmp(why, "vnext-gui-missing") == 0 ||
+                        std::strcmp(why, "energy carryover") == 0;
+                    if (is_block) {
+                        const char *last = m.last_swap_block ? m.last_swap_block : "";
+                        if (std::strcmp(last, why) != 0 || !m.last_swap_block_ms ||
+                            now < m.last_swap_block_ms || now - m.last_swap_block_ms >= 1000) {
+                            ++m.swaps_blocked;
+                            m.last_swap_block = why;
+                            m.last_swap_block_ms = now;
+                        }
+                    }
+                }
                 // Strict cooldown gate: never queue a voluntary swap while switchTimerMs > 0,
                 // the local cooldown/lock is active, or a voluntary swap is unavailable.
                 // Only forced-KO or an active post-charge deadline window bypasses it.
@@ -5872,6 +6199,18 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                         m.charge_check = true;
                         m.post_charge_window_until = pgr_gbl_predict::post_charge_window_until(
                             now, kChargeSwitchLockMs, telemetry.active_fast_ms);
+                        // CMP tie-break win: both sides have a charged move ready and our
+                        // attack stat is at least the foe's (or the foe's is unknown).
+                        int foe_cost = 0;
+                        for (int i = 0; i < 2; ++i) {
+                            const int c = telemetry.foe_charge_energy[i];
+                            if (c > 0 && (!foe_cost || c < foe_cost)) foe_cost = c;
+                        }
+                        if (foe_cost > 0 && telemetry.foe_energy >= foe_cost &&
+                            (telemetry.foe_attack <= 0 ||
+                             telemetry.active_attack >= double(telemetry.foe_attack))) {
+                            ++m.cmp_wins;
+                        }
                     } else if (native.detail == "vnext-charge-not-ready" ||
                                native.detail == "vnext-charge-buttons-missing" ||
                                native.detail == "vnext-charge-target-missing" ||
@@ -5891,6 +6230,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                                 native.detail == "shield-modal-closed";
                     if (native.ok) {
                         m.last_shield = now;
+                        if (action == Action::SHIELD_YES) ++m.shields_spent;
                         if (telemetry.valid && telemetry.incoming_charged_id > 0)
                             m.last_incoming = telemetry.incoming_charged_id;
                     } else if (prompt_missing) {
@@ -5964,9 +6304,19 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_mode == active_mode && g_token == token) {
             const std::string detail = !skip_why.empty() ? skip_why : (swap_why ? swap_why : "none");
-            log_decision_locked("STAY", telemetry.energy, telemetry.incoming_charged_id > 0 ? 1 : 0,
-                                telemetry.shield_choice, switch_timer_ms, "wait", swap_score,
-                                swap_foe0, swap_foe1, swap_cooldown_ms, detail.c_str(), active_mode, token);
+            // Rate-limit repeated STAY/wait lines to one per reason per 2.5s window.
+            char stay_key[96];
+            std::snprintf(stay_key, sizeof(stay_key), "stay:%d:%llu:%s", int(active_mode),
+                          static_cast<unsigned long long>(token), detail.c_str());
+            if (std::strcmp(g_stay_log_key, stay_key) != 0 || !g_stay_log_ms ||
+                now < g_stay_log_ms || now - g_stay_log_ms >= kStayLogMs) {
+                std::snprintf(g_stay_log_key, sizeof(g_stay_log_key), "%s", stay_key);
+                g_stay_log_ms = now;
+                log_decision_locked("STAY", telemetry.energy, telemetry.incoming_charged_id > 0 ? 1 : 0,
+                                    telemetry.shield_choice, switch_timer_ms, "wait", swap_score,
+                                    swap_foe0, swap_foe1, swap_cooldown_ms, detail.c_str(),
+                                    active_mode, token);
+            }
             const std::string cwhy = !charge_why.empty() ? charge_why
                                                            : (skip_why == "input_blocked" ? "button not found" : skip_why);
             if (action_want_win && telemetry.valid &&

@@ -89,8 +89,16 @@ struct SwitchContext {
     bool vnext_gui_missing = false;
     bool combat_state_v2_available = true;
     bool observed_move_active = false;
-    // vNext fast-attack gesture is disabled (unsafe input): never queue voluntary swaps.
+    // vNext fast-attack gesture is disabled (unsafe input). This blocks fast taps only;
+    // voluntary swaps use the swap UI, so they stay legal when the other gates pass.
     bool gesture_disabled = false;
+    // Turn gate from BattleActorState.SwapAvailableTurn (+0x78) and current turn.
+    // Defaults (0/0) keep older callers/tests allowed.
+    int current_turn = 0;
+    int swap_available_turn = 0;
+    // vNext input gate and cinematic/fade watermark observations.
+    bool ui_input_blocked = false;
+    bool cinematic_watermark = false;
 };
 
 // Catch-swap quarantine: when the vNext GUI or CombatStateV2 is unavailable, only a
@@ -99,15 +107,14 @@ inline bool catch_swap_quarantined(const SwitchContext &ctx) {
     return (ctx.vnext_gui_missing || !ctx.combat_state_v2_available) && !ctx.observed_move_active;
 }
 
-// Catch legality / voluntary swap availability, separate from switchTimerMs <= 0 and
-// the 45s cooldown (forced-KO and post-charge windows bypass the cooldown gate only).
-// Safe fallback: when the vNext gesture flag is disabled but CombatStateV2/snapshot
-// telemetry is live and an opponent move was observed, the swap path does not use the
-// fast-attack gesture and may still issue a voluntary swap.
+// Catch legality / voluntary swap availability, separate from switchTimerMs <= 0, the
+// 45s cooldown and the turn gate (forced-KO and post-charge windows bypass the cooldown
+// gate only). The gesture_disabled flag is deliberately NOT a gate here: the swap path
+// does not use the fast-attack gesture. disableFastAttackInputs while swapping is still
+// allowed when cooldown/timer are 0, a bench exists, the matchup delta passes and
+// current_turn >= swap_available_turn.
 inline bool has_voluntary_swap_available(const SwitchContext &ctx) {
     if (!ctx.voluntary_swap_available) return false;
-    if (ctx.gesture_disabled && !(ctx.combat_state_v2_available && ctx.observed_move_active))
-        return false;
     if (catch_swap_quarantined(ctx)) return false;
     return true;
 }
@@ -124,6 +131,7 @@ struct Policy {
     double swap_margin = 1.25;       // bench must be clearly better while healthy
     int energy_carry_moves = 2;      // keep energy if a charged move is this many fast moves away
     int healthy_hp_pct = 60;         // stricter margin while healthy
+    double min_delta = 0.0;          // minimum net matchup delta for a voluntary swap
 };
 
 // Damage of a known move, including STAB (1.2x) and type effectiveness.
@@ -244,6 +252,16 @@ inline bool energy_carry(const SwitchContext &ctx, const Policy &policy) {
     return false;
 }
 
+// Swap classes kept separate so logs/watchdog can tell a healthy alignment swap from a
+// catch swap (incoming nuke with a viable bench resist) and a sacrificial swap.
+enum class SwapKind : int {
+    None = 0,
+    SafeAlignment = 1,
+    Catch = 2,
+    Sacrificial = 3,
+    Forced = 4,
+};
+
 struct Decision {
     int swap_index = -1;          // index into bench[] (not party slot)
     int party_index = -1;         // bench[swap_index].index
@@ -259,8 +277,38 @@ struct Decision {
     bool banked_switch = false;
     bool force_swap = false;
     bool voluntary_swap = false;
-    const char *why = "no bench";
+    SwapKind swap_kind = SwapKind::None;
+    const char *why = "no_bench";
+    // More specific cooldown detail while why == "cooldown_active".
+    const char *block_detail = "";
 };
+
+// Incoming foe nuke threat for catch-swap classification: a known charged move with
+// nuke power/cost that the foe can already throw (or is about to throw).
+inline int incoming_nuke_type(const SwitchContext &ctx, double &out_power) {
+    out_power = 0.0;
+    int best_type = 0;
+    double best_power = 0.0;
+    for (int i = 0; i < 2; ++i) {
+        const Move &m = ctx.foe_charged[i];
+        if (!m.known || m.power <= 0.0 || m.type <= 0) continue;
+        const bool nuke = m.power >= 90.0 || m.energy >= 55.0;
+        if (!nuke) continue;
+        const bool ready = ctx.foe_energy >= 45 || (m.energy > 0.0 && ctx.foe_energy >= int(m.energy + 0.5));
+        if (ready && m.power > best_power) {
+            best_power = m.power;
+            best_type = m.type;
+        }
+    }
+    out_power = best_power;
+    return best_type;
+}
+
+inline bool bench_resists_type(const BenchMon &mon, int type) noexcept {
+    if (type <= 0) return false;
+    if (mon.type[0] <= 0 && mon.type[1] <= 0) return false;
+    return effectiveness(type, mon.type) <= 0.625 + 1e-9;
+}
 
 // Live predictor inputs for one side of the net matchup delta (18x18 matrix, HP ratio,
 // charged-ready bonus, bait/nuke ratio and local EWMA species prior).
@@ -307,9 +355,13 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     Decision out;
     out.foe_types[0] = ctx.foe_type[0];
     out.foe_types[1] = ctx.foe_type[1];
-    if (!bench || bench_count <= 0) return out;
+    if (!bench || bench_count <= 0) {
+        out.why = "no_bench";
+        return out;
+    }
     if (!(ctx.foe_type[0] || ctx.foe_type[1])) {
         out.why = "foe types unknown";
+        out.block_detail = "foe_types_unknown";
         return out;
     }
     if (!ctx.now_ms) {
@@ -396,15 +448,29 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
         out.active_score = side_active_score(active_in);
     }
     if (best < 0) {
-        out.why = "no surviving bench";
+        out.why = "no_bench";
+        out.block_detail = "no_surviving_bench";
         return out;
     }
+    double nuke_power = 0.0;
+    const int nuke_type = incoming_nuke_type(ctx, nuke_power);
+    const bool active_resists_nuke = nuke_type > 0 && bench_resists_type(active_mon, nuke_type);
+    auto classify = [&](int bench_idx) -> SwapKind {
+        if (fainted || ctx.force_swap) return SwapKind::Forced;
+        if (nuke_type > 0 && bench_resists_type(bench[bench_idx], nuke_type) &&
+            !active_resists_nuke) {
+            return SwapKind::Catch;
+        }
+        if (low_hp || ctx.guaranteed_faint) return SwapKind::Sacrificial;
+        return SwapKind::SafeAlignment;
+    };
     // Unknown own typing still reports the bench score for diagnostics; only a fainted or
     // low-HP active can safely switch without knowing whether it is at a disadvantage.
     if (!active_known) {
         if (fainted || low_hp || ctx.force_swap) {
             out.swap_index = best;
             out.party_index = bench[best].index;
+            out.swap_kind = classify(best);
             out.why = fainted ? "fainted" : (ctx.force_swap ? "force swap" : "low hp");
             out.voluntary_swap = !fainted && !ctx.force_swap;
             return out;
@@ -415,6 +481,7 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     if (fainted || ctx.force_swap) {
         out.swap_index = best;
         out.party_index = bench[best].index;
+        out.swap_kind = SwapKind::Forced;
         out.why = fainted ? "fainted" : "force swap";
         out.voluntary_swap = false;
         return out;
@@ -425,14 +492,30 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
         out.why = "vnext-gui-missing";
         return out;
     }
+    // Explicit voluntary-swap block reasons (in gate order).
+    if (ctx.ui_input_blocked) {
+        out.why = "ui_input_blocked";
+        return out;
+    }
+    if (ctx.cinematic_watermark) {
+        out.why = "cinematic_watermark";
+        return out;
+    }
+    // Turn gate: BattleActorState.SwapAvailableTurn (+0x78) must be reached.
+    // A non-positive swap_available_turn means "unknown/available" for older callers.
+    if (ctx.swap_available_turn > 0 && ctx.current_turn < ctx.swap_available_turn) {
+        out.why = "swap_turn_locked";
+        return out;
+    }
     // Every voluntary switch obeys switchTimerMs <= 0 and the 45s cooldown. Only a
     // 0-turn post-charge deadline or a forced-KO window bypasses the cooldown gate.
     if (wait > 0 && !post_charge) {
+        out.why = "cooldown_active";
         if (ctx.game_switch_timer_ms > 0 && ctx.game_switch_timer_ms >= lock_charge &&
             ctx.game_switch_timer_ms >= lock_shield)
-            out.why = "game_switch_timer";
+            out.block_detail = "game_switch_timer";
         else
-            out.why = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
+            out.block_detail = lock_charge || lock_shield ? "switch_timer_lock" : "swap_cooldown";
         return out;
     }
     if (!has_voluntary_swap_available(ctx)) {
@@ -448,7 +531,8 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     if (low_hp) {
         out.swap_index = best;
         out.party_index = bench[best].index;
-        out.why = "low hp";
+        out.swap_kind = classify(best);
+        out.why = out.swap_kind == SwapKind::Catch ? "catch swap" : "low hp";
         out.voluntary_swap = true;
         return out;
     }
@@ -456,7 +540,8 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
     const bool healthy = ctx.active_max_hp > 0 &&
                          ctx.active_hp * 100 >= ctx.active_max_hp * policy.healthy_hp_pct;
     if (healthy) margin *= 1.15;
-    if (out.active_score > 0.0 && best_score < out.active_score * margin) {
+    if (out.active_score > 0.0 &&
+        (best_score < out.active_score * margin || best_delta < policy.min_delta)) {
         // Safe-swap fallback when all leads are unfavorable: a weak active (below the healthy
         // threshold) can still be swapped for the best bench that is not hard-blocked.
         if (!healthy && best_resist >= 0 && best_resist != best && best_resist_score > out.active_score) {
@@ -464,17 +549,22 @@ inline Decision decide(const SwitchContext &ctx, const BenchMon *bench, int benc
             out.party_index = bench[best_resist].index;
             out.swap_score = best_resist_score;
             out.net_delta = out.swap_score - out.active_score;
+            out.swap_kind = classify(best_resist);
             out.why = "safe swap fallback";
             out.voluntary_swap = true;
             return out;
         }
-        out.why = "stay";
+        out.why = "delta_below_threshold";
+        out.block_detail = "matcher_stay";
         return out;
     }
     out.swap_index = best;
     out.party_index = bench[best].index;
+    out.swap_kind = classify(best);
     out.voluntary_swap = true;
-    out.why = post_charge ? "post-charge swap" : "better matchup";
+    if (out.swap_kind == SwapKind::Catch) out.why = "catch swap";
+    else if (out.swap_kind == SwapKind::Sacrificial) out.why = "sacrificial swap";
+    else out.why = post_charge ? "post-charge swap" : "better matchup";
     return out;
 }
 

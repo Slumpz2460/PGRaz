@@ -121,6 +121,31 @@ const HoloMoveExtRow *find_holo_move_ext(const HoloMoveExtTable &table, int32_t 
 // Returns true when at least one move view was refreshed. Never call from a hook.
 bool apply_move_ext_cold(CombatSnapshot &snap, uint8_t side, const HoloMoveExtTable &table) noexcept;
 
+// ----- Cold CombatMoveSettingsProto / CombatMoveBuffsProto reads ----------------
+// 0.441.2 verified offsets: UniqueId +0x10, Power +0x18, DurationTurns +0x28,
+// EnergyDelta +0x2C, Buffs +0x30; CombatMoveBuffsProto.BuffActivationChance +0x20.
+// These raw offset reads run only on the cold owner thread / cold caches, never in a hook.
+struct CombatMoveSettingsView {
+    int32_t unique_id;
+    int32_t power;
+    int32_t duration_turns;
+    int32_t energy_delta;
+    int32_t buff_activation_chance;
+    uint8_t has_buffs;
+    uint8_t move2_purified_exclusive;
+    uint8_t reserved[2];
+};
+static_assert(std::is_trivially_copyable_v<CombatMoveSettingsView>,
+              "CombatMoveSettingsView must stay POD");
+
+bool read_combat_move_settings_cold(const void *settings_proto,
+                                    CombatMoveSettingsView &out) noexcept;
+// Fills one FoeMovePredictor candidate from a CombatMoveSettingsProto and the
+// get_Move2IsPurifiedExclusive (0xB34A838) observation. Cold path only.
+bool apply_move_settings_to_predictor_cold(FoeMovePredictor &predictor, int slot,
+                                           const void *settings_proto,
+                                           bool purified_exclusive) noexcept;
+
 // ----- Cold evaluation ---------------------------------------------------------
 struct ColdEvaluation {
     uint8_t valid;

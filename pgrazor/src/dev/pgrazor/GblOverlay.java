@@ -10,11 +10,15 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.os.Build;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowMetrics;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.InputStream;
@@ -36,10 +40,21 @@ import org.json.JSONObject;
  * telemetry. All lookups are offline (bundled assets); the card never changes combat,
  * shield or AutoWin decisions. The view sits inside the game's own window, has wrap-content
  * bounds and its card is not clickable, so touches outside the controls reach the battle.
+ *
+ * <p>No-bleed layout: the root clamps its measured width/height to the usable window
+ * (system bars, cutouts and IME insets removed, minus safe outer margins), every wrapper and
+ * row clips its children, all text is single-line and ellipsized, numbers use tabular
+ * figures, and secondary telemetry (league summary, tanking, matchup card) sits behind the
+ * compact details toggle next to the score. Labels use start gravity and wrap-safe weights
+ * so long and RTL/non-Latin strings (Arabic, CJK, Cyrillic) cannot overlap the value pills.
  */
 final class GblOverlay extends LinearLayout {
     private static final Bitmap MISSING = Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8);
     private static final int EXPANDED_WIDTH_DP = 196;
+    private static final int COLLAPSED_MIN_WIDTH_DP = 88;
+    private static final int OUTER_MARGIN_DP = 8;
+    private static final int MIN_USABLE_WIDTH_DP = 120;
+    private static final int VALUE_MAX_WIDTH_DP = 76;
 
     /** HoloPokemonType 1..18 (explicit enum/index mapping) with type colors and icon assets. */
     private enum PogoType {
@@ -86,8 +101,8 @@ final class GblOverlay extends LinearLayout {
     }
 
     private final Activity activity;
-    private final LinearLayout header, bodyContainer;
-    private final TextView title, collapseToggle, close, score, leagues, collapsedChip;
+    private final LinearLayout header, scoreRow, bodyContainer;
+    private final TextView title, detailsToggle, collapseToggle, close, score, leagues, collapsedChip;
     private final TextView autoValue, shieldValue, tankValue, pauseValue, matchupValue;
     private final LinearLayout autoRow, shieldRow, tankRow, pauseRow, matchupRow;
     private final List<TextView> bodyLabels = new ArrayList<>();
@@ -98,6 +113,7 @@ final class GblOverlay extends LinearLayout {
         }
     };
     private boolean collapsed;
+    private boolean detailsExpanded;
     private boolean battleWasActive;
     private boolean manualExpandThisBattle;
     private long lastMatchupPollMs;
@@ -107,24 +123,33 @@ final class GblOverlay extends LinearLayout {
         this.activity = activity;
         setOrientation(VERTICAL);
         setElevation(SettingsUi.dp(activity, 8));
+        setClipChildren(true);
+        setClipToPadding(true);
         collapsed = GblActionBridge.overlayCollapsed();
+        detailsExpanded = false;
 
         header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setClipChildren(true);
+        header.setClipToPadding(true);
         title = SettingsUi.text(activity, "GBL W/L", (int) Theme.TYPE_MICRO, Theme.accent());
         title.setTypeface(Theme.medium());
-        title.setLetterSpacing(0.06f);
+        title.setLetterSpacing(0.04f);
+        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        singleLine(title);
         header.addView(title, new LayoutParams(0, -2, 1f));
         collapseToggle = SettingsUi.text(activity, "-", (int) Theme.TYPE_SECTION, Theme.muted());
         collapseToggle.setGravity(Gravity.CENTER);
+        collapseToggle.setSingleLine(true);
         collapseToggle.setContentDescription("Collapse GBL overlay");
         collapseToggle.setBackground(SettingsUi.pressable(activity));
         collapseToggle.setClickable(true);
         collapseToggle.setFocusable(true);
         collapseToggle.setOnClickListener(v -> setCollapsedState(!collapsed, true));
-        header.addView(collapseToggle, new LayoutParams(SettingsUi.dp(activity, 30), SettingsUi.dp(activity, 30)));
+        header.addView(collapseToggle, new LayoutParams(SettingsUi.dp(activity, 26), SettingsUi.dp(activity, 28)));
         close = SettingsUi.text(activity, "×", (int) Theme.TYPE_SECTION, Theme.muted());
         close.setGravity(Gravity.CENTER);
+        close.setSingleLine(true);
         close.setContentDescription("Hide GBL overlay");
         close.setBackground(SettingsUi.pressable(activity));
         close.setClickable(true);
@@ -133,21 +158,41 @@ final class GblOverlay extends LinearLayout {
             GblActionBridge.setOverlayEnabled(false);
             setVisibility(View.GONE);
         });
-        header.addView(close, new LayoutParams(SettingsUi.dp(activity, 32), SettingsUi.dp(activity, 32)));
-        addView(header);
+        header.addView(close, new LayoutParams(SettingsUi.dp(activity, 28), SettingsUi.dp(activity, 28)));
+        addView(header, new LayoutParams(-1, -2));
 
         bodyContainer = new LinearLayout(activity);
         bodyContainer.setOrientation(VERTICAL);
+        bodyContainer.setClipChildren(true);
+        bodyContainer.setClipToPadding(true);
 
+        scoreRow = new LinearLayout(activity);
+        scoreRow.setGravity(Gravity.CENTER_VERTICAL);
+        scoreRow.setClipChildren(true);
+        scoreRow.setClipToPadding(true);
         score = SettingsUi.text(activity, "W 0  ·  L 0", (int) Theme.TYPE_BODY, Theme.ink());
         score.setTypeface(Theme.mono());
-        score.setPadding(0, SettingsUi.dp(activity, 2), 0, SettingsUi.dp(activity, 4));
-        bodyContainer.addView(score);
+        score.setLetterSpacing(0f);
+        score.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        singleLine(score);
+        tabular(score);
+        scoreRow.addView(score, new LayoutParams(0, -2, 1f));
+        detailsToggle = SettingsUi.text(activity, "⋯", (int) Theme.TYPE_META, Theme.muted());
+        detailsToggle.setGravity(Gravity.CENTER);
+        detailsToggle.setSingleLine(true);
+        detailsToggle.setContentDescription("Show GBL details");
+        detailsToggle.setBackground(SettingsUi.pressable(activity));
+        detailsToggle.setClickable(true);
+        detailsToggle.setFocusable(true);
+        detailsToggle.setOnClickListener(v -> setDetailsExpanded(!detailsExpanded));
+        scoreRow.addView(detailsToggle, new LayoutParams(SettingsUi.dp(activity, 26), SettingsUi.dp(activity, 26)));
+        bodyContainer.addView(scoreRow, new LayoutParams(-1, -2));
 
         leagues = SettingsUi.text(activity, "", (int) Theme.TYPE_MICRO, Theme.muted());
-        leagues.setMaxLines(2);
-        leagues.setPadding(0, 0, 0, SettingsUi.dp(activity, 4));
-        bodyContainer.addView(leagues);
+        leagues.setGravity(Gravity.START);
+        singleLine(leagues);
+        leagues.setPadding(0, 0, 0, SettingsUi.dp(activity, 2));
+        bodyContainer.addView(leagues, new LayoutParams(-1, -2));
 
         autoRow = toggleRow(bodyContainer, "Auto-battle", () -> {
             GblActionBridge.setAutoBattle(!GblActionBridge.running());
@@ -159,16 +204,16 @@ final class GblOverlay extends LinearLayout {
             refreshState();
         });
         shieldValue = (TextView) shieldRow.getChildAt(1);
-        tankRow = toggleRow(bodyContainer, "Tanking", () -> {
-            GblActionBridge.setTanking(!GblActionBridge.tanking());
-            refreshState();
-        });
-        tankValue = (TextView) tankRow.getChildAt(1);
         pauseRow = toggleRow(bodyContainer, "Pause", () -> {
             GblActionBridge.setPaused(!GblActionBridge.paused());
             refreshState();
         });
         pauseValue = (TextView) pauseRow.getChildAt(1);
+        tankRow = toggleRow(bodyContainer, "Tanking", () -> {
+            GblActionBridge.setTanking(!GblActionBridge.tanking());
+            refreshState();
+        });
+        tankValue = (TextView) tankRow.getChildAt(1);
         matchupRow = toggleRow(bodyContainer, "Matchup card", () -> {
             GblActionBridge.setMatchupCardEnabled(!GblActionBridge.matchupCardEnabled());
             refreshState();
@@ -177,43 +222,71 @@ final class GblOverlay extends LinearLayout {
 
         matchupCard = new MatchupCardView(activity);
         matchupCard.setVisibility(View.GONE);
-        bodyContainer.addView(matchupCard, new LayoutParams(-1, SettingsUi.dp(activity, 98)));
+        matchupCard.setClipChildren(true);
+        matchupCard.setClipToPadding(true);
+        bodyContainer.addView(matchupCard, new LayoutParams(-1, SettingsUi.dp(activity, 92)));
         addView(bodyContainer, new LayoutParams(-1, -2));
 
         collapsedChip = SettingsUi.text(activity, "W 0  ·  L 0", (int) Theme.TYPE_MICRO, Theme.ink());
         collapsedChip.setTypeface(Theme.mono());
         collapsedChip.setGravity(Gravity.CENTER);
+        singleLine(collapsedChip);
+        tabular(collapsedChip);
         collapsedChip.setContentDescription("Expand GBL overlay");
         collapsedChip.setClickable(true);
         collapsedChip.setFocusable(true);
-        collapsedChip.setPadding(SettingsUi.dp(activity, 10), SettingsUi.dp(activity, 4),
-            SettingsUi.dp(activity, 10), SettingsUi.dp(activity, 4));
+        collapsedChip.setPadding(SettingsUi.dp(activity, 8), SettingsUi.dp(activity, 3),
+            SettingsUi.dp(activity, 8), SettingsUi.dp(activity, 3));
         collapsedChip.setOnClickListener(v -> setCollapsedState(false, true));
         collapsedChip.setVisibility(View.GONE);
         addView(collapsedChip, new LayoutParams(-2, -2));
 
         applyCollapsedState();
+        applyDetailsState();
+    }
+
+    private static void singleLine(TextView view) {
+        if (view == null) return;
+        view.setSingleLine(true);
+        view.setMaxLines(1);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setHorizontallyScrolling(false);
+    }
+
+    private static void tabular(TextView view) {
+        if (view == null) return;
+        if (Build.VERSION.SDK_INT >= 21) view.setFontFeatureSettings("tnum");
     }
 
     private LinearLayout toggleRow(LinearLayout parent, String label, Runnable action) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(SettingsUi.dp(activity, 36));
+        row.setClipChildren(true);
+        row.setClipToPadding(true);
+        row.setMinimumHeight(SettingsUi.dp(activity, 30));
+        int padH = SettingsUi.dp(activity, 6);
+        row.setPadding(padH, SettingsUi.dp(activity, 2), padH, SettingsUi.dp(activity, 2));
         TextView name = SettingsUi.text(activity, label, (int) Theme.TYPE_META, Theme.ink());
-        name.setMaxLines(1);
+        name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        name.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        singleLine(name);
         bodyLabels.add(name);
         row.addView(name, new LayoutParams(0, -2, 1f));
         TextView value = SettingsUi.text(activity, "OFF", (int) Theme.TYPE_MICRO, Theme.muted());
         value.setTypeface(Theme.medium());
-        value.setGravity(Gravity.CENTER);
-        value.setPadding(SettingsUi.dp(activity, 6), SettingsUi.dp(activity, 3),
-            SettingsUi.dp(activity, 6), SettingsUi.dp(activity, 3));
+        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        value.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
+        singleLine(value);
+        tabular(value);
+        value.setMaxWidth(SettingsUi.dp(activity, VALUE_MAX_WIDTH_DP));
+        value.setPadding(SettingsUi.dp(activity, 5), SettingsUi.dp(activity, 2),
+            SettingsUi.dp(activity, 5), SettingsUi.dp(activity, 2));
         row.addView(value, new LayoutParams(-2, -2));
         row.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, Theme.raised(), 8)));
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(v -> action.run());
-        parent.addView(row);
+        parent.addView(row, new LayoutParams(-1, -2));
         return row;
     }
 
@@ -226,6 +299,26 @@ final class GblOverlay extends LinearLayout {
         collapsed = want;
         lastMatchupPollMs = 0;
         applyCollapsedState();
+        applyDetailsState();
+    }
+
+    private void setDetailsExpanded(boolean want) {
+        detailsExpanded = want;
+        lastMatchupPollMs = 0;
+        applyDetailsState();
+        refreshState();
+    }
+
+    /** Shows or hides the secondary telemetry group behind the compact details toggle. */
+    private void applyDetailsState() {
+        boolean showDetails = !collapsed && detailsExpanded;
+        int detailsVisibility = showDetails ? View.VISIBLE : View.GONE;
+        if (leagues.getVisibility() != detailsVisibility) leagues.setVisibility(detailsVisibility);
+        if (tankRow.getVisibility() != detailsVisibility) tankRow.setVisibility(detailsVisibility);
+        if (matchupRow.getVisibility() != detailsVisibility) matchupRow.setVisibility(detailsVisibility);
+        if (!showDetails && matchupCard.getVisibility() != View.GONE) matchupCard.setVisibility(View.GONE);
+        detailsToggle.setText(detailsExpanded ? "▾" : "⋯");
+        detailsToggle.setContentDescription(detailsExpanded ? "Hide GBL details" : "Show GBL details");
     }
 
     /** Applies the collapsed/expanded layout, tight root width and themed chrome. */
@@ -303,7 +396,7 @@ final class GblOverlay extends LinearLayout {
     }
 
     private void refreshMatchupCard() {
-        boolean showCard = !collapsed && GblActionBridge.matchupCardEnabled();
+        boolean showCard = !collapsed && detailsExpanded && GblActionBridge.matchupCardEnabled();
         if (!showCard) {
             if (matchupCard.getVisibility() != View.GONE) matchupCard.setVisibility(View.GONE);
             return;
@@ -338,18 +431,20 @@ final class GblOverlay extends LinearLayout {
 
     void applyTheme() {
         setBackground(SettingsUi.shape(activity, Theme.surface(), 12, Theme.border()));
-        int padH = SettingsUi.dp(activity, collapsed ? 7 : 9);
-        int padTop = SettingsUi.dp(activity, collapsed ? 4 : 7);
-        int padBottom = SettingsUi.dp(activity, collapsed ? 5 : 9);
+        int padH = SettingsUi.dp(activity, collapsed ? 6 : 7);
+        int padTop = SettingsUi.dp(activity, collapsed ? 3 : 5);
+        int padBottom = SettingsUi.dp(activity, collapsed ? 4 : 6);
         // Expanded HUD: reserve the top-left corner used by the floating R launcher so the
         // badge never covers "GBL W/L", win/loss counts, "-" or the close button.
-        int badgeClear = collapsed ? 0 : SettingsUi.dp(activity, 52);
+        int badgeClear = collapsed ? 0 : SettingsUi.dp(activity, 46);
         setPadding(padH + badgeClear, padTop + badgeClear, padH, padBottom);
         title.setTextColor(Theme.accent());
         close.setTextColor(Theme.muted());
         close.setBackground(SettingsUi.pressable(activity));
         collapseToggle.setTextColor(collapsed ? Theme.accent() : Theme.muted());
         collapseToggle.setBackground(SettingsUi.pressable(activity));
+        detailsToggle.setTextColor(detailsExpanded ? Theme.accent() : Theme.muted());
+        detailsToggle.setBackground(SettingsUi.pressable(activity));
         score.setTextColor(Theme.ink());
         leagues.setTextColor(Theme.muted());
         collapsedChip.setTextColor(Theme.ink());
@@ -361,6 +456,68 @@ final class GblOverlay extends LinearLayout {
         }
         matchupCard.invalidate();
         refreshState();
+    }
+
+    /**
+     * Usable window extent in pixels: display bounds minus system bars, cutouts and IME,
+     * further bounded by the parent's safe viewport when it is already laid out.
+     */
+    private int[] usableExtent() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int width = dm.widthPixels;
+        int height = dm.heightPixels;
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && activity != null && activity.getWindowManager() != null) {
+                WindowMetrics metrics = activity.getWindowManager().getCurrentWindowMetrics();
+                Rect bounds = metrics.getBounds();
+                android.graphics.Insets bars = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                width = Math.max(1, bounds.width());
+                height = Math.max(1, bounds.height());
+                width = Math.max(1, width - bars.left - bars.right);
+                height = Math.max(1, height - bars.top - bars.bottom);
+            } else if (Build.VERSION.SDK_INT >= 23) {
+                WindowInsets insets = getRootWindowInsets();
+                if (insets != null) {
+                    width = Math.max(1, width - insets.getSystemWindowInsetLeft()
+                        - insets.getSystemWindowInsetRight());
+                    height = Math.max(1, height - insets.getSystemWindowInsetTop()
+                        - insets.getSystemWindowInsetBottom());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Rect safe = UiViewport.bounds(this);
+            if (safe.width() > 0 && safe.height() > 0 && getWidth() > 0 && getHeight() > 0) {
+                width = Math.min(width, safe.width());
+                height = Math.min(height, safe.height());
+            }
+        } catch (Throwable ignored) {
+        }
+        return new int[]{Math.max(1, width), Math.max(1, height)};
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int margin = SettingsUi.dp(activity, OUTER_MARGIN_DP);
+        int[] usable = usableExtent();
+        int maxWidth = Math.max(SettingsUi.dp(activity, MIN_USABLE_WIDTH_DP), usable[0] - margin * 2);
+        int maxHeight = Math.max(SettingsUi.dp(activity, 64), usable[1] - margin * 2);
+        int preferred = collapsed ? SettingsUi.dp(activity, COLLAPSED_MIN_WIDTH_DP)
+            : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
+        int mode = MeasureSpec.getMode(widthSpec);
+        int specSize = MeasureSpec.getSize(widthSpec);
+        int wantWidth = preferred;
+        if (mode == MeasureSpec.EXACTLY && specSize > 0) wantWidth = specSize;
+        else if (mode == MeasureSpec.AT_MOST && specSize > 0) wantWidth = Math.min(wantWidth, specSize);
+        wantWidth = Math.max(1, Math.min(wantWidth, maxWidth));
+        int childWidth = Math.max(1, wantWidth - getPaddingLeft() - getPaddingRight());
+        int childHeight = Math.max(1, maxHeight - getPaddingTop() - getPaddingBottom());
+        super.onMeasure(MeasureSpec.makeMeasureSpec(wantWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(childHeight, MeasureSpec.AT_MOST));
+        int measuredWidth = Math.min(getMeasuredWidth(), maxWidth);
+        int measuredHeight = Math.min(getMeasuredHeight(), maxHeight);
+        setMeasuredDimension(Math.max(1, measuredWidth), Math.max(1, measuredHeight));
     }
 
     /**
@@ -468,17 +625,37 @@ final class GblOverlay extends LinearLayout {
             }
         }
 
+        private int preferredHeight() {
+            return SettingsUi.dp(activity, 92);
+        }
+
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int w = MeasureSpec.getSize(widthSpec);
             if (w <= 0) w = SettingsUi.dp(activity, EXPANDED_WIDTH_DP - 18);
-            setMeasuredDimension(w, SettingsUi.dp(activity, 98));
+            int h = preferredHeight();
+            int mode = MeasureSpec.getMode(heightSpec);
+            int hSize = MeasureSpec.getSize(heightSpec);
+            if (mode == MeasureSpec.EXACTLY && hSize > 0) h = hSize;
+            else if (mode == MeasureSpec.AT_MOST && hSize > 0) h = Math.min(h, hSize);
+            h = Math.max(1, Math.min(h, Math.max(1, usableExtent()[1])));
+            setMeasuredDimension(Math.max(1, w), h);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (!valid) return;
-            float w = getWidth(), h = getHeight();
-            float pad = SettingsUi.dp(activity, 8);
+            canvas.save();
+            canvas.clipRect(0, 0, getWidth(), getHeight());
+            try {
+                drawCard(canvas);
+            } finally {
+                canvas.restore();
+            }
+        }
+
+        private void drawCard(Canvas canvas) {
+            float w = Math.max(1f, getWidth()), h = Math.max(1f, getHeight());
+            float pad = SettingsUi.dp(activity, 7);
             float radius = SettingsUi.dp(activity, 10);
             // Translucent rounded background in the PokeBattle card style.
             int surface = Theme.surface();
@@ -491,24 +668,30 @@ final class GblOverlay extends LinearLayout {
             textPaint.setColor(Theme.ink());
             subPaint.setColor(Theme.muted());
             float y = pad;
+            float line = SettingsUi.dp(activity, 7);
+            float sideStep = SettingsUi.dp(activity, 26);
             y = drawSide(canvas, "FOE", foeName, foeType0, foeType1, foeHp, foeMaxHp, y, w, pad);
-            drawMoveSegments(canvas, foeMoves, y, pad, w - pad, SettingsUi.dp(activity, 7));
-            y += SettingsUi.dp(activity, 7) + SettingsUi.dp(activity, 8);
-            y = drawSide(canvas, "YOU", activeName, activeType0, activeType1, activeHp, activeMaxHp, y, w, pad);
-            drawMoveSegments(canvas, activeMoves, y, pad, w - pad, SettingsUi.dp(activity, 7));
-            y += SettingsUi.dp(activity, 7) + SettingsUi.dp(activity, 6);
+            if (y + line <= h - pad) drawMoveSegments(canvas, foeMoves, y, pad, w - pad, line);
+            y += line + SettingsUi.dp(activity, 5);
+            if (y + sideStep <= h) {
+                y = drawSide(canvas, "YOU", activeName, activeType0, activeType1, activeHp, activeMaxHp, y, w, pad);
+                if (y + line <= h - pad) drawMoveSegments(canvas, activeMoves, y, pad, w - pad, line);
+                y += line + SettingsUi.dp(activity, 3);
+            }
 
             String hint = "mv " + moveCount + "  +" + headroom;
             if (catchState == 3) hint += "  foe charge ready";
             else if (catchState == 2) hint += "  catch swap next fast";
             else if (catchState == 1) hint += "  foe charging";
-            CharSequence clipped = TextUtils.ellipsize(hint, measurePaint, Math.max(0, w - 2 * pad), TextUtils.TruncateAt.END);
-            canvas.drawText(clipped, 0, clipped.length(), pad, y + SettingsUi.dp(activity, 8), subPaint);
+            float baseline = y + SettingsUi.dp(activity, 7);
+            if (baseline > h - SettingsUi.dp(activity, 2)) return;
+            CharSequence clipped = TextUtils.ellipsize(hint, subPaint, Math.max(0, w - 2 * pad), TextUtils.TruncateAt.END);
+            canvas.drawText(clipped, 0, clipped.length(), pad, baseline, subPaint);
         }
 
         private float drawSide(Canvas canvas, String tag, String name, int type0, int type1,
                                int hp, int maxHp, float y, float w, float pad) {
-            float baseline = y + SettingsUi.dp(activity, 10);
+            float baseline = y + SettingsUi.dp(activity, 9);
             float x = pad;
             String label = tag + " ";
             canvas.drawText(label, x, baseline, subPaint);
@@ -516,26 +699,27 @@ final class GblOverlay extends LinearLayout {
             float right = w - pad;
             String hpText = maxHp > 0 ? hp + "/" + maxHp : "?";
             float hpWidth = subPaint.measureText(hpText);
-            float badgesWidth = SettingsUi.dp(activity, 12) + SettingsUi.dp(activity, 2);
+            float badgesWidth = SettingsUi.dp(activity, 11) + SettingsUi.dp(activity, 2);
             int badgeCount = (PogoType.of(type0).known() ? 1 : 0) + (PogoType.of(type1).known() ? 1 : 0);
             float maxName = right - x - hpWidth - SettingsUi.dp(activity, 4) - badgesWidth * badgeCount;
             CharSequence shown = maxName > 0
-                ? TextUtils.ellipsize(name == null ? "" : name, measurePaint, maxName, TextUtils.TruncateAt.END)
+                ? TextUtils.ellipsize(name == null ? "" : name, textPaint, maxName, TextUtils.TruncateAt.END)
                 : "";
             canvas.drawText(shown, 0, shown.length(), x, baseline, textPaint);
-            x += measurePaint.measureText(shown, 0, shown.length()) + SettingsUi.dp(activity, 2);
-            x = drawBadge(canvas, type0, x, y);
-            drawBadge(canvas, type1, x, y);
-            canvas.drawText(hpText, right - hpWidth, baseline, subPaint);
-            float barTop = y + SettingsUi.dp(activity, 13);
-            drawHpBar(canvas, hp, maxHp, pad, w - pad, barTop, SettingsUi.dp(activity, 4));
-            return barTop + SettingsUi.dp(activity, 4) + SettingsUi.dp(activity, 5);
+            x += textPaint.measureText(shown, 0, shown.length()) + SettingsUi.dp(activity, 2);
+            x = drawBadge(canvas, type0, x, y, maxName);
+            if (x + badgesWidth <= right - hpWidth) drawBadge(canvas, type1, x, y, maxName);
+            canvas.drawText(hpText, Math.max(pad, right - hpWidth), baseline, subPaint);
+            float barTop = y + SettingsUi.dp(activity, 12);
+            drawHpBar(canvas, hp, maxHp, pad, right, barTop, SettingsUi.dp(activity, 4));
+            return barTop + SettingsUi.dp(activity, 4) + SettingsUi.dp(activity, 4);
         }
 
-        private float drawBadge(Canvas canvas, int typeId, float x, float y) {
+        private float drawBadge(Canvas canvas, int typeId, float x, float y, float maxName) {
             PogoType type = PogoType.of(typeId);
             if (!type.known()) return x;
             float size = SettingsUi.dp(activity, 11);
+            if (x + size > getWidth() - SettingsUi.dp(activity, 7)) return x;
             Bitmap badge = icon(type.badgeAsset());
             if (badge != null) {
                 src.set(0, 0, badge.getWidth(), badge.getHeight());
@@ -565,6 +749,7 @@ final class GblOverlay extends LinearLayout {
             int count = 3;
             float gap = SettingsUi.dp(activity, 3);
             float width = (right - left - gap * (count - 1)) / count;
+            if (width <= 0f) return;
             for (int i = 0; i < count; ++i) {
                 PogoType type = PogoType.of(moves[i][0]);
                 float l = left + i * (width + gap);

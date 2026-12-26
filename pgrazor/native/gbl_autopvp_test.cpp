@@ -1032,12 +1032,14 @@ int main() {
         ctx.last_switch_ms = ctx.now_ms - 1000;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index < 0 && d.cooldown_ms > 0 && d.swap_score > 0.0);
-        assert(std::strcmp(d.why, "swap_cooldown") == 0);
+        assert(std::strcmp(d.why, "cooldown_active") == 0);
+        assert(std::strcmp(d.block_detail, "swap_cooldown") == 0);
         ctx.last_switch_ms = 0;
         ctx.game_switch_timer_ms = 30000;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index < 0 && d.cooldown_ms >= 30000 && d.swap_score > 0.0);
-        assert(std::strcmp(d.why, "game_switch_timer") == 0);
+        assert(std::strcmp(d.why, "cooldown_active") == 0);
+        assert(std::strcmp(d.block_detail, "game_switch_timer") == 0);
         ctx.game_switch_timer_ms = 0;
         // Unknown own typing still reports a nonzero bench swap_score, never swaps healthy.
         ctx.active_type[0] = 0;
@@ -1475,7 +1477,8 @@ int main() {
         ctx.last_switch_ms = ctx.now_ms - 1000;  // 44s left of the 45s cooldown
         Decision blocked = decide(ctx, pbench, 1, ppolicy);
         assert(blocked.swap_index < 0 && blocked.cooldown_ms > 0);
-        assert(std::strcmp(blocked.why, "swap_cooldown") == 0);
+        assert(std::strcmp(blocked.why, "cooldown_active") == 0);
+        assert(std::strcmp(blocked.block_detail, "swap_cooldown") == 0);
         assert(blocked.net_delta > 0.0 && blocked.swap_score > 0.0);
         ctx.post_charge_zero_turn = true;
         Decision post = decide(ctx, pbench, 1, ppolicy);
@@ -1491,7 +1494,8 @@ int main() {
         ctx.game_switch_timer_ms = 30000;
         Decision timer = decide(ctx, pbench, 1, ppolicy);
         assert(timer.swap_index < 0 && timer.cooldown_ms >= 30000);
-        assert(std::strcmp(timer.why, "game_switch_timer") == 0);
+        assert(std::strcmp(timer.why, "cooldown_active") == 0);
+        assert(std::strcmp(timer.block_detail, "game_switch_timer") == 0);
         pgr_gbl::reset_for_test();
     }
 
@@ -1712,7 +1716,8 @@ int main() {
         ctx.game_switch_timer_ms = 30000;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index < 0 && d.cooldown_ms >= 30000 &&
-               std::strcmp(d.why, "game_switch_timer") == 0);
+               std::strcmp(d.why, "cooldown_active") == 0 &&
+               std::strcmp(d.block_detail, "game_switch_timer") == 0);
         ctx.game_switch_timer_ms = 0;
         // Voluntary swap unavailable blocks.
         ctx.voluntary_swap_available = false;
@@ -1723,7 +1728,7 @@ int main() {
         // 45s cooldown blocks; active post-charge deadline allows; expired deadline blocks.
         ctx.last_switch_ms = ctx.now_ms - 1000;
         d = decide(ctx, bench, 1, policy);
-        assert(d.swap_index < 0 && d.cooldown_ms > 0 && std::strcmp(d.why, "swap_cooldown") == 0);
+        assert(d.swap_index < 0 && d.cooldown_ms > 0 && std::strcmp(d.why, "cooldown_active") == 0);
         ctx.post_charge_window_until_ms = ctx.now_ms + 100;
         d = decide(ctx, bench, 1, policy);
         assert(d.swap_index == 0 && d.post_charge_window && std::strcmp(d.why, "post-charge swap") == 0);
@@ -2012,7 +2017,8 @@ int main() {
         ctx.game_switch_timer_ms = 9219;
         Decision timed = decide(ctx, bench, 1, policy);
         assert(timed.swap_index < 0 && timed.cooldown_ms == 9219);
-        assert(std::strcmp(timed.why, "game_switch_timer") == 0);
+        assert(std::strcmp(timed.why, "cooldown_active") == 0);
+        assert(std::strcmp(timed.block_detail, "game_switch_timer") == 0);
         ctx.last_switch_ms = ctx.now_ms - 1000;
         ctx.game_switch_timer_ms = 0;
         ctx.active_hp = 0;
@@ -2021,9 +2027,59 @@ int main() {
         ctx.active_hp = 120;
         ctx.last_switch_ms = 0;
         ctx.gesture_disabled = true;
-        assert(!has_voluntary_swap_available(ctx));
+        // The fast-attack gesture lock must NOT block voluntary swaps when the turn,
+        // cooldown, bench and matchup gates all pass.
+        assert(has_voluntary_swap_available(ctx));
         Decision gated = decide(ctx, bench, 1, policy);
-        assert(gated.swap_index < 0 && std::strcmp(gated.why, "voluntary_swap_unavailable") == 0);
+        assert(gated.swap_index >= 0 && gated.voluntary_swap &&
+               std::strcmp(gated.why, "better matchup") == 0);
+        // Explicit turn / UI / cinematic block reasons.
+        ctx.gesture_disabled = false;
+        ctx.swap_available_turn = 5;
+        ctx.current_turn = 4;
+        Decision turn_locked = decide(ctx, bench, 1, policy);
+        assert(turn_locked.swap_index < 0 && std::strcmp(turn_locked.why, "swap_turn_locked") == 0);
+        ctx.current_turn = 5;
+        assert(decide(ctx, bench, 1, policy).swap_index >= 0);
+        ctx.swap_available_turn = 0;
+        ctx.current_turn = 0;
+        ctx.ui_input_blocked = true;
+        Decision ui_blocked = decide(ctx, bench, 1, policy);
+        assert(ui_blocked.swap_index < 0 && std::strcmp(ui_blocked.why, "ui_input_blocked") == 0);
+        ctx.ui_input_blocked = false;
+        ctx.cinematic_watermark = true;
+        Decision cinematic = decide(ctx, bench, 1, policy);
+        assert(cinematic.swap_index < 0 &&
+               std::strcmp(cinematic.why, "cinematic_watermark") == 0);
+        ctx.cinematic_watermark = false;
+        Decision no_bench = decide(ctx, bench, 0, policy);
+        assert(no_bench.swap_index < 0 && std::strcmp(no_bench.why, "no_bench") == 0);
+        // Delta below threshold emits its own block reason.
+        Policy strict = policy;
+        strict.min_delta = 100.0;
+        Decision small_delta = decide(ctx, bench, 1, strict);
+        assert(small_delta.swap_index < 0 &&
+               std::strcmp(small_delta.why, "delta_below_threshold") == 0);
+        // Catch swap: incoming Flying nuke resisted by the Electric bench but not by the
+        // active Grass type, while the bench is still the better matchup.
+        ctx.foe_charged[0].type = 3;  // Flying
+        ctx.foe_charged[0].power = 120;
+        ctx.foe_charged[0].energy = 55;
+        ctx.foe_charged[0].seconds = 2.0;
+        ctx.foe_charged[0].known = true;
+        ctx.foe_charged[0].charged = true;
+        ctx.foe_energy = 60;
+        Decision catch_sw = decide(ctx, bench, 1, policy);
+        assert(catch_sw.swap_index == 0 && catch_sw.swap_kind == SwapKind::Catch &&
+               std::strcmp(catch_sw.why, "catch swap") == 0);
+        // Sacrificial swap: low HP active with no incoming nuke classification.
+        ctx.foe_charged[0].known = false;
+        ctx.foe_charged[0].charged = false;
+        ctx.foe_energy = 0;
+        ctx.active_hp = 20;
+        Decision sac_sw = decide(ctx, bench, 1, policy);
+        assert(sac_sw.swap_index == 0 && sac_sw.swap_kind == SwapKind::Sacrificial);
+        ctx.active_hp = 120;
 
         // Live tick: post-charge swap queued during an authoritative switch timer;
         // banked stays 1 while dispatch is pending and after the bounded pending timeout.

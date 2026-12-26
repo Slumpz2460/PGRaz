@@ -157,6 +157,48 @@ bool apply_move_ext_cold(CombatSnapshot &snap, uint8_t side, const HoloMoveExtTa
     return changed;
 }
 
+bool read_combat_move_settings_cold(const void *settings_proto,
+                                    CombatMoveSettingsView &out) noexcept {
+    out = CombatMoveSettingsView{};
+    if (!settings_proto) return false;
+    const uint8_t *bytes = static_cast<const uint8_t *>(settings_proto);
+    std::memcpy(&out.unique_id, bytes + off::CombatMoveSettingsProto::kUniqueId,
+                sizeof(out.unique_id));
+    std::memcpy(&out.power, bytes + off::CombatMoveSettingsProto::kPower, sizeof(out.power));
+    std::memcpy(&out.duration_turns, bytes + off::CombatMoveSettingsProto::kDurationTurns,
+                sizeof(out.duration_turns));
+    std::memcpy(&out.energy_delta, bytes + off::CombatMoveSettingsProto::kEnergyDelta,
+                sizeof(out.energy_delta));
+    const void *buffs = nullptr;
+    std::memcpy(&buffs, bytes + off::CombatMoveSettingsProto::kBuffs, sizeof(buffs));
+    if (buffs) {
+        out.has_buffs = 1;
+        std::memcpy(&out.buff_activation_chance,
+                    static_cast<const uint8_t *>(buffs) + off::CombatMoveBuffsProto::kBuffActivationChance,
+                    sizeof(out.buff_activation_chance));
+    }
+    return out.unique_id > 0;
+}
+
+bool apply_move_settings_to_predictor_cold(FoeMovePredictor &predictor, int slot,
+                                           const void *settings_proto,
+                                           bool purified_exclusive) noexcept {
+    CombatMoveSettingsView view{};
+    if (!read_combat_move_settings_cold(settings_proto, view)) return false;
+    const int32_t cost = view.energy_delta < 0 ? -view.energy_delta : view.energy_delta;
+    if (!set_foe_move_candidate(predictor, slot, view.unique_id, cost, view.power,
+                                view.duration_turns, 0)) {
+        return false;
+    }
+    for (int i = 0; i < kFoePredictorCandidates; ++i) {
+        if (predictor.candidate_move_ids[i] != view.unique_id) continue;
+        predictor.buff_activation_chance[i] = view.buff_activation_chance;
+        if (purified_exclusive) predictor.move2_purified_exclusive = 1;
+        return true;
+    }
+    return false;
+}
+
 ColdEvaluation evaluate_cold(uint64_t now_ms, uint64_t max_age_ms, int32_t league,
                              int32_t rank_limit) noexcept {
     ColdEvaluation out{};

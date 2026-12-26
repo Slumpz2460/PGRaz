@@ -5,6 +5,12 @@
 // libil2cpp.so mapping resolved at runtime from /proc/self/maps. No absolute VA is
 // hardcoded anywhere in this module.
 //
+// Every anchor below is cross-checked against the device-verified
+// /sdcard/Download/pvp_04412_hook_manifest.txt (434 normalized "0xRVA | signature"
+// lines, zero collisions; includes 0x96EBB60, 0x96F2EA4 and 0x97AA35C). The
+// kManifestAnchorRvas table and the host tests enforce that each anchor is present
+// exactly once in the Dobby hook table and stays unique.
+//
 // Scope lock: ChallengeMilestoneGuiController.IsLocalPlayer (+0x28, RVA 0xA4D1FC8) is a
 // private UI/milestone class and is explicitly excluded from GBL actor-side detection.
 // The ccb entries below stay zero by contract; never use them for side tagging.
@@ -28,15 +34,30 @@ constexpr uint64_t kMinHookCodeBytes = 16;
 namespace rva {
 
 namespace BattleActorState {
+constexpr uint64_t kUpdateActorFromProto = 0x964E6C0ULL;
 constexpr uint64_t kGetActorId = 0x964EEB8ULL;
 constexpr uint64_t kGetRemainingCombatShields = 0x964F350ULL;
 constexpr uint64_t kGetMaxNumShields = 0x964F508ULL;
 }  // namespace BattleActorState
 
+namespace BattlePokemonState {
+constexpr uint64_t kUpdatePokemonFromProto = 0x9650C4CULL;
+constexpr uint64_t kGetMove1 = 0x9651660ULL;
+constexpr uint64_t kGetMove2 = 0x96516F8ULL;
+constexpr uint64_t kGetMove3 = 0x9651790ULL;
+constexpr uint64_t kGetSpecialMove = 0x9651828ULL;
+}  // namespace BattlePokemonState
+
 namespace BattleTurnAction {
 constexpr uint64_t kSetAttack = 0x965470CULL;
 constexpr uint64_t kSetShield = 0x96548F8ULL;
 }  // namespace BattleTurnAction
+
+namespace CombatVNextBattleState {
+constexpr uint64_t kEnterState = 0x96E8EF4ULL;
+constexpr uint64_t kEndCombatBattle = 0x96EB83CULL;
+constexpr uint64_t kExitState = 0x96EBB60ULL;
+}  // namespace CombatVNextBattleState
 
 namespace CombatVNext {
 constexpr uint64_t kStart = 0x96EA074ULL;
@@ -45,6 +66,34 @@ constexpr uint64_t kEnd = 0x96EB83CULL;
 constexpr uint64_t kVNextSync = 0x96EB8E0ULL;
 constexpr uint64_t kExit = 0x96EBB60ULL;
 }  // namespace CombatVNext
+
+namespace CombatVNextGuiController {
+constexpr uint64_t kDisableFastAttackInputs = 0x96F2EA4ULL;
+constexpr uint64_t kGetIsInputBlocked = 0x96F3CA8ULL;
+constexpr uint64_t kUpdateUiMode = 0x96F4418ULL;
+constexpr uint64_t kRefreshSwapWidget = 0x96F5EB8ULL;
+constexpr uint64_t kFadeSideSwapUI = 0x96F6BF4ULL;
+}  // namespace CombatVNextGuiController
+
+namespace CombatVNextGestureHandler {
+constexpr uint64_t kGetSuppressFastAttackOnChargeButtonTap = 0x97AA35CULL;
+}  // namespace CombatVNextGestureHandler
+
+namespace BattlePartyService {
+// BattlePartyService & CombatChallengeService (0.441.2).
+constexpr uint64_t kGetFirstBrokenCondition = 0xABC17E4ULL;
+constexpr uint64_t kOpenCombatChallenge = 0xABD32ECULL;
+constexpr uint64_t kCompletePvpVNextCombatBattle = 0xABD3B44ULL;
+constexpr uint64_t kSubmitCombatChallengePokemon = 0xABD4320ULL;
+constexpr uint64_t kWaitForOpponentVNext = 0xABD5890ULL;
+constexpr uint64_t kGetEligibleCombatLeagues = 0xABD9B18ULL;
+constexpr uint64_t kVerifyEligibility = 0xAFD5C20ULL;
+}  // namespace BattlePartyService
+
+namespace Move {
+// Move & Shadow/Purify protos (0.441.2).
+constexpr uint64_t kGetMove2IsPurifiedExclusive = 0xB34A838ULL;
+}  // namespace Move
 
 namespace Visuals {
 constexpr uint64_t kUpdateRemainingActorResourceVisuals = 0x96F075CULL;
@@ -64,16 +113,42 @@ constexpr uint64_t kDismiss = 0xABC72ACULL;
 }  // namespace rva
 
 // Flat aliases for callers that prefer a single prefix.
+constexpr uint64_t kBattleActorUpdateActorFromProtoRva = rva::BattleActorState::kUpdateActorFromProto;
 constexpr uint64_t kBattleActorGetActorIdRva = rva::BattleActorState::kGetActorId;
 constexpr uint64_t kBattleActorGetRemainingCombatShieldsRva = rva::BattleActorState::kGetRemainingCombatShields;
 constexpr uint64_t kBattleActorGetMaxNumShieldsRva = rva::BattleActorState::kGetMaxNumShields;
+constexpr uint64_t kBattlePokemonUpdatePokemonFromProtoRva = rva::BattlePokemonState::kUpdatePokemonFromProto;
+constexpr uint64_t kBattlePokemonGetMove1Rva = rva::BattlePokemonState::kGetMove1;
+constexpr uint64_t kBattlePokemonGetMove2Rva = rva::BattlePokemonState::kGetMove2;
+constexpr uint64_t kBattlePokemonGetMove3Rva = rva::BattlePokemonState::kGetMove3;
+constexpr uint64_t kBattlePokemonGetSpecialMoveRva = rva::BattlePokemonState::kGetSpecialMove;
 constexpr uint64_t kBattleTurnActionSetAttackRva = rva::BattleTurnAction::kSetAttack;
 constexpr uint64_t kBattleTurnActionSetShieldRva = rva::BattleTurnAction::kSetShield;
+constexpr uint64_t kCombatVNextEnterStateRva = rva::CombatVNextBattleState::kEnterState;
+constexpr uint64_t kCombatVNextEndCombatBattleRva = rva::CombatVNextBattleState::kEndCombatBattle;
+constexpr uint64_t kCombatVNextExitStateRva = rva::CombatVNextBattleState::kExitState;
 constexpr uint64_t kCombatVNextStartRva = rva::CombatVNext::kStart;
 constexpr uint64_t kCombatVNextSyncRva = rva::CombatVNext::kSync;
 constexpr uint64_t kCombatVNextEndRva = rva::CombatVNext::kEnd;
 constexpr uint64_t kCombatVNextVNextSyncRva = rva::CombatVNext::kVNextSync;
 constexpr uint64_t kCombatVNextExitRva = rva::CombatVNext::kExit;
+constexpr uint64_t kGuiDisableFastAttackInputsRva = rva::CombatVNextGuiController::kDisableFastAttackInputs;
+constexpr uint64_t kGuiGetIsInputBlockedRva = rva::CombatVNextGuiController::kGetIsInputBlocked;
+constexpr uint64_t kGuiUpdateUiModeRva = rva::CombatVNextGuiController::kUpdateUiMode;
+constexpr uint64_t kGuiRefreshSwapWidgetRva = rva::CombatVNextGuiController::kRefreshSwapWidget;
+constexpr uint64_t kGuiFadeSideSwapUIRva = rva::CombatVNextGuiController::kFadeSideSwapUI;
+constexpr uint64_t kGestureSuppressFastAttackOnChargeTapRva =
+    rva::CombatVNextGestureHandler::kGetSuppressFastAttackOnChargeButtonTap;
+constexpr uint64_t kPartyGetFirstBrokenConditionRva = rva::BattlePartyService::kGetFirstBrokenCondition;
+constexpr uint64_t kPartyOpenCombatChallengeRva = rva::BattlePartyService::kOpenCombatChallenge;
+constexpr uint64_t kPartyCompletePvpVNextCombatBattleRva =
+    rva::BattlePartyService::kCompletePvpVNextCombatBattle;
+constexpr uint64_t kPartySubmitCombatChallengePokemonRva =
+    rva::BattlePartyService::kSubmitCombatChallengePokemon;
+constexpr uint64_t kPartyWaitForOpponentVNextRva = rva::BattlePartyService::kWaitForOpponentVNext;
+constexpr uint64_t kPartyGetEligibleCombatLeaguesRva = rva::BattlePartyService::kGetEligibleCombatLeagues;
+constexpr uint64_t kPartyVerifyEligibilityRva = rva::BattlePartyService::kVerifyEligibility;
+constexpr uint64_t kMoveGetMove2IsPurifiedExclusiveRva = rva::Move::kGetMove2IsPurifiedExclusive;
 constexpr uint64_t kUpdateRemainingActorResourceVisualsRva = rva::Visuals::kUpdateRemainingActorResourceVisuals;
 constexpr uint64_t kSetEnemyNameplateRva = rva::Visuals::kSetEnemyNameplate;
 constexpr uint64_t kShowButtonsRva = rva::Visuals::kShowButtons;
@@ -93,6 +168,7 @@ constexpr size_t kAttackBoostsToBroadcast = 0x50;
 constexpr size_t kRoster = 0x58;
 constexpr size_t kAttackBoostBroadcastSerialWatermark = 0x64;
 constexpr size_t kCountdowns = 0x68;
+constexpr size_t kPartyId = 0x70;            // verified 0.441.2
 constexpr size_t kSwapAvailableTurn = 0x78;  // verified line 2386640; separate from proto +0x38
 constexpr size_t kPredictedActivePokemonId = 0x88;
 constexpr size_t kActorProto = 0x98;
@@ -144,6 +220,20 @@ constexpr size_t kTurn = 0x70;
 constexpr size_t kType = 0x78;
 }  // namespace BattleTurnAction
 
+// CombatMoveSettingsProto / CombatMoveBuffsProto (0.441.2, cold-path only).
+namespace CombatMoveSettingsProto {
+constexpr size_t kUniqueId = 0x10;
+constexpr size_t kPower = 0x18;
+constexpr size_t kDurationTurns = 0x28;
+constexpr size_t kEnergyDelta = 0x2C;
+constexpr size_t kBuffs = 0x30;
+}  // namespace CombatMoveSettingsProto
+
+namespace CombatMoveBuffsProto {
+constexpr size_t kFieldsStart = 0x10;
+constexpr size_t kBuffActivationChance = 0x20;
+}  // namespace CombatMoveBuffsProto
+
 // ChallengeMilestoneGuiController (ccb) IsLocalPlayer is explicitly excluded.
 namespace ccb {
 constexpr size_t kIsLocalPlayerOffset = 0;
@@ -175,8 +265,53 @@ enum CombatRewardStatus : int32_t {
 constexpr uint64_t kCcbIsLocalPlayerRva = off::ccb::kIsLocalPlayerRva;
 constexpr size_t kCcbIsLocalPlayerOffset = off::ccb::kIsLocalPlayerOffset;
 
+// ---------------------------------------------------------------------------
+// Device-verified 0.441.2 hook manifest anchors (unique RVAs). Used by the host
+// tests to prove parity between the verified manifest subset and the Dobby table.
+// ---------------------------------------------------------------------------
+constexpr uint64_t kManifestAnchorRvas[] = {
+    0x964E6C0ULL,  // BattleActorState.UpdateActorFromProto
+    0x964F350ULL,  // BattleActorState.get_RemainingCombatShields
+    0x9650C4CULL,  // BattlePokemonState.UpdatePokemonFromProto
+    0x9651660ULL,  // BattlePokemonState.get_Move1
+    0x96516F8ULL,  // BattlePokemonState.get_Move2
+    0x9651790ULL,  // BattlePokemonState.get_Move3
+    0x9651828ULL,  // BattlePokemonState.get_SpecialMove
+    0x96E8EF4ULL,  // CombatVNextBattleState.EnterState
+    0x96EB83CULL,  // CombatVNextBattleState.EndCombatBattle
+    0x96EBB60ULL,  // CombatVNextBattleState.ExitState
+    0x96F2EA4ULL,  // CombatVNextGuiController.DisableFastAttackInputs
+    0x96F3CA8ULL,  // CombatVNextGuiController.get_IsInputBlocked
+    0x96F4418ULL,  // CombatVNextGuiController.UpdateUiMode
+    0x96F5EB8ULL,  // CombatVNextGuiController.RefreshSwapWidget
+    0x96F6BF4ULL,  // CombatVNextGuiController.FadeSideSwapUI
+    0x97AA35CULL,  // CombatVNextGestureHandler.get_SuppressFastAttackOnChargeButtonTap
+    0xABC17E4ULL,  // BattlePartyService.GetFirstBrokenCondition
+    0xABD32ECULL,  // BattlePartyService.OpenCombatChallenge
+    0xABD3B44ULL,  // BattlePartyService.CompletePvpVNextCombatBattle
+    0xABD4320ULL,  // BattlePartyService.SubmitCombatChallengePokemon
+    0xABD5890ULL,  // BattlePartyService.WaitForOpponentVNext
+    0xABD9B18ULL,  // BattlePartyService.GetEligibleCombatLeagues
+    0xAFD5C20ULL,  // BattlePartyService.VerifyEligibility
+    0xB34A838ULL,  // Move.get_Move2IsPurifiedExclusive
+};
+constexpr int kManifestAnchorCount =
+    static_cast<int>(sizeof(kManifestAnchorRvas) / sizeof(kManifestAnchorRvas[0]));
+
 static_assert(kProtoSwapAvailableTurn == 0x38, "proto swap-available turn must stay +0x38");
 static_assert(off::BattleActorState::kSwapAvailableTurn == 0x78, "actor swap-available turn must stay +0x78");
+static_assert(off::BattleActorState::kPartyId == 0x70, "actor party id must stay +0x70");
+static_assert(off::BattlePokemonState::kCurrentShields == 0x6C, "pokemon current shields must stay +0x6C");
+static_assert(off::BattleActorState::kAttackBoostsToBroadcast == 0x50, "boosts to broadcast must stay +0x50");
+static_assert(off::BattleActorState::kAttackBoostBroadcastSerialWatermark == 0x64,
+              "boost broadcast watermark must stay +0x64");
+static_assert(off::CombatMoveSettingsProto::kUniqueId == 0x10, "move unique id must stay +0x10");
+static_assert(off::CombatMoveSettingsProto::kPower == 0x18, "move power must stay +0x18");
+static_assert(off::CombatMoveSettingsProto::kDurationTurns == 0x28, "move duration turns must stay +0x28");
+static_assert(off::CombatMoveSettingsProto::kEnergyDelta == 0x2C, "move energy delta must stay +0x2C");
+static_assert(off::CombatMoveSettingsProto::kBuffs == 0x30, "move buffs must stay +0x30");
+static_assert(off::CombatMoveBuffsProto::kBuffActivationChance == 0x20,
+              "buff activation chance must stay +0x20");
 static_assert(kRematchProtoRewardStatus == 0x14, "CombatRematchProto.RewardStatus must stay +0x14");
 static_assert(kRematchProtoCombatRematch == 0x30, "CombatRematchProto.CombatRematch must stay +0x30");
 static_assert(kCcbIsLocalPlayerRva == 0 && kCcbIsLocalPlayerOffset == 0,

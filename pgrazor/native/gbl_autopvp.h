@@ -100,6 +100,21 @@ struct Telemetry {
     int overfarm_headroom = 0;
     int catch_state = 0;  // 0 none, 1 building, 2 catch_swap_next_fast, 3 charge_ready
     int catch_fast_to_charge = -1;
+    // 0.441.2 actor/turn/shield/boost telemetry (filled from the Dobby CombatSnapshot
+    // when available; defaults keep older call sites and host tests unchanged).
+    int current_turn = 0;
+    int swap_available_turn = 0;   // BattleActorState.SwapAvailableTurn (+0x78)
+    int remaining_shields = -1;    // BattleActorState.get_RemainingCombatShields (0x964F350)
+    int current_shields = -1;      // BattlePokemonState.CurrentShields (+0x6C)
+    int attack_boosts = 0;         // BattleActorState.AttackBoostsToBroadcast (+0x50)
+    int boost_watermark = 0;       // AttackBoostBroadcastSerialWatermark (+0x64)
+    int party_id = 0;              // BattleActorState.PartyId (+0x70)
+    int foe_attack = 0;
+    int ui_input_blocked = 0;
+    int cinematic_watermark = 0;
+    int active_fast_turns = 0;     // CombatMoveSettingsProto.DurationTurns (+0x28)
+    int overfarm_cap = 0;          // configurable overfarm energy cap; 0 = default
+    int move2_purified_exclusive = 0;
 };
 
 Telemetry last_telemetry();
