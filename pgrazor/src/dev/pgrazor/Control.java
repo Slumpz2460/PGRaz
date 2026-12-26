@@ -1532,6 +1532,9 @@ public final class Control {
         saveState();
     }
     private static boolean darkTheme=true, acrylicUi=false, quickMenuIconsOnly=false, joystickVisible=true;
+    // UI language preference: "auto" follows the device locale on first use.
+    private static volatile String uiLanguage=I18n.AUTO;
+    static { I18n.settingSource(() -> uiLanguage); }
     // Visibility only. Bits are stable menu-entry IDs, independent of feature settings.
     private static volatile int quickMenuHidden;
     public static boolean acrylicUi(){return acrylicUi;}
@@ -1658,6 +1661,8 @@ public final class Control {
         return joystickVisible&&desiredEnabled&&(preview||(hostLive()&&joystickMapState.visible(SystemClock.elapsedRealtime())));
     }
     public static void setDarkTheme(boolean value){darkTheme=value;saveSettings();}
+    public static String uiLanguage(){return uiLanguage;}
+    public static void setUiLanguage(String value){String next=I18n.normalizeTag(value);if(next.equals(uiLanguage))return;uiLanguage=next;saveSettings();event("ui-language",next);}
     public static void setJoystickVisible(boolean value){joystickVisible=value;saveSettings();}
     private static void loadSettings(Application app) {
         TrainerTeam.reset();
@@ -1686,6 +1691,7 @@ public final class Control {
             try { settingsWriter.flush(SETTINGS_FLUSH_MS); }
             catch(IOException pending) { event("settings-load-error","Pending save not flushed: "+pending); return; }
             StrictMode.ThreadPolicy policy=StrictMode.allowThreadDiskReads();
+            uiLanguage=I18n.AUTO;
             quickMenuHidden=0;quickMenuOrder=parseQuickMenuOrder("");acrylicUi=false;quickMenuIconsOnly=false;
             quickMenuExpandedCategory=-1;quickMenuScalePercent=100;quickMenuOpacityPercent=100;
             hudStatsVisibleMask=(1<<HUD_STATS_METRIC_COUNT)-1;
@@ -1725,6 +1731,7 @@ public final class Control {
                 ShinyScanner.read(p);
                 desiredEnabled=Boolean.parseBoolean(p.getProperty("locationSpoofing","true"));
                 darkTheme=Boolean.parseBoolean(p.getProperty("darkTheme","true"));
+                uiLanguage=I18n.normalizeTag(p.getProperty(I18n.SETTING_KEY,I18n.AUTO));
                 acrylicUi=Boolean.parseBoolean(p.getProperty("acrylicUi","false"));
                 quickMenuIconsOnly=Boolean.parseBoolean(p.getProperty("quickMenuIconsOnly","false"));
                 quickMenuHidden=boundedSetting(p,"quickMenuHidden",1048575);
@@ -1903,6 +1910,8 @@ public final class Control {
             // exportSettings drained every queued write; holding stateLock blocks new submissions, so the
             // atomic replacement below cannot race the background writer for this destination.
             Properties merged=exportSettings();merged.putAll(incoming);
+            // Older backups have no ui_language: import them as Auto instead of keeping a stale value.
+            if(!incoming.containsKey(I18n.SETTING_KEY))merged.setProperty(I18n.SETTING_KEY,I18n.AUTO);
             if(incoming.containsKey("autoBerry")&&!incoming.containsKey("berryPriority"))merged.remove("berryPriority");
             // A backup from before costume had its own option carries it inside "event / costume".
             if(incoming.containsKey("transferProtect")&&!incoming.containsKey("transferProtectSplit"))merged.remove("transferProtectSplit");
@@ -1940,7 +1949,8 @@ public final class Control {
         ShundoSniper.write(p);
         ShinyScanner.write(p);
         p.setProperty("locationSpoofing",String.valueOf(desiredEnabled));
-        p.setProperty("darkTheme",String.valueOf(darkTheme));p.setProperty("acrylicUi",String.valueOf(acrylicUi));p.setProperty("quickMenuIconsOnly",String.valueOf(quickMenuIconsOnly));p.setProperty("uiScalePercent",String.valueOf(uiScalePercent));
+        p.setProperty("darkTheme",String.valueOf(darkTheme));
+        p.setProperty(I18n.SETTING_KEY,I18n.normalizeTag(uiLanguage));p.setProperty("acrylicUi",String.valueOf(acrylicUi));p.setProperty("quickMenuIconsOnly",String.valueOf(quickMenuIconsOnly));p.setProperty("uiScalePercent",String.valueOf(uiScalePercent));
         p.setProperty("joystickRadius",String.valueOf(joystickRadius));
         p.setProperty("joystickVisible",String.valueOf(joystickVisible));
         p.setProperty("quickMenuHidden",String.valueOf(quickMenuHidden));

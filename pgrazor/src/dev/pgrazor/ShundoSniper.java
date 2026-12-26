@@ -1626,7 +1626,7 @@ public final class ShundoSniper {
         pogoBox.setOnCheckedChangeListener((v, checked) -> { synchronized (LOCK) { usePogo = checked; nextPogo = 0; } Control.saveSettings(); });
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Shiny Sniper").setView(scroll).setPositiveButton("Done", null).create();
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_shiny_sniper")).setView(scroll).setPositiveButton("Done", null).create();
         Runnable refresh = new Runnable() {
             public void run() {
                 if (!dialog.isShowing()) return;

@@ -40,6 +40,8 @@ final class SettingsPanel {
         /** Set system bar icons on whichever window currently hosts settings. */
         void applySettingsSystemBars(boolean darkIcons);
         void overlayPositions();
+        /** Hides settings and reopens the parent quick-menu tabs. */
+        void returnToTabs();
     }
 
     private final Activity activity;
@@ -123,6 +125,8 @@ final class SettingsPanel {
     private final Button[] pvpRank=new Button[3];
     private final CheckBox[] giftChoices=new CheckBox[3];
     private CheckBox pinPostcardsChoice;
+    private static final String[] LANGUAGE_TAGS={I18n.AUTO,"en","es","fr","ar","pt-BR","ru","zh","ja","de","ko","it","tr","id","nl","sv","nb","da","el","th","vi","fa","pl","uk","he","ms"};
+    private static final String[] LANGUAGE_KEYS={"language_auto","language_en","language_es","language_fr","language_ar","language_pt","language_ru","language_zh","language_ja","language_de","language_ko","language_it","language_tr","language_id","language_nl","language_sv","language_nb","language_da","language_el","language_th","language_vi","language_fa","language_pl","language_uk","language_he","language_ms"};
     private final CheckBox[] quickMenuChoices=new CheckBox[QuickMenu.CUSTOMIZABLE.length];
     private final MenuIcon[] quickMenuIcons=new MenuIcon[QuickMenu.CUSTOMIZABLE.length];
     private final View[] quickMenuRows=new View[QuickMenu.CUSTOMIZABLE.length];
@@ -414,6 +418,13 @@ final class SettingsPanel {
         themeIcon.setOnClickListener(v -> {Control.setDarkTheme(!Control.darkTheme());host.applyTheme();});
         closeIcon = new CloseIcon(activity); header.addView(closeIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         content.addView(header);
+        // Directly beneath the Close control: leave this tab and reopen the quick-menu tabs.
+        Button returnTabs = button(I18n.t("qm_return_to_tabs"));
+        returnTabs.setContentDescription(I18n.t("qm_return_to_tabs"));
+        returnTabs.setOnClickListener(v -> { hideKeyboard(); host.returnToTabs(); });
+        LinearLayout.LayoutParams returnParams = new LinearLayout.LayoutParams(-1, dp(44));
+        returnParams.bottomMargin = dp(8);
+        content.addView(returnTabs, returnParams);
 
         // Search sits at the top of Settings, above the scrolling body, so it is always one tap away.
         searchBar = new LinearLayout(activity); searchBar.setOrientation(LinearLayout.HORIZONTAL); searchBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -480,6 +491,7 @@ final class SettingsPanel {
         buildEventsPage();
         homeTarget=homeGroup("App");
         buildDisplayPage();
+        buildLanguagePage();
         buildAccountsPage();   // last: its Diagnostics group collects status lines created by the pages above
         homeTarget=null;
         markNew();
@@ -492,6 +504,39 @@ final class SettingsPanel {
         // The column stops growing on tablets and stays centred instead of stretching rows across the screen.
         panel.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,orr,ob)->updateContentWidth());
         updateContentWidth();
+        applyLayoutDirection();
+    }
+
+    /** Applies left-to-right or right-to-left layout and text direction for the active locale. */
+    private void applyLayoutDirection(){
+        boolean rtl=I18n.isRtl(I18n.activeTag());
+        int dir=rtl?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR;
+        int textDir=rtl?View.TEXT_DIRECTION_RTL:View.TEXT_DIRECTION_LTR;
+        panel.setLayoutDirection(dir);
+        panel.setTextDirection(textDir);
+        if(content!=null){content.setLayoutDirection(dir);content.setTextDirection(textDir);}
+    }
+
+    private void buildLanguagePage(){
+        LinearLayout page=page(MenuIcon.SETTINGS,I18n.t("page_language"));
+        LinearLayout lang=group(page,I18n.t("group_language"));
+        for(int i=0;i<LANGUAGE_TAGS.length;i++){
+            final String tag=LANGUAGE_TAGS[i];
+            String label=I18n.t(LANGUAGE_KEYS[i]);
+            CheckBox choice=new CheckBox(activity);
+            choice.setText(label);
+            choice.setTextSize((int)Theme.TYPE_BODY);
+            choice.setChecked(tag.equals(Control.uiLanguage()));
+            choice.setPadding(dp(10),dp(6),dp(10),dp(8));
+            choice.setContentDescription(label);
+            choice.setOnCheckedChangeListener((b,checked)->{
+                if(checked){
+                    if(!tag.equals(Control.uiLanguage())){ Control.setUiLanguage(tag); host.refresh(); }
+                }else if(tag.equals(Control.uiLanguage())) b.setChecked(true);
+            });
+            lang.addView(choice);
+        }
+        caption(page,I18n.t("language_note"));
     }
 
     private void updateContentWidth(){
@@ -1142,15 +1187,18 @@ final class SettingsPanel {
         for(int i=0;i<QuickMenu.CUSTOMIZABLE.length;i++){
             final int bit=1<<i;
             QuickMenu.Entry entry=QuickMenu.CUSTOMIZABLE[i];
+            String localized=I18n.t(entry.key);
+            String section=I18n.t(QuickMenuCategories.labelKey(QuickMenuCategories.categoryFor(i)));
             LinearLayout row=new LinearLayout(activity);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
-            DragReorder.Grip grip=new DragReorder.Grip(activity,entry.label);row.addView(grip,new LinearLayout.LayoutParams(dp(40),dp(48)));
-            CheckBox box=new CheckBox(activity);box.setText(entry.label);box.setMinHeight(dp(48));row.addView(box,new LinearLayout.LayoutParams(0,-2,1f));
+            DragReorder.Grip grip=new DragReorder.Grip(activity,localized+" · "+section);row.addView(grip,new LinearLayout.LayoutParams(dp(40),dp(48)));
+            CheckBox box=new CheckBox(activity);box.setText(localized);box.setMinHeight(dp(48));box.setContentDescription(localized+", "+section);row.addView(box,new LinearLayout.LayoutParams(0,-2,1f));
             // Show the glyph even for hidden shortcuts. Only the checkbox indicates visibility.
             MenuIcon icon=new MenuIcon(activity,entry.icon);
             LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(dp(24),dp(24));
             slot.setMarginStart(dp(8));slot.setMarginEnd(dp(12));
             row.addView(icon,slot);quickMenuIcons[i]=icon;
             icon.setOnClickListener(v->box.performClick());icon.setFocusable(false);
+            // Every entry stays bound to its append-only ID; reordering only swaps rows inside sections.
             box.setChecked(Control.quickMenuVisible(bit));quickMenuChoices[i]=box;quickMenuRows[i]=row;quickMenuGrips.add(grip);
             box.setOnClickListener(v->{Control.setQuickMenuVisible(bit,box.isChecked());host.refresh();});
         }

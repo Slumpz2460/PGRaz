@@ -49,6 +49,17 @@ public final class TeamLeaderTrainPolicyTest {
                 && TeamLeaderTrainPolicy.PRESET_GOLD == 1000 && TeamLeaderTrainPolicy.PRESET_PLATINUM == 2000,
                 "Bronze 10 / Silver 100 / Gold 1000 / Platinum 2000");
         check("Platinum 2000".equals(TeamLeaderTrainPolicy.PRESET_LABELS[3]), "Platinum preset label");
+        check("Bronze".equals(TeamLeaderTrainPolicy.medalTier(10))
+                && "Silver".equals(TeamLeaderTrainPolicy.medalTier(100))
+                && "Gold".equals(TeamLeaderTrainPolicy.medalTier(1000))
+                && "Platinum".equals(TeamLeaderTrainPolicy.medalTier(2000)), "medal tiers map to presets");
+        check(TeamLeaderTrainPolicy.medalTier(0).equals("Bronze")
+                && TeamLeaderTrainPolicy.medalTier(5000).equals("Platinum"), "medal tier clamps target");
+        check(TeamLeaderTrainPolicy.progressPercent(0, 2000) == 0
+                && TeamLeaderTrainPolicy.progressPercent(1, 2000) == 0
+                && TeamLeaderTrainPolicy.progressPercent(1000, 2000) == 50
+                && TeamLeaderTrainPolicy.progressPercent(2000, 2000) == 100
+                && TeamLeaderTrainPolicy.progressPercent(3000, 2000) == 100, "medal progress percent clamps");
         s.setTarget(2000);
         s.setCooldownMs(100);
         s.setJitterMs(0);
@@ -84,10 +95,13 @@ public final class TeamLeaderTrainPolicyTest {
         // Throttle: one round in flight, cooldown gate, retry after backoff.
         check(s.readyToStartRound(1000), "first round ready");
         s.noteRoundStarted();
+        check(s.message.contains("Auto-battling"), "in-flight message describes auto-battle");
+        check(s.progressPercent() == 0, "progress starts at 0 percent");
         check(!s.readyToStartRound(1000), "no double start while in flight");
         int action = s.onRound(5000, 1, 1, 0, 0);
         check(action == TeamLeaderTrainPolicy.ACTION_CONTINUE && s.completed == 1 && s.failures == 0,
                 "success increments completed and resets failures");
+        check(s.progressPercent() == 0, "one win of 2000 rounds stays at 0 percent");
         check(s.nextRoundAtMs == 5100, "cooldown delay applied");
         check(!s.readyToStartRound(5099) && s.readyToStartRound(5100), "throttle waits for cooldown");
         check(TeamLeaderTrainPolicy.cooldownWithJitterMs(100, 50, 17) == 117, "cooldown + jitter sample");
@@ -125,6 +139,7 @@ public final class TeamLeaderTrainPolicyTest {
         s.noteRoundStarted();
         check(s.onRound(20200, 1, 1, 0, 0) == TeamLeaderTrainPolicy.ACTION_DONE && !s.running && s.completed == 2,
                 "done at target");
+        check(s.progressPercent() == 100, "progress reaches 100 percent at target");
         String line = s.npcTrainLogLine();
         check(line.startsWith("op=NpcTrain NpcTemplateId=10 completed=2 target=2"),
                 "op=NpcTrain fields in order: " + line);
@@ -136,6 +151,14 @@ public final class TeamLeaderTrainPolicyTest {
         String status = s.statusLine(20200);
         check(status.startsWith("2/2") && status.contains("Success(1)"),
                 "status line has completed/target and last Result name+code: " + status);
+
+        // A finished round that did not win (started but no completed battle) must not count as a medal win.
+        s.setTarget(5);
+        s.start(20500, false);
+        s.noteRoundStarted();
+        check(s.onRound(20600, 1, 0, 0, 0) == TeamLeaderTrainPolicy.ACTION_RETRY && s.completed == 0,
+                "unfinished battle does not count as legitimate win");
+        s.stop();
 
         // Local RPC bridge error counts as a transient failure; reset returns to default OFF.
         s.setTarget(2000);

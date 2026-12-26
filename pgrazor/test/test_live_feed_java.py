@@ -64,7 +64,11 @@ class LiveFeedJavaTests(unittest.TestCase):
         count = lambda name: int(re.search(r'QUICK_MENU_ENTRIES=(\d+);', source(name)).group(1))
         names = re.search(r'CUSTOMIZABLE = \{(.*?)\};', source('QuickMenu.java'), re.S).group(1)
         self.assertEqual(count('SettingsBackupRules.java'), count('Control.java'))
-        self.assertEqual(len(re.findall(r'"[^"]*"', names)), count('Control.java'))
+        # Each Entry now carries a stable English fallback name and a localized key; count entries.
+        self.assertEqual(len(re.findall(r'new Entry\(', names)), count('Control.java'))
+        for line in names.splitlines():
+            if 'new Entry(' in line:
+                self.assertEqual(len(re.findall(r'"[^"]*"', line)), 2, line)
 
     def test_nearby(self):
         """Nearby model, merger, fixture and iFlowGo parsers, controller; offline, fake clock, no network."""

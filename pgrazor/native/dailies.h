@@ -10,3 +10,9 @@ void pgr_dailies_stop();
 // True while a Team Leader training battle runs, so the charged-attack minigame collector (feature 6,
 // otherwise Rocket battles only) helps there too. Any thread.
 bool pgr_dailies_training_battle();
+// GBL-style auto-battle loop for Team Leader training (no instant-win RPC). Drives the live
+// CombatVNextGuiController with fast taps, Smart-battle charged attacks and shields. Returns
+// 0 = battle screen not visible, 1 = battle in progress, 2 = results screen visible, -1 = error.
+int pgr_team_leader_auto_battle(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
+// Closes the result screen after a completed Team Leader battle. Returns 1 when handled.
+int pgr_team_leader_close_result(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);

@@ -135,7 +135,7 @@ public final class StampRallyDialog {
 
         update[0].run();
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("PokéStop Tour").setView(scroll)
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_pokestop_tour")).setView(scroll)
             .setPositiveButton("Done", null).create();
         self[0] = dialog;
         Runnable refresh = new Runnable() {

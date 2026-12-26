@@ -69,6 +69,22 @@ final class SheetPicker {
         header.addView(close, new LinearLayout.LayoutParams(Theme.dp(ui, 44), Theme.dp(ui, 44)));
         sheet.addView(header, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        final AlertDialog[] holder = new AlertDialog[1];
+        if (Theme.tabsReturnHandler != null) {
+            android.widget.Button tabsButton = new android.widget.Button(ui);
+            tabsButton.setText(I18n.t("qm_return_to_tabs"));
+            tabsButton.setAllCaps(false); tabsButton.setTypeface(Theme.medium()); tabsButton.setTextSize(14);
+            tabsButton.setTextColor(Theme.accent()); tabsButton.setBackground(Theme.secondaryPill(ui)); tabsButton.setStateListAnimator(null);
+            tabsButton.setContentDescription(I18n.t("qm_return_to_tabs"));
+            LinearLayout.LayoutParams tabsParams = new LinearLayout.LayoutParams(-1, Theme.dp(ui, 44));
+            tabsParams.topMargin = Theme.dp(ui, 2); tabsParams.bottomMargin = Theme.dp(ui, 8);
+            tabsButton.setOnClickListener(v -> {
+                if (holder[0] != null && holder[0].isShowing()) holder[0].dismiss();
+                Theme.runTabsReturn();
+            });
+            sheet.addView(tabsButton, tabsParams);
+        }
+
         EditText search = new EditText(ui);
         search.setSingleLine(true);
         search.setHint("Search");
@@ -91,7 +107,6 @@ final class SheetPicker {
         scroll.addView(rows, new ScrollView.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
         sheet.addView(scroll, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        final AlertDialog[] holder = new AlertDialog[1];
         final Runnable[] render = new Runnable[1];
         render[0] = () -> {
             rows.removeAllViews();
@@ -115,7 +130,7 @@ final class SheetPicker {
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setMinimumHeight(Theme.dp(ui, 52));
                 row.setPadding(Theme.dp(ui, 4), Theme.dp(ui, 8), Theme.dp(ui, 4), Theme.dp(ui, 8));
-                row.setBackground(SettingsUi.ripple(SettingsUi.rounded(ui, 0xffffffff, 10)));
+                row.setBackground(SettingsUi.ripple(SettingsUi.rounded(ui, android.graphics.Color.TRANSPARENT, 10)));
                 row.setClickable(true);
                 row.setFocusable(true);
                 boolean active = index == selected;

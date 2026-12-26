@@ -24,6 +24,12 @@ extern "C" int DobbyHook(void *address, void *replace_func, void **origin_func)
 extern "C" void __android_log_print(int prio, const char *tag, const char *fmt, ...)
     __attribute__((weak, format(printf, 3, 4)));
 
+// GBL-style auto-battle loop shared with dailies.cpp (fast taps, Smart charged attacks, shields).
+// The battle itself is never completed by an instant-win RPC: the game resolves it in the UI.
+struct PgrSharedMetadataOutput;
+int pgr_team_leader_auto_battle(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
+int pgr_team_leader_close_result(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
+
 namespace {
 
 using namespace pgr_shared_meta;
@@ -769,6 +775,8 @@ struct OwnerState {
   int32_t cooldown_ms = 0;
   int32_t backoff_ms = 0;
   bool fallback_complete = false;
+  uint64_t battle_started_ms = 0;
+  uint64_t result_seen_ms = 0;
   PgrBootBinding boot{};
   const PgrSharedMetadataOutput *md = nullptr;
   uintptr_t h_rpc = 0;
@@ -906,6 +914,8 @@ void teardown_round(OwnerState &s) noexcept {
   s.opponent_id[0] = '\0';
   s.opponent_source[0] = '\0';
   s.fallback_complete = false;
+  s.battle_started_ms = 0;
+  s.result_seen_ms = 0;
   s.active = false;
   s.stage = 0;
 }
@@ -1464,7 +1474,9 @@ void poll_start(OwnerState &s) noexcept {
     }
     s.p_fields_ready = false;
     s.p_complete = s.p_error = s.p_value = nullptr;
-    s.stage = 3;
+    s.battle_started_ms = clock_ms();
+    s.result_seen_ms = 0;
+    s.stage = 5;
     return;
   }
   publish_result(s, code, -1, kLocalOk, "OpenTeamLeaderVNextCombatSession result");
@@ -1602,6 +1614,48 @@ void poll_complete(OwnerState &s) noexcept {
   publish_result(s, 1, code, kLocalOk, "CompleteTeamLeaderVNextCombatSession result");
 }
 
+// Stage 5: GBL-style auto-battle. The selected Team Leader battle must finish in the game's
+// CombatVNextGuiController; fast taps, Smart charged attacks and shields are driven while it runs.
+// Only after the game shows CombatResolveGuiController does the round count as a legitimate win.
+void poll_battle(OwnerState &s) noexcept {
+  const uint64_t now = clock_ms();
+  if (!s.md) {
+    publish_result(s, 1, -1, kLocalResult, "auto-battle metadata unavailable");
+    return;
+  }
+  const int state = pgr_team_leader_auto_battle(now, s.md);
+  if (state < 0) {
+    publish_result(s, 1, -1, kLocalResult, "auto-battle controls unavailable");
+    return;
+  }
+  if (state == 2) {
+    if (!s.result_seen_ms) {
+      s.result_seen_ms = now;
+      if (__android_log_print) {
+        __android_log_print(4, kTag,
+                            "op=NpcTrainBattle NpcTemplateId=%s stage=result elapsed_ms=%llu build=%s",
+                            s.npc, static_cast<unsigned long long>(now - s.battle_started_ms),
+                            pgr_team_leader::kGameBuildLabel);
+      }
+      return;
+    }
+    if (now - s.result_seen_ms < 1500) return;
+    if (!pgr_team_leader_close_result(now, s.md)) return;
+    if (__android_log_print) {
+      __android_log_print(4, kTag,
+                          "op=NpcTrainBattle NpcTemplateId=%s stage=complete legitimate=1 elapsed_ms=%llu build=%s",
+                          s.npc, static_cast<unsigned long long>(now - s.battle_started_ms),
+                          pgr_team_leader::kGameBuildLabel);
+    }
+    publish_result(s, 1, 1, kLocalOk, "Team Leader auto-battle completed");
+    return;
+  }
+  if (now - s.battle_started_ms > 420000ULL) {
+    publish_result(s, 1, -1, kLocalResult, "Team Leader auto-battle timed out");
+    return;
+  }
+}
+
 }  // namespace
 
 void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *metadata) noexcept {
@@ -1680,6 +1734,7 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
   else if (s.stage == 2) poll_start(s);
   else if (s.stage == 3) advance_complete(s);
   else if (s.stage == 4) poll_complete(s);
+  else if (s.stage == 5) poll_battle(s);
 }
 
 bool pgr_team_leader_start_round(const char *npc_template_id, int32_t completed, int32_t target,

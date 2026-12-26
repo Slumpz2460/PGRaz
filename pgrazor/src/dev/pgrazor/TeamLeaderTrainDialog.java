@@ -15,6 +15,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -43,10 +44,11 @@ public final class TeamLeaderTrainDialog {
         body.setClipChildren(true);
         body.setClipToPadding(true);
 
-        TextView description = label(ui, "Trains against a Team Leader through the VNext RPC: "
-                + "OpenTeamLeaderVNextCombatSession then CompleteTeamLeaderVNextCombatSession. "
-                + "Off by default; cannot run during a GBL/PvP match.");
-        description.setMaxLines(3);
+        TextView description = label(ui, "GBL-style auto-battle medal mode: battles the selected Team Leader "
+                + "to completion with fast attacks, Smart charged moves and shields, then rematches after the result. "
+                + "Only legitimate battle wins count toward the chosen medal target. Off by default; cannot run during a GBL/PvP match.");
+        description.setMaxLines(4);
+        description.setSingleLine(false);
         description.setEllipsize(TextUtils.TruncateAt.END);
         body.addView(description);
 
@@ -79,7 +81,7 @@ public final class TeamLeaderTrainDialog {
 
         final EditText targetInput = numberInput(ui);
         targetInput.setText(String.valueOf(TeamLeaderTrain.target()));
-        body.addView(fieldRow(ui, label(ui, "Target battles"), targetInput));
+        body.addView(fieldRow(ui, label(ui, "Medal wins target"), targetInput));
 
         LinearLayout presets = new LinearLayout(ui);
         presets.setOrientation(LinearLayout.HORIZONTAL);
@@ -173,13 +175,23 @@ public final class TeamLeaderTrainDialog {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         actions.setClipChildren(true);
-        final Button start = actionButton(ui, "Start");
-        final Button stop = actionButton(ui, "Stop");
-        final Button reset = actionButton(ui, "Reset");
+        final Button start = actionButton(ui, I18n.t("start"));
+        final Button stop = actionButton(ui, I18n.t("stop"));
+        final Button reset = actionButton(ui, I18n.t("reset"));
         actions.addView(start);
         actions.addView(stop);
         actions.addView(reset);
         body.addView(actions);
+
+        final ProgressBar progress = new ProgressBar(ui, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(TeamLeaderTrainPolicy.MAX_TARGET);
+        progress.setProgress(0);
+        progress.setMinimumHeight(Theme.dp(ui, 10));
+        body.addView(progress, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Theme.dp(ui, 10)));
+
+        final TextView progressText = label(ui, "Medal wins: 0 / " + TeamLeaderTrain.target() + " (0%)");
+        progressText.setGravity(Gravity.START);
+        body.addView(progressText);
 
         final TextView status = label(ui, TeamLeaderTrain.statusLine());
         status.setMaxLines(2);
@@ -200,7 +212,7 @@ public final class TeamLeaderTrainDialog {
         scroll.setClipChildren(true);
         scroll.addView(body);
         AlertDialog dialog = Theme.builder(ui).setTitle("Team Leader VNext Training").setView(scroll)
-                .setPositiveButton("Close", null).create();
+                .setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {
             public void run() {
@@ -224,6 +236,12 @@ public final class TeamLeaderTrainDialog {
                 start.setEnabled(TeamLeaderTrain.enabled() && editable);
                 stop.setEnabled(running || paused || unsupported);
                 reset.setEnabled(TeamLeaderTrain.enabled() || running || paused || unsupported || TeamLeaderTrain.completed() > 0);
+                final int achieved = TeamLeaderTrain.completed();
+                final int goal = TeamLeaderTrain.target();
+                progress.setMax(Math.max(1, goal));
+                progress.setProgress(Math.min(goal, achieved));
+                progressText.setText("Medal wins: " + achieved + " / " + goal + " (" + TeamLeaderTrain.progressPercent()
+                        + "%) • " + TeamLeaderTrainPolicy.medalTier(goal));
                 status.setText(TeamLeaderTrain.statusLine());
                 final String reason = TeamLeaderTrain.lastErrorReason();
                 reasonView.setText(reason.isEmpty() ? "" : guardHint(reason));
@@ -244,13 +262,17 @@ public final class TeamLeaderTrainDialog {
         start.setOnClickListener(v -> {
             applyFields.run();
             if (TeamLeaderTrain.start()) {
-                Toast.makeText(activity, "Team Leader training started", Toast.LENGTH_SHORT).show();
+                Toast.makeText(activity, "Team Leader auto-battle started", Toast.LENGTH_SHORT).show();
             } else {
                 Toast.makeText(activity, TeamLeaderTrain.message(), Toast.LENGTH_SHORT).show();
             }
             refresh.run();
         });
-        stop.setOnClickListener(v -> { TeamLeaderTrain.stop(); refresh.run(); });
+        stop.setOnClickListener(v -> {
+            TeamLeaderTrain.stop();
+            Toast.makeText(activity, "Team Leader auto-battle stopped", Toast.LENGTH_SHORT).show();
+            refresh.run();
+        });
         reset.setOnClickListener(v -> {
             properResetFields(targetInput, overrideInput, cooldownInput, jitterInput, thresholdInput,
                     leaderButtons, leaders);

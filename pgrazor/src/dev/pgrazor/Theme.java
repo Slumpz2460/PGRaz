@@ -435,8 +435,14 @@ public final class Theme {
     static void chrome(AlertDialog dialog) {
         Window w = dialog.getWindow();
         if (w == null) return;
-        styleChrome(w.getDecorView(), w, dialog.getContext());
+        styleChrome(w.getDecorView(), w, dialog.getContext(), dialog);
     }
+
+    /** Reopens the parent tabs (quick menu) when the user leaves a tab or dialog through Return to tabs. */
+    static volatile Runnable tabsReturnHandler;
+    static void setTabsReturnHandler(Runnable handler) { tabsReturnHandler = handler; }
+    static void runTabsReturn() { Runnable handler = tabsReturnHandler; if (handler != null) handler.run(); }
+    private static final int TAG_TABS_RETURN = 0x0f0f0102;
 
     /** Decor views whose chrome has been applied, so the {@link DialogWindow} safety net skips them. */
     private static final java.util.Map<View, Boolean> STYLED = new java.util.WeakHashMap<>();
@@ -450,11 +456,11 @@ public final class Theme {
         Context c = decor.getContext();
         int parent = c.getResources().getIdentifier("parentPanel", "id", "android");
         if (parent == 0 || decor.findViewById(parent) == null) return;
-        styleChrome(decor, null, c);
+        styleChrome(decor, null, c, null);
     }
 
     /** {@link #chrome} on a decor view; {@code w} may be null when only the view is known. */
-    private static void styleChrome(View decor, Window w, Context c) {
+    private static void styleChrome(View decor, Window w, Context c, AlertDialog dialog) {
         STYLED.put(decor, Boolean.TRUE);
         ViewGroup.LayoutParams params = decor.getLayoutParams();
         int width = w != null ? w.getAttributes().width : params != null ? params.width : ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -533,7 +539,47 @@ public final class Theme {
                 host.setMinimumHeight(need); bar.setMinimumHeight(dp(c, Size.PILL_HEIGHT_DP + 8));
             }
         }
+        addReturnToTabs(decor, c, shown, dialog, full);
         if (!full && w != null) capHeight(decor, w, c);
+    }
+
+    /** Adds a Return to tabs button directly beneath the Close pill while a parent tabs menu is alive. */
+    private static void addReturnToTabs(View decor, Context c, java.util.List<Button> shown, AlertDialog dialog, boolean full) {
+        if (tabsReturnHandler == null || shown.isEmpty() || decor.getTag(TAG_TABS_RETURN) != null) return;
+        Button close = null;
+        for (Button b : shown) if (isDismissLabel(b.getText())) { close = b; break; }
+        if (close == null) return;
+        View bar = close.getParent() instanceof View ? (View) close.getParent() : null;
+        if (bar == null || !(bar.getParent() instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) bar.getParent();
+        if (parent.getId() == TAG_TABS_RETURN) return;
+        int index = parent.indexOfChild(bar);
+        ViewGroup.LayoutParams barLp = bar.getLayoutParams();
+        LinearLayout column = new LinearLayout(c);
+        column.setId(TAG_TABS_RETURN);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        parent.removeViewAt(index);
+        if (barLp != null) column.addView(bar, barLp); else column.addView(bar);
+        Button tabs = new Button(c);
+        tabs.setText(I18n.t("qm_return_to_tabs"));
+        tabs.setAllCaps(false); tabs.setLetterSpacing(0.01f); tabs.setTypeface(medium()); tabs.setTextSize(14);
+        tabs.setStateListAnimator(null); tabs.setBackground(secondaryPill(c));
+        tabs.setTextColor(states(faint(), accent())); tabs.setElevation(0);
+        tabs.setMinHeight(dp(c, Size.PILL_HEIGHT_DP)); tabs.setMinimumHeight(dp(c, Size.PILL_HEIGHT_DP));
+        tabs.setPadding(dp(c, 12), 0, dp(c, 12), 0);
+        tabs.setSingleLine(true); tabs.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tabs.setContentDescription(I18n.t("qm_return_to_tabs"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(c, 2); lp.bottomMargin = dp(c, 4); lp.leftMargin = dp(c, 12); lp.rightMargin = dp(c, 12);
+        tabs.setOnClickListener(v -> {
+            if (dialog != null && dialog.isShowing()) dialog.dismiss();
+            runTabsReturn();
+        });
+        column.addView(tabs, lp);
+        if (barLp != null) parent.addView(column, index, barLp); else parent.addView(column, index);
+        decor.setTag(TAG_TABS_RETURN, Boolean.TRUE);
     }
     private static boolean isDismissLabel(CharSequence text) {
         String t = text == null ? "" : text.toString().trim();

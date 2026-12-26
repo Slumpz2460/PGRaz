@@ -20,6 +20,7 @@ final class TeamLeaderTrainPolicy {
     static final int PRESET_BRONZE = 10, PRESET_SILVER = 100, PRESET_GOLD = 1000, PRESET_PLATINUM = 2000;
     static final int[] PRESETS = {PRESET_BRONZE, PRESET_SILVER, PRESET_GOLD, PRESET_PLATINUM};
     static final String[] PRESET_LABELS = {"Bronze 10", "Silver 100", "Gold 1000", "Platinum 2000"};
+    static final String[] PRESET_TIERS = {"Bronze", "Silver", "Gold", "Platinum"};
 
     static final int MIN_TARGET = 1, MAX_TARGET = 100000, DEFAULT_TARGET = PRESET_PLATINUM;
     static final int MIN_COOLDOWN_MS = 0, MAX_COOLDOWN_MS = 600000, DEFAULT_COOLDOWN_MS = 1500;
@@ -137,6 +138,22 @@ final class TeamLeaderTrainPolicy {
     }
 
     static int clampTarget(int value) { return Math.max(MIN_TARGET, Math.min(MAX_TARGET, value)); }
+
+    /** Ace Trainer medal tier for a chosen medal win count. */
+    static String medalTier(int target) {
+        final int value = clampTarget(target);
+        if (value >= PRESET_PLATINUM) return PRESET_TIERS[3];
+        if (value >= PRESET_GOLD) return PRESET_TIERS[2];
+        if (value >= PRESET_SILVER) return PRESET_TIERS[1];
+        return PRESET_TIERS[0];
+    }
+
+    /** Progress toward the chosen medal win count, clamped to 0..100. */
+    static int progressPercent(int completed, int target) {
+        final int goal = clampTarget(target);
+        final int done = Math.max(0, Math.min(goal, completed));
+        return (int) Math.round(done * 100.0 / goal);
+    }
     static int clampCooldownMs(int value) { return Math.max(MIN_COOLDOWN_MS, Math.min(MAX_COOLDOWN_MS, value)); }
     static int clampJitterMs(int value) { return Math.max(MIN_JITTER_MS, Math.min(MAX_JITTER_MS, value)); }
     static int clampPauseThreshold(int value) {
@@ -297,7 +314,11 @@ final class TeamLeaderTrainPolicy {
 
         void noteRoundStarted() {
             inFlight = true;
-            message = "Waiting for result";
+            message = "Auto-battling selected Team Leader";
+        }
+
+        int progressPercent() {
+            return TeamLeaderTrainPolicy.progressPercent(completed, target);
         }
 
         /** Applies one finished round; returns one of the ACTION_* decisions. */

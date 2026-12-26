@@ -122,6 +122,42 @@ class UiShellContractTests(unittest.TestCase):
         self.assertIn('SheetPicker.show(activity, "Choose a route', routes)
         self.assertIn('SheetPicker.show(activity, "Saved routes', routes)
 
+    def test_quick_menu_rows_reject_white_or_light_backgrounds(self):
+        menu = self.source("QuickMenu.java")
+        # No opaque white or near-white fills anywhere in the quick menu: rows, headers and
+        # containers must sit on the dark translucent surface without light bleed-through.
+        self.assertNotIn("0xffffffff", menu, "QuickMenu must not use opaque white")
+        self.assertNotIn("Color.WHITE", menu, "QuickMenu must not use Color.WHITE")
+        # Text-only palette entry QM_INK is the sole light literal; it is never used as a fill.
+        self.assertIn("private static final int QM_INK = 0xffeef2f5;", menu)
+        for line in menu.splitlines():
+            if "QM_INK =" in line:
+                continue
+            for value in re.findall(r"0x([0-9a-fA-F]{8})", line):
+                argb = int(value, 16)
+                alpha = (argb >> 24) & 0xFF
+                red, green, blue = (argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF
+                if alpha >= 0x80 and red >= 0xC0 and green >= 0xC0 and blue >= 0xC0:
+                    self.fail("QuickMenu has a light background color: 0x" + value)
+        # One dark translucent slate container (#1B2026 @ 0xE6) with 1 dp #2E3742 dividers.
+        self.assertIn("private static final int QM_SURFACE = 0xe61b2026;", menu)
+        self.assertIn("private static final int QM_BORDER = 0xff2e3742;", menu)
+        self.assertIn("d.setColor(QM_BORDER);", menu)
+        self.assertIn("SettingsUi.rounded(activity,QM_SURFACE,Theme.RADIUS_CARD)", menu)
+        # Rows and collapsed section headers use transparent dark surfaces, not white fills.
+        self.assertIn("SettingsUi.rounded(activity, android.graphics.Color.TRANSPARENT", menu)
+        self.assertIn("expanded?QM_ACCENT_SOFT:android.graphics.Color.TRANSPARENT", menu)
+        self.assertNotIn("SettingsUi.rounded(activity, 0xffffffff", menu)
+
+    def test_quick_menu_has_six_fixed_sections_and_return_to_tabs(self):
+        categories = self.source("QuickMenuCategories.java")
+        for section in ("MOVEMENT", "CATCHING", "AUTOMATION", "EVENTS_GIFTING", "OVERLAY_HUD", "SYSTEM"):
+            self.assertIn(section, categories)
+        self.assertIn("COUNT = 6", categories)
+        self.assertIn('"qm_return_to_tabs"', self.source("Theme.java"))
+        self.assertIn('I18n.t("qm_return_to_tabs")', self.source("SettingsPanel.java"))
+        self.assertIn('I18n.t("qm_return_to_tabs")', self.source("SheetPicker.java"))
+
 
 if __name__ == "__main__":
     unittest.main()

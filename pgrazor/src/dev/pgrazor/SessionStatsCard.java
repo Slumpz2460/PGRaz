@@ -27,10 +27,13 @@ import java.util.Locale;
 final class SessionStatsCard {
     private static final long[] WINDOWS = {SessionStatsHistory.HOUR_MS, SessionStatsHistory.DAY_MS, SessionStatsHistory.WEEK_MS};
     private static final String[] TITLES = {"Last hour", "Last 24 hours", "Last 7 days"};
+    private static final String[] TITLE_KEYS = {"stats_last_hour", "stats_last_24_hours", "stats_last_7_days"};
     private static final int PAGES = WINDOWS.length;
     private static final int[] TILES = {SessionStatsHistory.XP, SessionStatsHistory.DUST, SessionStatsHistory.CAUGHT,
         SessionStatsHistory.SEEN, SessionStatsHistory.STOPS, SessionStatsHistory.KM, SessionStatsHistory.HATCHED};
     private static final String[] LABELS = {"XP", "stardust gained", "caught", "seen", "PokéStops", "walked", "hatched"};
+    private static final String[] LABEL_KEYS = {"stats_label_xp", "stats_label_stardust", "stats_label_caught",
+        "stats_label_seen", "stats_label_pokestops", "stats_label_walked", "stats_label_hatched"};
     // Kept while the game runs, so the card opens the way it was left.
     private static boolean expanded;
     private static int page;
@@ -49,10 +52,11 @@ final class SessionStatsCard {
         final LinearLayout view;
         final TextView heading, note;
         final TextView[] values = new TextView[TILES.length], labels = new TextView[TILES.length];
-        Page(String name) {
+        Page(String name, String titleKey) {
             view = new LinearLayout(activity); view.setOrientation(LinearLayout.VERTICAL);
             LinearLayout top = new LinearLayout(activity); top.setGravity(Gravity.CENTER_VERTICAL);
-            heading = text(name.toUpperCase(Locale.US), (int)Theme.TYPE_MICRO, Theme.accent()); heading.setTypeface(Theme.medium());
+            String localizedTitle = I18n.t(titleKey);
+            heading = text(localizedTitle.toUpperCase(I18n.localeFor(I18n.activeTag())), (int)Theme.TYPE_MICRO, Theme.accent()); heading.setTypeface(Theme.medium());
             if (NewFeatures.matches(name)) heading.setText(NewFeatures.withChip(heading.getText()));
             heading.setLetterSpacing(0.08f);
             top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -66,7 +70,7 @@ final class SessionStatsCard {
                     if (i >= TILES.length) { line.addView(new View(activity), new LinearLayout.LayoutParams(0, 0, 1f)); continue; }
                     LinearLayout tile = new LinearLayout(activity); tile.setOrientation(LinearLayout.VERTICAL);
                     values[i] = text("–", (int)Theme.TYPE_READOUT, Theme.ink()); values[i].setTypeface(Theme.medium()); values[i].setSingleLine(true);
-                    labels[i] = text(LABELS[i], (int)Theme.TYPE_MICRO, Theme.muted()); labels[i].setMaxLines(2); labels[i].setLineSpacing(0, 1.15f);
+                    labels[i] = text(I18n.t(LABEL_KEYS[i]), (int)Theme.TYPE_MICRO, Theme.muted()); labels[i].setMaxLines(2); labels[i].setLineSpacing(0, 1.15f);
                     tile.addView(values[i]); tile.addView(labels[i]);
                     line.addView(tile, new LinearLayout.LayoutParams(0, -2, 1f));
                 }
@@ -84,7 +88,7 @@ final class SessionStatsCard {
         LinearLayout header = new LinearLayout(activity); header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(14), dp(12), dp(12), dp(12));
         header.setBackground(SettingsUi.pressable(activity)); header.setClickable(true); header.setMinimumHeight(dp(SettingsUi.rowMinHeight(activity)));
-        title = text("Session stats", (int)Theme.TYPE_BODY, Theme.ink()); title.setTypeface(Theme.medium());
+        title = text(I18n.t("stats_title"), (int)Theme.TYPE_BODY, Theme.ink()); title.setTypeface(Theme.medium());
         header.addView(title);
         // Two lines let the XP/dust summary stay readable at large font scales instead of truncating.
         summary = text("", (int)Theme.TYPE_MICRO, Theme.muted()); summary.setMaxLines(2); summary.setGravity(Gravity.END);
@@ -104,7 +108,7 @@ final class SessionStatsCard {
         body.setPadding(dp(14), 0, dp(14), dp(12));
         pager = new FrameLayout(activity); pager.setClipChildren(true);
         for (int i = 0; i < PAGES; i++) {
-            pages[i] = new Page(TITLES[i]);
+            pages[i] = new Page(TITLES[i], TITLE_KEYS[i]);
             pager.addView(pages[i].view, new FrameLayout.LayoutParams(-1, -2));
             pages[i].view.setVisibility(i == page ? View.VISIBLE : View.INVISIBLE);
         }
@@ -194,9 +198,9 @@ final class SessionStatsCard {
         refreshedAt = elapsed;
         SessionStatsHistory.Change hour = SessionStats.change(SessionStatsHistory.HOUR_MS);
         if (hour == null) {
-            summary.setText("Collecting…");
+            summary.setText(I18n.t("stats_collecting"));
         } else {
-            summary.setText(String.format(Locale.US, "+%,d XP · +%,d dust · last hour",
+            summary.setText(I18n.format("stats_summary_last_hour",
                 (long) hour.get(SessionStatsHistory.XP), (long) hour.get(SessionStatsHistory.DUST)));
         }
         if (!expanded && !now) return;
@@ -205,7 +209,7 @@ final class SessionStatsCard {
     private void fill(Page p, SessionStatsHistory.Change c, long window) {
         if (c == null) {
             for (TextView v : p.values) v.setText("–");
-            p.note.setText("Waiting for the game");
+            p.note.setText(I18n.t("stats_waiting_game"));
             return;
         }
         double xp = c.get(SessionStatsHistory.XP), caught = c.get(SessionStatsHistory.CAUGHT), seen = c.get(SessionStatsHistory.SEEN);

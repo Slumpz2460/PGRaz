@@ -10,9 +10,15 @@ class SettingsSearchTests(unittest.TestCase):
         """Settings search only finds what the settings panel lists; Trade was in the quick menu only."""
         source = {name: (ROOT / f'src/dev/pgrazor/{name}.java').read_text(encoding='utf-8')
                   for name in ('AutomationPanel', 'SettingsPanel', 'SettingsSearch')}
-        menu = {t.rstrip('*') for t in re.findall(r'task\(ui, group, holder, recolor, "[^"]+", (?:true|false), "([^"]+)"', source['AutomationPanel'])}
+        task_keys = {t.rstrip('*') for t in re.findall(r'task\(ui, group, holder, recolor, "[^"]+", (?:true|false), "([^"]+)"', source['AutomationPanel'])}
+        english = {}
+        for key, value in re.findall(r'^\s*"((?:[^"\\]|\\.)+)", "((?:[^"\\]|\\.)*)",\s*$',
+                                     (ROOT / 'src/dev/pgrazor/I18nDataEn.java').read_text(encoding='utf-8'), re.M):
+            english[key] = re.sub(r'\\u([0-9a-fA-F]{4})', lambda m: chr(int(m.group(1), 16)), value)
+        # Automation rows are now localized by key; resolve the English names used by Settings.
+        menu = {english.get(key, key).replace(' (Experimental)', '') for key in task_keys}
         page = source['SettingsPanel'].split('private void buildAutomationPage()')[1].split('private void ')[0]
-        listed = {t.replace(' (Experimental)', ''): t for t in re.findall(r'(?:travel|launch)\(tasks, "([^"]+)"', page)}
+        listed = {re.sub(r'\\u([0-9a-fA-F]{4})', lambda m: chr(int(m.group(1), 16)), t).replace(' (Experimental)', ''): t for t in re.findall(r'(?:travel|launch)\(tasks, "([^"]+)"', page)}
         self.assertGreater(len(menu), 12)
         self.assertEqual(menu, set(listed))
         for title in listed.values():

@@ -1186,7 +1186,127 @@ void pgr_dailies_tick(uint64_t tid,const PgrSharedMetadataOutput *metadata){
   advance();
  }catch(const Failure &e){finish("error",e.where);}catch(...){finish("error","Stopped: native failure");}
 }
-bool pgr_dailies_training_battle(){return training_battle.load(std::memory_order_acquire);}
+// ---- Team Leader auto-battle (shared GBL-style loop) --------------------------------------------
+namespace {
+struct TeamLeaderAuto {
+ uint64_t fast_ms=0,charge_ms=0,probe_ms=0,last_probe_result=0,close_ms=0;
+ int taps=0,charged=0,shields=0;
+ bool charge_check=false;
+ Root charge_display;
+ Found found_shield,found_displays;
+ void *shield_modal_seen=nullptr;
+} g_tl_auto;
+
+bool tl_prepare(const PgrSharedMetadataOutput *metadata){
+ if(!metadata)return false;
+ md=metadata;
+ auto api=static_cast<const PgrBootApi*>(pgrazor_runtime_bootstrap_api(1));
+ if(!api)return false;
+ boot.version=1;boot.size=sizeof(boot);
+ if(api->snapshot(&boot)!=0)return false;
+ return true;
+}
+
+void tl_fight(void *gui,uint64_t now){
+ TeamLeaderAuto &st=g_tl_auto;
+ void *blocked_m=h(H_RK_VN_BLOCKED_M),*fast_m=h(H_RK_VN_FAST_M),*charge_m=h(H_RK_VN_CHARGE_M),*charged_m=h(H_RK_VN_CHARGED_M),*visible_m=h(H_RK_VN_VISIBLE_M);
+ void *gesture_f=h(H_RK_VN_GESTURE),*enabled_f=h(H_RK_VN_ENABLED),*tap_f=h(H_RK_VN_TAP),*button_f=h(H_RK_VN_BUTTON);
+ require(blocked_m&&fast_m&&charge_m&&charged_m&&visible_m&&gesture_f&&enabled_f&&tap_f&&button_f,"Battle controls unavailable");
+ const bool blocked=unbox<bool>(invoke(blocked_m,gui));
+ if(st.charge_check&&now-st.charge_ms>=1500){
+  st.charge_check=false;
+  if(void *c=st.charge_display.get()){
+   const bool still=alive(c)&&unbox<bool>(invoke(charged_m,c));
+   if(still)st.charge_ms=now>5000?now-5000:0;
+  }
+  st.charge_display.reset();
+ }
+ if(void *shield_m=h(H_RK_SHIELD_M)){
+  session.searched=false;
+  Root modal=found_screen(st.found_shield,cls("Niantic.Holoholo.Combat.InputChallenge","ShieldModalGuiController"),false,now,500,1500);
+  if(!modal)st.shield_modal_seen=nullptr;
+  else if(modal.get()!=st.shield_modal_seen){
+   st.shield_modal_seen=modal.get();
+   int32_t left=1;if(void *f=h(H_RK_SHIELDS))fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(modal.get(),f,&left);
+   int verdict=-1;
+   if(left>0){
+    session.searched=false;
+    void *displays=found_list(st.found_displays,cls("Niantic.Holoholo.VNext","ChargeAttackDisplayVNext"),false,now,500,1000);
+    void *objs[8]={};int n=0;const size_t count=displays?array_length(displays):0;
+    for(size_t i=0;i<count&&n<8;++i)if(void *c=element(displays,i))if(alive(c))objs[n++]=c;
+    if(n)verdict=pgr_smart_battle_shield(objs,n,left,PGR_TACTICS_TRAINING);
+   }
+   if(left>0&&verdict!=0){invoke(shield_m,modal.get());++st.shields;}
+  }
+ }
+ if(blocked)return;
+ if(now-st.charge_ms>=1500){
+  session.searched=false;
+  void *displays=found_list(st.found_displays,cls("Niantic.Holoholo.VNext","ChargeAttackDisplayVNext"),false,now,500,1000);
+  const size_t n=displays?array_length(displays):0;
+  void *objs[8]={};bool ready[8]={};int count=0,first_ready=-1;
+  for(size_t i=0;i<n&&count<8;++i){
+   void *c=element(displays,i);if(!c||!alive(c)||!active_in_hierarchy(c))continue;
+   bool can=unbox<bool>(invoke(charged_m,c))&&unbox<bool>(invoke(visible_m,c));
+   if(can){void *button=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(c,button_f,&button);
+    can=button&&alive(button)&&unbox<bool>(call(button,"IsInteractable"));}
+   objs[count]=c;ready[count]=can;if(can&&first_ready<0)first_ready=count;++count;
+  }
+  if(first_ready>=0){
+   const int smart=pgr_smart_battle_pick_charge(objs,ready,count,PGR_TACTICS_TRAINING);
+   int pick=smart;
+   if(pick==-2||pick>=count||(pick>=0&&!ready[pick]))pick=first_ready;
+   if(pick>=0){
+    Root keep(objs[pick]);invoke(charge_m,keep.get());st.charge_ms=now;++st.charged;
+    st.charge_display=std::move(keep);st.charge_check=true;
+    return;
+   }
+  }
+ }
+ if(now-st.fast_ms<250||(st.charge_ms&&now-st.charge_ms<5000))return;
+ void *gesture=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(gui,gesture_f,&gesture);if(!gesture||!alive(gesture))return;
+ Root g(gesture);bool enabled=false;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(g.get(),enabled_f,&enabled);if(!enabled)return;
+ void *tap=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(g.get(),tap_f,&tap);if(!tap)return;
+ Root t(tap);void *args[]={t.get()};invoke(fast_m,g.get(),args);st.fast_ms=now;++st.taps;
+}
+bool g_tl_battle_active=false;
+}  // namespace
+
+int pgr_team_leader_auto_battle(uint64_t now_ms,const PgrSharedMetadataOutput *metadata){
+ if(!tl_prepare(metadata))return -1;
+ TeamLeaderAuto &st=g_tl_auto;
+ try{
+  const uint64_t now=now_ms?now_ms:clock_ms();
+  if(now-st.probe_ms<150)return int(st.last_probe_result);
+  st.probe_ms=now;
+  if(scene_transition_active(now)){st.last_probe_result=0;return 0;}
+  if(probe_screen("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController",true)){
+   g_tl_battle_active=false;st.last_probe_result=2;return 2;
+  }
+  Root gui=probe_screen("Niantic.Holoholo.Combat.UI","CombatVNextGuiController");
+  if(!gui){g_tl_battle_active=false;st.last_probe_result=0;return 0;}
+  g_tl_battle_active=true;
+  tl_fight(gui.get(),now);
+  st.last_probe_result=1;return 1;
+ }catch(...){g_tl_battle_active=false;return -1;}
+}
+
+int pgr_team_leader_close_result(uint64_t now_ms,const PgrSharedMetadataOutput *metadata){
+ if(!tl_prepare(metadata))return 0;
+ try{
+  const uint64_t now=now_ms?now_ms:clock_ms();
+  if(scene_transition_active(now))return 0;
+  Root r=probe_screen("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController",true);
+  if(!r){g_tl_battle_active=false;return 1;}
+  call(r.get(),"CloseButtonPressed");mark_scene_transition(now);
+  g_tl_auto.close_ms=now;g_tl_battle_active=false;
+  return 1;
+ }catch(...){g_tl_battle_active=false;return 0;}
+}
+
+bool pgr_team_leader_battle_active(){return g_tl_battle_active;}
+
+bool pgr_dailies_training_battle(){return training_battle.load(std::memory_order_acquire)||g_tl_battle_active;}
 void pgr_dailies_stop(){
  if(owner&&owner!=uint64_t(gettid()))return;
  session.canceled=true;if(!busy&&session.active)finish("stopped","Stopped");

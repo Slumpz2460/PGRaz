@@ -13,11 +13,13 @@ import java.util.concurrent.Executors;
 /**
  * Team Leader VNext Training controller.
  *
- * <p>Drives the native Team Leader RPC bridge (OpenTeamLeaderVNextCombatSession then
- * CompleteTeamLeaderVNextCombatSession, with CombatChallengeService.CompleteNpcBattle kept as
- * fallback). All IL2CPP work happens on the game owner thread; this class only queues round
- * requests and polls the native result mailbox. Default state is OFF, and training cannot run
- * while a GBL/PvP match or session is active.
+ * <p>Runs a GBL-style auto-battle medal loop: the native bridge opens the selected Team Leader
+ * battle, drives fast attacks, Smart charged moves and shields until the game resolves that
+ * battle, closes the result screen, then rematches after the cooldown. No instant-win Complete RPC
+ * is invoked; only a battle that the game itself finishes counts as a win toward the chosen medal
+ * count. All IL2CPP work happens on the game owner thread; this class only queues round requests
+ * and polls the native result mailbox. Default state is OFF, and training cannot run while a
+ * GBL/PvP match or session is active.
  */
 public final class TeamLeaderTrain {
     private static final String TAG = "PGRazorGBL";
@@ -44,6 +46,7 @@ public final class TeamLeaderTrain {
     public static boolean paused() { synchronized (LOCK) { return session.paused; } }
     public static int completed() { synchronized (LOCK) { return session.completed; } }
     public static int target() { synchronized (LOCK) { return session.target; } }
+    public static int progressPercent() { synchronized (LOCK) { return session.progressPercent(); } }
     public static int leaderId() { synchronized (LOCK) { return session.leaderId; } }
     public static String npcOverride() { synchronized (LOCK) { return session.npcOverride; } }
     public static int cooldownMs() { synchronized (LOCK) { return session.cooldownMs; } }

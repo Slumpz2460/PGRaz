@@ -94,7 +94,7 @@ public final class EzDailiesDialog {
         Button reset = new Button(ui); reset.setAllCaps(false); reset.setText("Reset today's record"); body.addView(reset);
 
         ScrollView scroll = new ScrollView(ui); scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("EZ Button Dailies").setView(scroll)
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("task_ez_dailies")).setView(scroll)
             .setPositiveButton("Close", null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable update = () -> {

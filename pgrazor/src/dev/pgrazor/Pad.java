@@ -175,6 +175,10 @@ public final class Pad {
                 else SettingsUi.systemBars(activity,darkIcons);
             }
             public void overlayPositions(){if(!closed)OverlayPositions.show(activity,handles);}
+            public void returnToTabs(){
+                settings.hide();
+                if(quickMenu!=null){ refresh(); quickMenu.show(); }
+            }
         });
 
         settingsWindow=new Dialog(host,android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
@@ -321,6 +325,8 @@ public final class Pad {
             public void refresh(){Pad.this.refresh();}
         });
         launcher.setOnClickListener(v->{if(quickMenu!=null)quickMenu.toggle();refreshJoystickVisibility();});draggable(launcher,launcher,true);
+        // Keep the quick-menu tabs alive behind every dialog/tab: Return to tabs reopens this menu.
+        Theme.setTabsReturnHandler(() -> { if(quickMenu!=null && !closed){ refresh(); quickMenu.show(); } });
 
         // Overlay status reads as telemetry: one monospace size, no per-tick font work.
         for(TextView pill:new TextView[]{vgpActivity,buddyEmotionStatus,gymAutomationStatus,automationStatus,catchChance,encounterBadge}){
@@ -876,6 +882,7 @@ public final class Pad {
                 activity.getWindowManager().removeCrossWindowBlurEnabledListener(blurListener);
             } catch (RuntimeException unsupportedListener) { }
         }
+        Theme.setTabsReturnHandler(null);
         if(quickMenu!=null){quickMenu.destroy();quickMenu=null;}
         if(cooldownDrag!=null){cooldownDrag.detach();cooldownDrag=null;}if(vgpDrag!=null){vgpDrag.detach();vgpDrag=null;}if(transferDrag!=null){transferDrag.detach();transferDrag=null;}if(gameRoutesDrag!=null){gameRoutesDrag.detach();gameRoutesDrag=null;}
         if(hudStatsDrag!=null){hudStatsDrag.detach();hudStatsDrag=null;}if(hudStatsOverlay!=null){hudStatsOverlay.close();overlays.removeView(hudStatsOverlay);hudStatsOverlay=null;}

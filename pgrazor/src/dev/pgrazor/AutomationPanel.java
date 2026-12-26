@@ -45,24 +45,24 @@ public final class AutomationPanel {
         final java.util.List<Runnable> recolor = new java.util.ArrayList<>();
         final java.util.List<View> group = new java.util.ArrayList<>();
         category(ui, body, group, "Daily", recolor);
-        task(ui, group, holder, recolor, "auto-dailies.png", false, "EZ Button Dailies", "Runs your daily tasks in one go",
+        task(ui, group, holder, recolor, "auto-dailies.png", false, "task_ez_dailies", "Runs your daily tasks in one go",
             EzDailies.running(), () -> EzDailiesDialog.show(activity));
         category(ui, body, group, "Catching", recolor);
-        task(ui, group, holder, recolor, "auto-shundo.png", true, "Shiny Sniper*", "Walks or teleports to spawns and catches the shiny ones",
+        task(ui, group, holder, recolor, "auto-shundo.png", true, "task_shiny_sniper*", "Walks or teleports to spawns and catches the shiny ones",
             ShundoSniper.active(), () -> ShundoSniper.show(activity));
-        task(ui, group, holder, recolor, "auto-shiny-scan.png", true, "Shiny Scanner", "Experimental · checks wild Pokémon within 80 m for shinies",
+        task(ui, group, holder, recolor, "auto-shiny-scan.png", true, "task_shiny_scanner", "Experimental · checks wild Pokémon within 80 m for shinies",
             ShinyScanner.enabled(), () -> ShinyScanner.show(activity));
         category(ui, body, group, "Battles", recolor);
-        task(ui, group, holder, recolor, "auto-raid.png", false, "Auto-Raid*", "Joins nearby raids of the tiers and bosses you pick",
+        task(ui, group, holder, recolor, "auto-raid.png", false, "task_auto_raid*", "Joins nearby raids of the tiers and bosses you pick",
             AutoRaid.running(), () -> AutoRaidDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-rocket.png", false, "Auto Rocket*", "Battles Team GO Rocket at nearby PokéStops",
+        task(ui, group, holder, recolor, "auto-rocket.png", false, "task_auto_rocket*", "Battles Team GO Rocket at nearby PokéStops",
             AutoRocket.running(), () -> AutoRocketDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-max.png", false, "Auto Max*", "Joins Max Battles at nearby Power Spots",
+        task(ui, group, holder, recolor, "auto-max.png", false, "task_auto_max*", "Joins Max Battles at nearby Power Spots",
             AutoMax.running(), () -> AutoMaxDialog.show(activity));
-        task(ui, group, holder, recolor, "gym.png", false, "Auto Gym*", "Battles gyms in an area and places defenders",
+        task(ui, group, holder, recolor, "gym.png", false, "task_auto_gym*", "Battles gyms in an area and places defenders",
             AutoGym.running(), () -> AutoGymDialog.show(activity));
         task(ui, group, holder, recolor, "team-leader.png", false, "Team Leader VNext Training",
-            "Trains against Blanche, Candela or Spark through the VNext Team Leader RPC",
+            "Battles Blanche, Candela or Spark to the end with auto-battle and counts legitimate wins toward the medal target",
             TeamLeaderTrain.running() || TeamLeaderTrain.paused(), () -> TeamLeaderTrainDialog.show(activity),
             ctx -> {
                 try (java.io.InputStream in = activity.getAssets().open("team-leader.png")) {
@@ -74,16 +74,16 @@ public final class AutomationPanel {
                 }
             });
         category(ui, body, group, "Exploring", recolor);
-        task(ui, group, holder, recolor, "auto-tour.png", false, "PokéStop Tour*", "Visits a GPX list of PokéStops to stamp or spin them",
+        task(ui, group, holder, recolor, "auto-tour.png", false, "task_pokestop_tour*", "Visits a GPX list of PokéStops to stamp or spin them",
             StampRally.running(), () -> StampRallyDialog.show(activity));
         category(ui, body, group, "Gyms, Friends & Pokémon", recolor);
         task(ui, group, holder, recolor, "auto-gym-feed.png", false, "Remote Gym Feeding", "Feeds the gyms you defend with surplus berries",
             OneShotAutomation.remoteFeedRunning(), () -> showRemoteFeed(activity));
-        task(ui, group, holder, recolor, "auto-gifts.png", false, "Send & Open Gifts", "Sends gifts to friends, then opens the ones you received",
+        task(ui, group, holder, recolor, "auto-gifts.png", false, "task_send_open_gifts", "Sends gifts to friends, then opens the ones you received",
             GiftBatchSettings.running(), () -> GiftBatchDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-friends.png", false, "Friends", "Add or prune friends",
+        task(ui, group, holder, recolor, "auto-friends.png", false, "task_friends", "Add or prune friends",
             Friends.running(), () -> FriendsDialog.show(activity));
-        task(ui, group, holder, recolor, "auto-trade.png", false, "Trade", "Trades tagged Pokémon between your accounts",
+        task(ui, group, holder, recolor, "auto-trade.png", false, "task_trade", "Trades tagged Pokémon between your accounts",
             Trade.running(), () -> TradeDialog.show(activity));
         task(ui, group, holder, recolor, "auto-evolve.png", false, "Mass Evolve", "Evolves a tagged group of Pokémon",
             BatchEvolutionSettings.enabled(), () -> BatchEvolutionSettings.show(activity));
@@ -170,7 +170,8 @@ public final class AutomationPanel {
     private static void task(Context ui, java.util.List<View> group, AlertDialog[] holder, java.util.List<Runnable> recolor, String icon, boolean tint,
                              String label, String about, boolean running, Runnable open, IconLoader loader) {
         // A trailing * marks a task that walks or teleports: it is shown switched off while Location spoofing is off.
-        final boolean travel = label.endsWith("*"); final String name = travel ? label.substring(0, label.length() - 1) : label;
+        final boolean travel = label.endsWith("*"); final String rawName = travel ? label.substring(0, label.length() - 1) : label;
+        final String name = I18n.t(rawName);
         final boolean off = travel && !running && !Control.desiredEnabled();
         LinearLayout row = new LinearLayout(ui); row.setOrientation(LinearLayout.HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(Theme.dp(ui, 60)); row.setPadding(Theme.dp(ui, 8), Theme.dp(ui, 8), Theme.dp(ui, 6), Theme.dp(ui, 8));
