@@ -143,6 +143,22 @@ public final class TeamLeaderTrainPolicyTest {
         s.noteRoundStarted();
         check(s.onRound(30100, -1, -1, 3, 0) == TeamLeaderTrainPolicy.ACTION_RETRY && s.failures == 1,
                 "local error retries with backoff");
+
+        // Explicit capture pre-check reasons pause at once and show in status + op=NpcTrain log.
+        String[] guardReasons = {"no_service_instance", "empty_opponent_id", "empty_roster",
+                "null_method_info", "promise_null"};
+        for (String reason : guardReasons) {
+            s.start(31000, false);
+            s.noteRoundStarted();
+            int guardAction = s.onRound(31100, -1, -1, 10, reason, 0);
+            check(guardAction == TeamLeaderTrainPolicy.ACTION_PAUSED && s.paused && !s.running,
+                    "guard reason pauses at once: " + reason);
+            check(s.statusLine(31100).contains(reason), "status shows guard reason: " + reason);
+            check(s.npcTrainLogLine().contains("local_error_reason=" + reason),
+                    "op=NpcTrain shows guard reason: " + reason);
+            check(TeamLeaderTrainPolicy.isGuardReason(reason), "guard reason classified: " + reason);
+        }
+        check(!TeamLeaderTrainPolicy.isGuardReason("some_other_error"), "unknown reason stays transient");
         s.reset();
         check(!s.enabled && !s.running && !s.paused && s.completed == 0 && s.failures == 0
                 && s.target == 2000 && s.lastStartResult == -1 && s.lastCompleteResult == -1,

@@ -165,6 +165,23 @@ final class TeamLeaderTrainPolicy {
     static final int ACTION_NONE = 0, ACTION_CONTINUE = 1, ACTION_RETRY = 2,
             ACTION_PAUSED = 3, ACTION_HARD_STOP = 4, ACTION_DONE = 5;
 
+    static final String REASON_NO_SERVICE_INSTANCE = "no_service_instance";
+    static final String REASON_EMPTY_OPPONENT_ID = "empty_opponent_id";
+    static final String REASON_EMPTY_ROSTER = "empty_roster";
+    static final String REASON_NULL_METHOD_INFO = "null_method_info";
+    static final String REASON_PROMISE_NULL = "promise_null";
+
+    /** True for capture pre-check reasons: pause at once instead of retrying the same missing state. */
+    static boolean isGuardReason(String reason) {
+        if (reason == null) return false;
+        String clean = reason.trim();
+        return REASON_NO_SERVICE_INSTANCE.equals(clean)
+                || REASON_EMPTY_OPPONENT_ID.equals(clean)
+                || REASON_EMPTY_ROSTER.equals(clean)
+                || REASON_NULL_METHOD_INFO.equals(clean)
+                || REASON_PROMISE_NULL.equals(clean);
+    }
+
     /** One training session state; every durable change goes through this class. */
     static final class Session {
         boolean enabled;
@@ -182,6 +199,7 @@ final class TeamLeaderTrainPolicy {
         int lastStartResult = -1;
         int lastCompleteResult = -1;
         int lastLocalError;
+        String lastErrorReason = "";
         long backoffMs;
         long nextRoundAtMs;
         String message = "Off";
@@ -229,6 +247,7 @@ final class TeamLeaderTrainPolicy {
             lastStartResult = -1;
             lastCompleteResult = -1;
             lastLocalError = 0;
+            lastErrorReason = "";
             backoffMs = 0;
             nextRoundAtMs = nowMs;
             message = "Running";
@@ -253,6 +272,7 @@ final class TeamLeaderTrainPolicy {
             lastStartResult = -1;
             lastCompleteResult = -1;
             lastLocalError = 0;
+            lastErrorReason = "";
             backoffMs = 0;
             nextRoundAtMs = 0;
             message = "Off";
@@ -270,10 +290,17 @@ final class TeamLeaderTrainPolicy {
 
         /** Applies one finished round; returns one of the ACTION_* decisions. */
         int onRound(long nowMs, int startCode, int completeCode, int localError, int jitterSample) {
+            return onRound(nowMs, startCode, completeCode, localError, "", jitterSample);
+        }
+
+        /** Applies one finished round with the native error reason (guard reasons pause at once). */
+        int onRound(long nowMs, int startCode, int completeCode, int localError, String reason,
+                    int jitterSample) {
             inFlight = false;
             lastStartResult = startCode;
             lastCompleteResult = completeCode;
             lastLocalError = localError;
+            lastErrorReason = localError == 0 || reason == null ? "" : reason.trim();
             final boolean success = localError == 0 && startCode == 1 && completeCode == 1;
             if (success) {
                 completed++;
@@ -301,6 +328,13 @@ final class TeamLeaderTrainPolicy {
             }
             failures++;
             backoffMs = backoffMs(failures);
+            if (localError != 0 && isGuardReason(lastErrorReason)) {
+                running = false;
+                paused = true;
+                nextRoundAtMs = 0;
+                message = "Blocked: " + lastErrorReason + " (local error " + localError + ")";
+                return ACTION_PAUSED;
+            }
             if (failures >= pauseThreshold) {
                 running = false;
                 paused = true;
@@ -314,7 +348,11 @@ final class TeamLeaderTrainPolicy {
         }
 
         String resultSummary() {
-            if (lastLocalError != 0) return "local error " + lastLocalError;
+            if (lastLocalError != 0) {
+                return lastErrorReason.isEmpty()
+                        ? "local error " + lastLocalError
+                        : "local error " + lastLocalError + " " + lastErrorReason;
+            }
             if (lastStartResult >= 0 && lastCompleteResult >= 0) {
                 return "Start " + StartResult.nameOf(lastStartResult) + "(" + lastStartResult + ") / Complete "
                         + CompleteResult.nameOf(lastCompleteResult) + "(" + lastCompleteResult + ")";
@@ -351,7 +389,8 @@ final class TeamLeaderTrainPolicy {
                     + " start_result=" + lastStartResult + " complete_result=" + lastCompleteResult
                     + " start_result_name=" + (lastStartResult >= 0 ? StartResult.nameOf(lastStartResult) : "none")
                     + " complete_result_name=" + (lastCompleteResult >= 0 ? CompleteResult.nameOf(lastCompleteResult) : "none")
-                    + " local_error=" + lastLocalError;
+                    + " local_error=" + lastLocalError
+                    + " local_error_reason=" + (lastErrorReason.isEmpty() ? "none" : lastErrorReason);
         }
     }
 }

@@ -14,8 +14,15 @@
 #include <mutex>
 #include <time.h>
 
-extern "C" void __android_log_print(int prio, const char *tag, const char *fmt, ...)
+// Shared hook engine (serializes Dobby trampoline mutations) and Dobby itself are
+// declared weak so host builds of this translation unit stay linkable. On Android
+// pgrazor_hook is present in libpgrazor_core and is preferred.
+extern "C" int pgrazor_hook(void *address, void *replacement, void **original)
     __attribute__((weak));
+extern "C" int DobbyHook(void *address, void *replace_func, void **origin_func)
+    __attribute__((weak));
+extern "C" void __android_log_print(int prio, const char *tag, const char *fmt, ...)
+    __attribute__((weak, format(printf, 3, 4)));
 
 namespace {
 
@@ -39,6 +46,11 @@ enum LocalError {
   kLocalPromise = 7,
   kLocalResult = 8,
   kLocalStopped = 9,
+  kLocalNoServiceInstance = pgr_team_leader::kLocalNoServiceInstance,
+  kLocalNullMethodInfo = pgr_team_leader::kLocalNullMethodInfo,
+  kLocalEmptyOpponentId = pgr_team_leader::kLocalEmptyOpponentId,
+  kLocalEmptyRoster = pgr_team_leader::kLocalEmptyRoster,
+  kLocalPromiseNull = pgr_team_leader::kLocalPromiseNull,
 };
 
 struct RoundRequest {
@@ -92,6 +104,361 @@ void copy_text(char *out, size_t cap, const char *text) noexcept {
   out[i] = '\0';
 }
 
+void log_line(int prio, const char *text) noexcept {
+  if (__android_log_print && text) __android_log_print(prio, kTag, "%s", text);
+}
+
+// ---------------------------------------------------------------------------
+// Dobby capture hooks for the live Team Leader RPC objects.
+//
+// OpenTeamLeaderVNextCombatSession (0xABCEFC0) and
+// CompleteTeamLeaderVNextCombatSession (0xABCF0D0) run on the game thread. Each
+// hook forwards to the original trampoline and records:
+//   * __this (the live CombatChallengeRpcService*)
+//   * the MethodInfo* argument passed by IL2CPP
+//   * the observed request proto (roster / proto source)
+// CompleteNpcBattle (0xABD3A8C) additionally observes its opponentId string; the raw
+// leader enum "9"/"10"/"11" is never stored as an opponentId.
+//
+// These hooks are separate from the 32 SMART_BATTLE_GEN Dobby hooks, which stay
+// unchanged. No heap allocation runs inside any hook.
+// ---------------------------------------------------------------------------
+using CaptureMethodFn = void *(*)(void *, void *, void *);
+
+struct CaptureSnapshot {
+  void *rpc_service = nullptr;
+  uintptr_t rpc_root = 0;
+  void *open_method = nullptr;
+  void *complete_method = nullptr;
+  void *open_request = nullptr;
+  uintptr_t open_root = 0;
+  void *complete_request = nullptr;
+  uintptr_t complete_root = 0;
+  void *biz_service = nullptr;
+  uintptr_t biz_root = 0;
+  void *biz_method = nullptr;
+  char opponent_id[kNpcCap]{};
+  uint32_t open_hits = 0;
+  uint32_t complete_hits = 0;
+  uint32_t biz_hits = 0;
+};
+
+std::mutex g_cap_mu;
+CaptureSnapshot g_cap{};
+std::atomic<void *> g_cap_gchandle_new{nullptr};
+std::atomic<void *> g_cap_gchandle_free{nullptr};
+std::atomic<void *> g_orig_open{nullptr};
+std::atomic<void *> g_orig_complete{nullptr};
+std::atomic<void *> g_orig_biz{nullptr};
+std::mutex g_cap_install_mu;
+std::atomic<bool> g_cap_ready{false};
+std::atomic<uint64_t> g_cap_last_attempt_ms{0};
+std::atomic<uint32_t> g_cap_missing_map_logs{0};
+
+void capture_bind_runtime(void *gchandle_new, void *gchandle_free) noexcept {
+  if (gchandle_new) g_cap_gchandle_new.store(gchandle_new, std::memory_order_release);
+  if (gchandle_free) g_cap_gchandle_free.store(gchandle_free, std::memory_order_release);
+}
+
+void capture_bind_runtime_from_snapshot() noexcept {
+  if (g_cap_gchandle_new.load(std::memory_order_acquire) &&
+      g_cap_gchandle_free.load(std::memory_order_acquire)) {
+    return;
+  }
+  const auto *boot_api = static_cast<const PgrBootApi *>(pgrazor_runtime_bootstrap_api(1));
+  if (!boot_api || !boot_api->snapshot) return;
+  PgrBootBinding b{};
+  if (boot_api->snapshot(&b) == PGR_BOOT_OK) {
+    capture_bind_runtime(b.runtime.gchandle_new, b.runtime.gchandle_free);
+  }
+}
+
+uintptr_t capture_root_locked(void *obj) noexcept {
+  if (!obj) return 0;
+  auto make_root = reinterpret_cast<uintptr_t (*)(void *, int)>(
+      g_cap_gchandle_new.load(std::memory_order_acquire));
+  return make_root ? make_root(obj, 0) : 0;
+}
+
+void capture_free_locked(uintptr_t handle) noexcept {
+  if (!handle) return;
+  auto free_root = reinterpret_cast<void (*)(uintptr_t)>(
+      g_cap_gchandle_free.load(std::memory_order_acquire));
+  if (free_root) free_root(handle);
+}
+
+// IL2CPP System.String layout on LP64: Il2CppObject header (klass, monitor) is 16
+// bytes, int32 length is at +0x10 and UTF-16 chars start at +0x14. Only bounded
+// printable ASCII is accepted so a malformed pointer cannot overrun the buffer.
+bool read_managed_string_layout(const void *str, char *out, size_t cap) noexcept {
+  if (!out || cap == 0) return false;
+  out[0] = '\0';
+  if (!str) return false;
+  const char *base = static_cast<const char *>(str);
+  int32_t len = 0;
+  std::memcpy(&len, base + 0x10, sizeof(len));
+  if (len <= 0 || len > 128) return false;
+  size_t n = 0;
+  for (int32_t i = 0; i < len; ++i) {
+    uint16_t ch = 0;
+    std::memcpy(&ch, base + 0x14 + static_cast<size_t>(i) * sizeof(uint16_t), sizeof(ch));
+    if (ch < 0x20 || ch > 0x7e || n + 1 >= cap) return false;
+    out[n++] = static_cast<char>(ch);
+  }
+  out[n] = '\0';
+  return n > 0;
+}
+
+void capture_store_rooted_locked(void *&slot, uintptr_t &root, void *obj) noexcept {
+  if (!obj || obj == slot) return;
+  const uintptr_t next_root = capture_root_locked(obj);
+  const uintptr_t old_root = root;
+  slot = obj;
+  root = next_root;
+  capture_free_locked(old_root);
+}
+
+void capture_store_opponent_locked(const char *value) noexcept {
+  if (!value || !value[0] || pgr_team_leader::is_raw_template_id(value)) return;
+  copy_text(g_cap.opponent_id, sizeof(g_cap.opponent_id), value);
+}
+
+void log_capture_hit(const char *name, uint64_t rva_value, uint32_t hits, void *service,
+                     void *method_info, const char *npc, const char *opponent) noexcept {
+  if (!__android_log_print) return;
+  if (hits != 1 && (hits % 100) != 0) return;
+  char line[224];
+  std::snprintf(line, sizeof(line),
+                "op=NpcTrainCapture name=%s rva=0x%llx hits=%u service=0x%llx "
+                "method_info=0x%llx npc=%s opponent_id=%s",
+                name, static_cast<unsigned long long>(rva_value), hits,
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(service)),
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(method_info)),
+                npc && npc[0] ? npc : "-", opponent && opponent[0] ? opponent : "-");
+  __android_log_print(4, kTag, "%s", line);
+}
+
+void *hook_open_team_leader(void *self, void *request, void *method_info) noexcept {
+  char npc[kNpcCap]{};
+  if (request) {
+    const void *npc_ref = nullptr;
+    std::memcpy(&npc_ref, static_cast<const char *>(request) + off::StartTeamLeaderBattleProto::kNpcTemplateId,
+                sizeof(npc_ref));
+    if (!read_managed_string_layout(npc_ref, npc, sizeof(npc))) npc[0] = '\0';
+  }
+  uint32_t hits = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_cap_mu);
+    capture_store_rooted_locked(g_cap.rpc_service, g_cap.rpc_root, self);
+    if (method_info) g_cap.open_method = method_info;
+    capture_store_rooted_locked(g_cap.open_request, g_cap.open_root, request);
+    hits = ++g_cap.open_hits;
+  }
+  log_capture_hit("OpenTeamLeaderVNextCombatSession",
+                  rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession, hits, self,
+                  method_info, npc, "");
+  auto orig = g_orig_open.load(std::memory_order_acquire);
+  if (!orig) return nullptr;
+  return reinterpret_cast<CaptureMethodFn>(orig)(self, request, method_info);
+}
+
+void *hook_complete_team_leader(void *self, void *request, void *method_info) noexcept {
+  char npc[kNpcCap]{};
+  if (request) {
+    const void *npc_ref = nullptr;
+    std::memcpy(&npc_ref, static_cast<const char *>(request) + off::CompleteTeamLeaderBattleProto::kNpcTemplateId,
+                sizeof(npc_ref));
+    if (!read_managed_string_layout(npc_ref, npc, sizeof(npc))) npc[0] = '\0';
+  }
+  uint32_t hits = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_cap_mu);
+    capture_store_rooted_locked(g_cap.rpc_service, g_cap.rpc_root, self);
+    if (method_info) g_cap.complete_method = method_info;
+    capture_store_rooted_locked(g_cap.complete_request, g_cap.complete_root, request);
+    hits = ++g_cap.complete_hits;
+  }
+  log_capture_hit("CompleteTeamLeaderVNextCombatSession",
+                  rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession, hits, self,
+                  method_info, npc, "");
+  auto orig = g_orig_complete.load(std::memory_order_acquire);
+  if (!orig) return nullptr;
+  return reinterpret_cast<CaptureMethodFn>(orig)(self, request, method_info);
+}
+
+void *hook_complete_npc_battle(void *self, void *opponent_string, void *method_info) noexcept {
+  char observed[kNpcCap]{};
+  char stored[kNpcCap]{};
+  if (read_managed_string_layout(opponent_string, observed, sizeof(observed))) {
+    const bool raw_enum = pgr_team_leader::is_raw_template_id(observed);
+    uint32_t hits = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_cap_mu);
+      if (!raw_enum) capture_store_opponent_locked(observed);
+      copy_text(stored, sizeof(stored), g_cap.opponent_id);
+      hits = ++g_cap.biz_hits;
+      capture_store_rooted_locked(g_cap.biz_service, g_cap.biz_root, self);
+      if (method_info) g_cap.biz_method = method_info;
+    }
+    log_capture_hit("CompleteNpcBattle", rva::CombatChallengeService::kCompleteNpcBattle, hits, self,
+                    method_info, raw_enum ? "raw_enum_rejected" : "-", stored);
+  } else {
+    uint32_t hits = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_cap_mu);
+      hits = ++g_cap.biz_hits;
+      capture_store_rooted_locked(g_cap.biz_service, g_cap.biz_root, self);
+      if (method_info) g_cap.biz_method = method_info;
+      copy_text(stored, sizeof(stored), g_cap.opponent_id);
+    }
+    log_capture_hit("CompleteNpcBattle", rva::CombatChallengeService::kCompleteNpcBattle, hits, self,
+                    method_info, "-", stored);
+  }
+  auto orig = g_orig_biz.load(std::memory_order_acquire);
+  if (!orig) return nullptr;
+  return reinterpret_cast<CaptureMethodFn>(orig)(self, opponent_string, method_info);
+}
+
+bool resolve_libil2cpp_mapping_local(uintptr_t &base, uintptr_t &end) noexcept {
+  FILE *maps = std::fopen("/proc/self/maps", "re");
+  if (!maps) return false;
+  char line[512];
+  uintptr_t lowest = UINTPTR_MAX;
+  uintptr_t highest = 0;
+  while (std::fgets(line, sizeof(line), maps)) {
+    unsigned long long start = 0, finish = 0, offset = 0;
+    char perms[8] = {};
+    char dev[16] = {};
+    unsigned long long inode = 0;
+    char path[256] = {};
+    const int fields = std::sscanf(line, "%llx-%llx %7s %llx %15s %llu %255[^\n]", &start, &finish,
+                                   perms, &offset, dev, &inode, path);
+    if (fields < 4 || finish <= start) continue;
+    const char *name = path;
+    while (*name == ' ' || *name == '\t') ++name;
+    if (fields < 7 || !*name) continue;
+    const char *slash = std::strrchr(name, '/');
+    const char *base_name = slash ? slash + 1 : name;
+    if (std::strcmp(base_name, "libil2cpp.so") != 0) continue;
+    const uintptr_t s = static_cast<uintptr_t>(start);
+    const uintptr_t e = static_cast<uintptr_t>(finish);
+    if (s < lowest) lowest = s;
+    if (e > highest) highest = e;
+  }
+  std::fclose(maps);
+  if (lowest == UINTPTR_MAX || highest <= lowest) return false;
+  base = lowest;
+  end = highest;
+  return true;
+}
+
+void ensure_capture_hooks() noexcept {
+  if (g_cap_ready.load(std::memory_order_acquire)) return;
+  const uint64_t now = clock_ms();
+  const uint64_t last = g_cap_last_attempt_ms.load(std::memory_order_relaxed);
+  if (last && now && now - last < 5000ULL) return;
+  std::lock_guard<std::mutex> lock(g_cap_install_mu);
+  if (g_cap_ready.load(std::memory_order_acquire)) return;
+  const uint64_t locked_now = clock_ms();
+  const uint64_t locked_last = g_cap_last_attempt_ms.load(std::memory_order_relaxed);
+  if (locked_last && locked_now && locked_now - locked_last < 5000ULL) return;
+  g_cap_last_attempt_ms.store(locked_now ? locked_now : 1, std::memory_order_relaxed);
+
+  uintptr_t base = 0, end = 0;
+  if (!resolve_libil2cpp_mapping_local(base, end)) {
+    const uint32_t count = g_cap_missing_map_logs.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (count <= 3 || (count % 30) == 0) {
+      char line[160];
+      std::snprintf(line, sizeof(line),
+                    "op=NpcTrainCaptureHook mapping=missing attempt=%u hooks=0x%llx,0x%llx,0x%llx",
+                    count,
+                    static_cast<unsigned long long>(rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession),
+                    static_cast<unsigned long long>(rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession),
+                    static_cast<unsigned long long>(rva::CombatChallengeService::kCompleteNpcBattle));
+      log_line(5, line);
+    }
+    return;
+  }
+  const uint64_t size = static_cast<uint64_t>(end - base);
+  struct HookSpec {
+    const char *name;
+    uint64_t rva;
+    void *replacement;
+    std::atomic<void *> *original;
+  };
+  HookSpec specs[] = {
+      {"OpenTeamLeaderVNextCombatSession",
+       rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession,
+       reinterpret_cast<void *>(&hook_open_team_leader), &g_orig_open},
+      {"CompleteTeamLeaderVNextCombatSession",
+       rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession,
+       reinterpret_cast<void *>(&hook_complete_team_leader), &g_orig_complete},
+      {"CompleteNpcBattle", rva::CombatChallengeService::kCompleteNpcBattle,
+       reinterpret_cast<void *>(&hook_complete_npc_battle), &g_orig_biz},
+  };
+  int armed = 0;
+  int total = 0;
+  int failed_rc = 0;
+  for (HookSpec &spec : specs) {
+    ++total;
+    if (spec.original->load(std::memory_order_acquire)) {
+      ++armed;
+      continue;
+    }
+    if (!pgr_sbg::rva_in_module(spec.rva, base, size)) {
+      if (failed_rc == 0) failed_rc = -2;
+      char line[224];
+      std::snprintf(line, sizeof(line),
+                    "op=NpcTrainCaptureHook name=%s rva=0x%llx rc=-2 armed=0 reason=out_of_range",
+                    spec.name, static_cast<unsigned long long>(spec.rva));
+      log_line(5, line);
+      continue;
+    }
+    void *target = reinterpret_cast<void *>(base + static_cast<uintptr_t>(spec.rva));
+    void *original = nullptr;
+    int rc = -1;
+    if (pgrazor_hook) {
+      rc = pgrazor_hook(target, spec.replacement, &original);
+    } else if (DobbyHook) {
+      rc = DobbyHook(target, spec.replacement, &original);
+    }
+    if (rc == 0 && original) {
+      spec.original->store(original, std::memory_order_release);
+      ++armed;
+      char line[224];
+      std::snprintf(line, sizeof(line),
+                    "op=NpcTrainCaptureHook name=%s rva=0x%llx rc=0 armed=1 backend=dobby",
+                    spec.name, static_cast<unsigned long long>(spec.rva));
+      log_line(4, line);
+    } else {
+      if (failed_rc == 0) failed_rc = rc != 0 ? rc : -1;
+      char line[224];
+      std::snprintf(line, sizeof(line),
+                    "op=NpcTrainCaptureHook name=%s rva=0x%llx rc=%d armed=0 backend=dobby",
+                    spec.name, static_cast<unsigned long long>(spec.rva), rc);
+      log_line(5, line);
+    }
+  }
+  g_cap_ready.store(armed == total, std::memory_order_release);
+  char line[256];
+  std::snprintf(line, sizeof(line),
+                "op=NpcTrainCaptureHooks armed=%d total=%d rc=%d backend=dobby "
+                "open=0x%llx complete=0x%llx npc_complete=0x%llx",
+                armed, total, armed == total ? 0 : (failed_rc != 0 ? failed_rc : -1),
+                static_cast<unsigned long long>(rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession),
+                static_cast<unsigned long long>(rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession),
+                static_cast<unsigned long long>(rva::CombatChallengeService::kCompleteNpcBattle));
+  log_line(4, line);
+}
+
+void capture_snapshot(CaptureSnapshot &out) noexcept {
+  std::lock_guard<std::mutex> lock(g_cap_mu);
+  out = g_cap;
+}
+
+// ---------------------------------------------------------------------------
+// IL2CPP metadata helpers.
+// ---------------------------------------------------------------------------
 void *exp_fn(const PgrBootBinding &b, const char *name) noexcept {
   if (!b.handle || !name) return nullptr;
   return dlsym(b.handle, name);
@@ -187,6 +554,17 @@ void *find_method(const PgrBootBinding &b, void *klass, const char *name, int ar
   return nullptr;
 }
 
+void *field_from_name(const PgrBootBinding &b, void *klass, const char *name) noexcept {
+  if (!klass || !name || !b.meta.class_get_field_from_name) return nullptr;
+  auto find = reinterpret_cast<void *(*)(void *, const char *)>(b.meta.class_get_field_from_name);
+  return find(klass, name);
+}
+
+size_t field_offset_of(const PgrBootBinding &b, void *field) noexcept {
+  if (!field || !b.meta.field_get_offset) return static_cast<size_t>(-1);
+  return reinterpret_cast<size_t (*)(void *)>(b.meta.field_get_offset)(field);
+}
+
 void *type_object(const PgrBootBinding &b, void *klass) noexcept {
   if (!klass || !b.meta.class_get_type) return nullptr;
   auto get_type_object = reinterpret_cast<void *(*)(void *)>(exp_fn(b, "il2cpp_type_get_object"));
@@ -262,12 +640,8 @@ void *resolve_start_proto(const PgrBootBinding &b) noexcept {
   for (const char *ns : namespaces) {
     void *klass = try_class(ns, "StartTeamLeaderBattleProto");
     if (!klass) continue;
-    void *npc_field = b.meta.class_get_field_from_name
-        ? reinterpret_cast<void *(*)(void *, const char *)>(b.meta.class_get_field_from_name)(
-              klass, "NpcTemplateId") : nullptr;
-    if (npc_field && b.meta.field_get_offset &&
-        reinterpret_cast<size_t (*)(void *)>(b.meta.field_get_offset)(npc_field) !=
-            off::StartTeamLeaderBattleProto::kNpcTemplateId) {
+    void *npc_field = field_from_name(b, klass, "NpcTemplateId");
+    if (npc_field && field_offset_of(b, npc_field) != off::StartTeamLeaderBattleProto::kNpcTemplateId) {
       continue;
     }
     if (npc_field) return klass;
@@ -281,17 +655,29 @@ void *resolve_complete_proto(const PgrBootBinding &b) noexcept {
   for (const char *ns : namespaces) {
     void *klass = try_class(ns, "CompleteTeamLeaderBattleProto");
     if (!klass) continue;
-    void *npc_field = b.meta.class_get_field_from_name
-        ? reinterpret_cast<void *(*)(void *, const char *)>(b.meta.class_get_field_from_name)(
-              klass, "NpcTemplateId") : nullptr;
-    if (npc_field && b.meta.field_get_offset &&
-        reinterpret_cast<size_t (*)(void *)>(b.meta.field_get_offset)(npc_field) !=
-            off::CompleteTeamLeaderBattleProto::kNpcTemplateId) {
+    void *npc_field = field_from_name(b, klass, "NpcTemplateId");
+    if (npc_field && field_offset_of(b, npc_field) != off::CompleteTeamLeaderBattleProto::kNpcTemplateId) {
       continue;
     }
     if (npc_field) return klass;
   }
   return nullptr;
+}
+
+bool set_object_field(const PgrBootBinding &b, void *obj, void *field, void *value) noexcept {
+  if (!obj || !field || !value) return false;
+  auto set_obj = reinterpret_cast<void (*)(void *, void *, void *)>(
+      exp_fn(b, "il2cpp_field_set_value_object"));
+  if (set_obj) {
+    set_obj(obj, field, value);
+    return true;
+  }
+  if (b.runtime.field_set_value) {
+    auto set_value = reinterpret_cast<void (*)(void *, void *, void *)>(b.runtime.field_set_value);
+    set_value(obj, field, &value);
+    return true;
+  }
+  return false;
 }
 
 void *build_proto(const PgrBootBinding &b, void *klass, const char *npc, size_t npc_offset) noexcept {
@@ -317,17 +703,13 @@ void *build_proto(const PgrBootBinding &b, void *klass, const char *npc, size_t 
     root_free(b, holder);
     return nullptr;
   }
-  void *field = b.meta.class_get_field_from_name
-      ? reinterpret_cast<void *(*)(void *, const char *)>(b.meta.class_get_field_from_name)(
-            klass, "NpcTemplateId") : nullptr;
-  const bool field_ok = field && b.meta.field_get_offset &&
-      reinterpret_cast<size_t (*)(void *)>(b.meta.field_get_offset)(field) == npc_offset;
-  if (field_ok && b.runtime.field_set_value) {
-    auto set_value = reinterpret_cast<void (*)(void *, void *, void *)>(b.runtime.field_set_value);
-    set_value(obj, field, npc_string);
+  void *field = field_from_name(b, klass, "NpcTemplateId");
+  const bool field_ok = field && field_offset_of(b, field) == npc_offset;
+  if (field_ok && set_object_field(b, obj, field, npc_string)) {
+    // Managed reference stored through the GC write barrier.
   } else {
     // Verified proto layout: NpcTemplateId is a reference field at this exact offset.
-    *reinterpret_cast<void **>(reinterpret_cast<char *>(obj) + npc_offset) = npc_string;
+    std::memcpy(static_cast<char *>(obj) + npc_offset, &npc_string, sizeof(npc_string));
   }
   root_free(b, holder);
   return obj;
@@ -338,11 +720,8 @@ bool read_result_code(const PgrBootBinding &b, void *out_proto, size_t offset, i
   if (!out_proto || !code) return false;
   void *klass = class_of(b, out_proto);
   if (!klass) return false;
-  void *field = b.meta.class_get_field_from_name
-      ? reinterpret_cast<void *(*)(void *, const char *)>(b.meta.class_get_field_from_name)(klass, "Result")
-      : nullptr;
-  const bool field_ok = field && b.meta.field_get_offset &&
-      reinterpret_cast<size_t (*)(void *)>(b.meta.field_get_offset)(field) == offset;
+  void *field = field_from_name(b, klass, "Result");
+  const bool field_ok = field && field_offset_of(b, field) == offset;
   if (field_ok && b.runtime.field_get_value) {
     int32_t value = 0;
     auto get_value = reinterpret_cast<void (*)(void *, void *, void *)>(b.runtime.field_get_value);
@@ -384,6 +763,22 @@ struct OwnerState {
   void *p_complete = nullptr;
   void *p_error = nullptr;
   void *p_value = nullptr;
+  // Dobby capture state adopted on the owner thread.
+  uintptr_t h_cap_service = 0;
+  void *cap_service = nullptr;
+  void *cap_open_method = nullptr;
+  void *cap_complete_method = nullptr;
+  uintptr_t h_obs_start = 0;
+  void *obs_start = nullptr;
+  uintptr_t h_obs_complete = 0;
+  void *obs_complete = nullptr;
+  bool has_roster = false;
+  int32_t roster_count = 0;
+  char opponent_id[kNpcCap]{};
+  char opponent_source[32]{};
+  uint32_t cap_open_hits = 0;
+  uint32_t cap_complete_hits = 0;
+  uint32_t cap_biz_hits = 0;
 };
 
 OwnerState g_state;
@@ -424,6 +819,15 @@ void publish_result(OwnerState &s, int start_result, int complete_result, int lo
   }
 }
 
+void publish_guard_failure(OwnerState &s, int start_result, int local_error,
+                           const char *reason) noexcept {
+  if (__android_log_print) {
+    __android_log_print(4, kTag, "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d",
+                        s.npc, reason ? reason : "", local_error);
+  }
+  publish_result(s, start_result, -1, local_error, reason);
+}
+
 void abort_round(OwnerState &s) noexcept {
   if (s.h_promise) {
     root_free(s.boot, s.h_promise);
@@ -439,9 +843,263 @@ void abort_round(OwnerState &s) noexcept {
   g_busy.store(false);
 }
 
+// ---------------------------------------------------------------------------
+// Capture adoption + pre-check guard helpers (cold owner thread only).
+// ---------------------------------------------------------------------------
+bool name_has_token(const char *name, const char *token) noexcept {
+  if (!name || !token) return false;
+  const size_t n = std::strlen(name);
+  const size_t t = std::strlen(token);
+  if (t == 0 || n < t) return false;
+  for (size_t i = 0; i + t <= n; ++i) {
+    size_t j = 0;
+    while (j < t) {
+      char a = name[i + j];
+      char b = token[j];
+      if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+      if (a != b) break;
+      ++j;
+    }
+    if (j == t) return true;
+  }
+  return false;
+}
+
+void set_opponent_id(OwnerState &s, const char *value, const char *source, bool prefixed) noexcept {
+  if (!value || !value[0]) return;
+  if (pgr_team_leader::is_raw_template_id(value)) return;
+  if (s.npc[0] && std::strcmp(value, s.npc) == 0) return;
+  if (s.opponent_id[0] && !prefixed) return;
+  copy_text(s.opponent_id, sizeof(s.opponent_id), value);
+  copy_text(s.opponent_source, sizeof(s.opponent_source), source ? source : "observed");
+}
+
+void observe_opponent_fields(OwnerState &s, void *obj, const char *source_prefix) noexcept {
+  if (!obj || !s.boot.handle) return;
+  void *klass = class_of(s.boot, obj);
+  if (!klass) return;
+  auto get_fields = reinterpret_cast<void *(*)(void *, void **)>(
+      exp_fn(s.boot, "il2cpp_class_get_fields"));
+  auto field_name = reinterpret_cast<const char *(*)(void *)>(
+      exp_fn(s.boot, "il2cpp_field_get_name"));
+  if (!get_fields || !field_name || !s.boot.meta.field_get_flags ||
+      !s.boot.runtime.field_get_value) {
+    return;
+  }
+  auto field_flags = reinterpret_cast<int (*)(void *)>(s.boot.meta.field_get_flags);
+  auto get_value = reinterpret_cast<void (*)(void *, void *, void *)>(s.boot.runtime.field_get_value);
+  void *iter = nullptr;
+  while (void *field = get_fields(klass, &iter)) {
+    if (field_flags(field) & 0x10) continue;
+    const char *name = field_name(field);
+    if (!name || !name_has_token(name, "opponent")) continue;
+    void *value = nullptr;
+    get_value(obj, field, &value);
+    char text[kNpcCap]{};
+    if (!read_managed_string_layout(value, text, sizeof(text))) continue;
+    set_opponent_id(s, text, source_prefix, true);
+  }
+}
+
+void inspect_observed_roster(OwnerState &s) noexcept {
+  s.has_roster = false;
+  s.roster_count = 0;
+  if (!s.obs_start) return;
+  void *src_klass = class_of(s.boot, s.obs_start);
+  void *field = field_from_name(s.boot, src_klass, "Roster");
+  void *roster = nullptr;
+  if (field && field_offset_of(s.boot, field) == off::StartTeamLeaderBattleProto::kRoster &&
+      s.boot.runtime.field_get_value) {
+    auto get_value = reinterpret_cast<void (*)(void *, void *, void *)>(s.boot.runtime.field_get_value);
+    get_value(s.obs_start, field, &roster);
+  }
+  if (!roster) {
+    std::memcpy(&roster, static_cast<const char *>(s.obs_start) + off::StartTeamLeaderBattleProto::kRoster,
+                sizeof(roster));
+  }
+  if (!roster) return;
+  int32_t count = -1;
+  void *roster_class = class_of(s.boot, roster);
+  void *get_count = find_method(s.boot, roster_class, "get_Count", 0, 0);
+  if (!get_count) get_count = find_method(s.boot, roster_class, "get_Length", 0, 0);
+  if (get_count && s.boot.runtime.object_unbox) {
+    bool ok = false;
+    void *boxed = invoke_ex(s.boot, get_count, roster, nullptr, &ok);
+    if (ok && boxed) {
+      auto unbox = reinterpret_cast<void *(*)(void *)>(s.boot.runtime.object_unbox);
+      void *raw = unbox(boxed);
+      if (raw) std::memcpy(&count, raw, sizeof(count));
+    }
+  }
+  if (count <= 0) {
+    // RepeatedField<T> layout fallback: array at +0x10, count at +0x18.
+    int32_t raw_count = 0;
+    std::memcpy(&raw_count, static_cast<const char *>(roster) + 0x18, sizeof(raw_count));
+    if (raw_count > 0 && raw_count <= 64) count = raw_count;
+  }
+  s.roster_count = count > 0 ? count : 0;
+  s.has_roster = s.roster_count > 0;
+}
+
+bool copy_observed_roster(OwnerState &s, void *request, void *klass) noexcept {
+  if (!s.obs_start || !request || !klass) return false;
+  void *roster = nullptr;
+  void *src_klass = class_of(s.boot, s.obs_start);
+  void *src_field = field_from_name(s.boot, src_klass, "Roster");
+  if (src_field && field_offset_of(s.boot, src_field) == off::StartTeamLeaderBattleProto::kRoster &&
+      s.boot.runtime.field_get_value) {
+    auto get_value = reinterpret_cast<void (*)(void *, void *, void *)>(s.boot.runtime.field_get_value);
+    get_value(s.obs_start, src_field, &roster);
+  }
+  if (!roster) {
+    std::memcpy(&roster, static_cast<const char *>(s.obs_start) + off::StartTeamLeaderBattleProto::kRoster,
+                sizeof(roster));
+  }
+  if (!roster) return false;
+  void *dst_field = field_from_name(s.boot, klass, "Roster");
+  if (dst_field && field_offset_of(s.boot, dst_field) == off::StartTeamLeaderBattleProto::kRoster &&
+      set_object_field(s.boot, request, dst_field, roster)) {
+    return true;
+  }
+  std::memcpy(static_cast<char *>(request) + off::StartTeamLeaderBattleProto::kRoster, &roster,
+              sizeof(roster));
+  return true;
+}
+
+void adopt_rpc_service(OwnerState &s, void *service, void *open_method,
+                       void *complete_method) noexcept {
+  if (!service) return;
+  if (s.rpc_obj != service) {
+    void *klass = class_of(s.boot, service);
+    if (!klass) return;
+    uintptr_t handle = root_new(s.boot, service);
+    if (!handle) return;
+    if (s.h_rpc) root_free(s.boot, s.h_rpc);
+    s.h_rpc = handle;
+    s.rpc_obj = service;
+    s.rpc_class = klass;
+    s.m_open = nullptr;
+    s.m_complete = nullptr;
+  }
+  if (open_method) s.m_open = open_method;
+  if (complete_method) s.m_complete = complete_method;
+  if (!s.m_open) {
+    s.m_open = find_method(s.boot, s.rpc_class, "OpenTeamLeaderVNextCombatSession", 1,
+                           rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession);
+  }
+  if (!s.m_complete) {
+    s.m_complete = find_method(s.boot, s.rpc_class, "CompleteTeamLeaderVNextCombatSession", 1,
+                               rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
+  }
+}
+
+void adopt_capture(OwnerState &s) noexcept {
+  if (!s.boot.handle) return;
+  CaptureSnapshot c{};
+  capture_snapshot(c);
+  s.cap_open_hits = c.open_hits;
+  s.cap_complete_hits = c.complete_hits;
+  s.cap_biz_hits = c.biz_hits;
+  s.cap_open_method = c.open_method;
+  s.cap_complete_method = c.complete_method;
+
+  void *service = c.rpc_root ? root_get(s.boot, c.rpc_root) : nullptr;
+  if (!service) service = c.rpc_service;
+  if (service) adopt_rpc_service(s, service, c.open_method, c.complete_method);
+
+  void *open_req = c.open_root ? root_get(s.boot, c.open_root) : nullptr;
+  if (!open_req) open_req = c.open_request;
+  if (open_req && open_req != s.obs_start) {
+    uintptr_t handle = root_new(s.boot, open_req);
+    if (handle) {
+      if (s.h_obs_start) root_free(s.boot, s.h_obs_start);
+      s.h_obs_start = handle;
+      s.obs_start = open_req;
+      inspect_observed_roster(s);
+      observe_opponent_fields(s, s.obs_start, "start_proto");
+    }
+  } else if (open_req && !s.has_roster) {
+    inspect_observed_roster(s);
+  }
+
+  void *complete_req = c.complete_root ? root_get(s.boot, c.complete_root) : nullptr;
+  if (!complete_req) complete_req = c.complete_request;
+  if (complete_req && complete_req != s.obs_complete) {
+    uintptr_t handle = root_new(s.boot, complete_req);
+    if (handle) {
+      if (s.h_obs_complete) root_free(s.boot, s.h_obs_complete);
+      s.h_obs_complete = handle;
+      s.obs_complete = complete_req;
+      observe_opponent_fields(s, s.obs_complete, "complete_proto");
+    }
+  }
+
+  if (!s.opponent_id[0] || std::strncmp(s.opponent_source, "complete_npc", 12) == 0) {
+    if (c.opponent_id[0] && !pgr_team_leader::is_raw_template_id(c.opponent_id)) {
+      set_opponent_id(s, c.opponent_id, "complete_npc_battle", false);
+    }
+  }
+  if (s.rpc_obj) observe_opponent_fields(s, s.rpc_obj, "rpc_service");
+
+  void *biz = c.biz_root ? root_get(s.boot, c.biz_root) : nullptr;
+  if (!biz) biz = c.biz_service;
+  if (biz && biz != s.biz_obj) {
+    void *klass = class_of(s.boot, biz);
+    uintptr_t handle = klass ? root_new(s.boot, biz) : 0;
+    if (handle) {
+      if (s.h_biz) root_free(s.boot, s.h_biz);
+      s.h_biz = handle;
+      s.biz_obj = biz;
+      s.biz_class = klass;
+      s.m_npc_complete = c.biz_method ? c.biz_method
+          : find_method(s.boot, klass, "CompleteNpcBattle", 1,
+                        rva::CombatChallengeService::kCompleteNpcBattle);
+      observe_opponent_fields(s, biz, "biz_service");
+    }
+  } else if (biz && !s.m_npc_complete && c.biz_method) {
+    s.m_npc_complete = c.biz_method;
+  }
+}
+
+bool opponent_id_valid(const OwnerState &s) noexcept {
+  if (!s.opponent_id[0]) return false;
+  if (pgr_team_leader::is_raw_template_id(s.opponent_id)) return false;
+  if (s.npc[0] && std::strcmp(s.opponent_id, s.npc) == 0) return false;
+  return true;
+}
+
+bool precheck_round(OwnerState &s, int *local_error, const char **reason) noexcept {
+  auto fail = [&](int code) noexcept {
+    if (local_error) *local_error = code;
+    if (reason) *reason = pgr_team_leader::local_error_reason(code);
+    return false;
+  };
+  void *service = s.h_rpc ? root_get(s.boot, s.h_rpc) : nullptr;
+  if (!service || !s.rpc_obj) return fail(kLocalNoServiceInstance);
+  const bool vnext_complete = s.m_complete != nullptr;
+  if (!s.m_open || (!vnext_complete && !s.m_npc_complete)) return fail(kLocalNullMethodInfo);
+  if (!vnext_complete && !opponent_id_valid(s)) return fail(kLocalEmptyOpponentId);
+  if (!s.has_roster) return fail(kLocalEmptyRoster);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Service resolution (captured live instance first, container fallback).
+// ---------------------------------------------------------------------------
 bool resolve_services(OwnerState &s) noexcept {
-  if (s.h_rpc && s.rpc_obj) return true;
-  if (!s.md || !s.boot.handle) return false;
+  if (s.h_rpc && s.rpc_obj && s.m_open) return true;
+  if (!s.md || !s.boot.handle) return s.rpc_obj != nullptr;
+
+  // 1. Captured live service from the Dobby hooks.
+  if (s.rpc_obj) {
+    void *service = root_get(s.boot, s.h_rpc);
+    if (!service) return false;
+    adopt_rpc_service(s, service, s.cap_open_method, s.cap_complete_method);
+    if (s.m_open) return true;
+  }
+
+  // 2. Scene container lookup (previous path).
   static const char *namespaces[] = {
       "Niantic.Holoholo.Combat.Challenge", "Niantic.Holoholo.Combat"};
   static const char *rpc_names[] = {"ICombatChallengeRpcService", "CombatChallengeRpcService"};
@@ -453,19 +1111,21 @@ bool resolve_services(OwnerState &s) noexcept {
       if (!klass) continue;
       void *open = find_method(s.boot, klass, "OpenTeamLeaderVNextCombatSession", 1,
                                rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession);
-      if (!open) continue;
-      s.h_rpc = root_new(s.boot, obj);
-      if (!s.h_rpc) return false;
+      void *complete = find_method(s.boot, klass, "CompleteTeamLeaderVNextCombatSession", 1,
+                                   rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
+      if (!open && !complete) continue;
+      uintptr_t handle = root_new(s.boot, obj);
+      if (!handle) return false;
+      if (s.h_rpc) root_free(s.boot, s.h_rpc);
+      s.h_rpc = handle;
       s.rpc_obj = obj;
       s.rpc_class = klass;
       s.m_open = open;
-      s.m_complete = find_method(s.boot, klass, "CompleteTeamLeaderVNextCombatSession", 1,
-                                 rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
-      return true;
+      s.m_complete = complete;
+      return s.m_open != nullptr || s.m_complete != nullptr;
     }
   }
-  // Fall back to the business service (ICombatChallengeService): keep CompleteNpcBattle as
-  // reference and search its fields for the concrete RPC service instance.
+  // 3. Business service field scan fallback (CombatChallengeService.CompleteNpcBattle).
   static const char *biz_names[] = {"ICombatChallengeService", "CombatChallengeService"};
   for (const char *ns : namespaces) {
     for (const char *name : biz_names) {
@@ -477,8 +1137,10 @@ bool resolve_services(OwnerState &s) noexcept {
         void *npc_complete = find_method(s.boot, klass, "CompleteNpcBattle", 1,
                                          rva::CombatChallengeService::kCompleteNpcBattle);
         if (npc_complete) {
-          s.h_biz = root_new(s.boot, obj);
-          if (s.h_biz) {
+          uintptr_t biz_handle = root_new(s.boot, obj);
+          if (biz_handle) {
+            if (s.h_biz) root_free(s.boot, s.h_biz);
+            s.h_biz = biz_handle;
             s.biz_obj = obj;
             s.biz_class = klass;
             s.m_npc_complete = npc_complete;
@@ -491,22 +1153,30 @@ bool resolve_services(OwnerState &s) noexcept {
       if (!child_class) continue;
       void *open = find_method(s.boot, child_class, "OpenTeamLeaderVNextCombatSession", 1,
                                rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession);
-      if (!open) continue;
-      s.h_rpc = root_new(s.boot, child);
-      if (!s.h_rpc) return false;
+      void *complete = find_method(s.boot, child_class, "CompleteTeamLeaderVNextCombatSession", 1,
+                                   rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
+      if (!open && !complete) continue;
+      uintptr_t handle = root_new(s.boot, child);
+      if (!handle) return false;
+      if (s.h_rpc) root_free(s.boot, s.h_rpc);
+      s.h_rpc = handle;
       s.rpc_obj = child;
       s.rpc_class = child_class;
       s.m_open = open;
-      s.m_complete = find_method(s.boot, child_class, "CompleteTeamLeaderVNextCombatSession", 1,
-                                 rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
-      return true;
+      s.m_complete = complete;
+      return s.m_open != nullptr || s.m_complete != nullptr;
     }
   }
-  return false;
+  return s.rpc_obj != nullptr;
 }
 
 bool ensure_business_service(OwnerState &s) noexcept {
   if (s.biz_obj && s.m_npc_complete) return true;
+  if (s.biz_obj && !s.m_npc_complete && s.h_biz) {
+    s.m_npc_complete = find_method(s.boot, s.biz_class, "CompleteNpcBattle", 1,
+                                   rva::CombatChallengeService::kCompleteNpcBattle);
+    if (s.m_npc_complete) return true;
+  }
   if (!s.md || !s.boot.handle) return false;
   static const char *namespaces[] = {
       "Niantic.Holoholo.Combat.Challenge", "Niantic.Holoholo.Combat"};
@@ -522,6 +1192,7 @@ bool ensure_business_service(OwnerState &s) noexcept {
       if (!npc_complete) continue;
       uintptr_t handle = root_new(s.boot, obj);
       if (!handle) return false;
+      if (s.h_biz) root_free(s.boot, s.h_biz);
       s.h_biz = handle;
       s.biz_obj = obj;
       s.biz_class = klass;
@@ -538,11 +1209,12 @@ int poll_promise(OwnerState &s, void *promise, void **out) noexcept {
   if (!s.p_fields_ready) {
     void *klass = class_of(s.boot, promise);
     if (!klass || !s.boot.meta.class_get_field_from_name) return -1;
-    auto field_lookup = reinterpret_cast<void *(*)(void *, const char *)>(
-        s.boot.meta.class_get_field_from_name);
-    s.p_complete = field_lookup(klass, "completeCalled");
-    s.p_error = field_lookup(klass, "errorCalled");
-    s.p_value = field_lookup(klass, "completedValue");
+    void *p_complete = field_from_name(s.boot, klass, "completeCalled");
+    void *p_error = field_from_name(s.boot, klass, "errorCalled");
+    void *p_value = field_from_name(s.boot, klass, "completedValue");
+    s.p_complete = p_complete;
+    s.p_error = p_error;
+    s.p_value = p_value;
     if (!s.p_complete || !s.p_error) return -1;
     s.p_fields_ready = true;
   }
@@ -555,7 +1227,7 @@ int poll_promise(OwnerState &s, void *promise, void **out) noexcept {
   if (error) return 1;
   if (!complete) return 0;
   if (!s.p_value) return -1;
-  if (s.boot.meta.field_get_type && s.boot.meta.class_from_type && s.boot.meta.class_is_valuetype) {
+  if (s.boot.meta.class_from_type && s.boot.meta.class_is_valuetype && s.boot.meta.field_get_type) {
     void *field_type = reinterpret_cast<void *(*)(void *)>(s.boot.meta.field_get_type)(s.p_value);
     void *value_class = reinterpret_cast<void *(*)(void *)>(s.boot.meta.class_from_type)(field_type);
     if (value_class && reinterpret_cast<bool (*)(void *)>(s.boot.meta.class_is_valuetype)(value_class)) {
@@ -577,7 +1249,8 @@ void advance_start(OwnerState &s) noexcept {
   }
   void *service = root_get(s.boot, s.h_rpc);
   if (!service) {
-    publish_result(s, -1, -1, kLocalService, "CombatChallengeRpcService instance lost");
+    publish_guard_failure(s, -1, kLocalNoServiceInstance,
+                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
     return;
   }
   void *request = build_proto(s.boot, s.cls_start, s.npc,
@@ -586,13 +1259,19 @@ void advance_start(OwnerState &s) noexcept {
     publish_result(s, -1, -1, kLocalProto, "StartTeamLeaderBattleProto allocation failed");
     return;
   }
+  copy_observed_roster(s, request, s.cls_start);
   uintptr_t request_root = root_new(s.boot, request);
   void *args[] = {request};
   bool invoked = false;
   void *promise = invoke_ex(s.boot, s.m_open, service, args, &invoked);
   root_free(s.boot, request_root);
-  if (!invoked || !promise) {
+  if (!invoked) {
     publish_result(s, -1, -1, kLocalInvoke, "OpenTeamLeaderVNextCombatSession invoke failed");
+    return;
+  }
+  if (!promise) {
+    publish_guard_failure(s, -1, kLocalPromiseNull,
+                          pgr_team_leader::local_error_reason(kLocalPromiseNull));
     return;
   }
   s.h_promise = root_new(s.boot, promise);
@@ -653,7 +1332,8 @@ void advance_complete(OwnerState &s) noexcept {
     }
     void *service = root_get(s.boot, s.h_rpc);
     if (!service) {
-      publish_result(s, 1, -1, kLocalService, "CombatChallengeRpcService instance lost");
+      publish_guard_failure(s, 1, kLocalNoServiceInstance,
+                            pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
       return;
     }
     void *request = build_proto(s.boot, s.cls_complete, s.npc,
@@ -667,8 +1347,13 @@ void advance_complete(OwnerState &s) noexcept {
     bool invoked = false;
     void *promise = invoke_ex(s.boot, s.m_complete, service, args, &invoked);
     root_free(s.boot, request_root);
-    if (!invoked || !promise) {
+    if (!invoked) {
       publish_result(s, 1, -1, kLocalInvoke, "CompleteTeamLeaderVNextCombatSession invoke failed");
+      return;
+    }
+    if (!promise) {
+      publish_guard_failure(s, 1, kLocalPromiseNull,
+                            pgr_team_leader::local_error_reason(kLocalPromiseNull));
       return;
     }
     s.h_promise = root_new(s.boot, promise);
@@ -684,16 +1369,23 @@ void advance_complete(OwnerState &s) noexcept {
   }
   // Fallback/reference: CombatChallengeService.CompleteNpcBattle(string opponentId).
   if (!ensure_business_service(s)) {
-    publish_result(s, 1, -1, kLocalMethod, "CompleteTeamLeaderVNextCombatSession unavailable");
+    publish_guard_failure(s, 1, kLocalNullMethodInfo,
+                          pgr_team_leader::local_error_reason(kLocalNullMethodInfo));
+    return;
+  }
+  if (!opponent_id_valid(s)) {
+    publish_guard_failure(s, 1, kLocalEmptyOpponentId,
+                          pgr_team_leader::local_error_reason(kLocalEmptyOpponentId));
     return;
   }
   void *service = root_get(s.boot, s.h_biz);
   if (!service || !s.boot.runtime.string_new) {
-    publish_result(s, 1, -1, kLocalService, "CombatChallengeService instance lost");
+    publish_guard_failure(s, 1, kLocalNoServiceInstance,
+                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
     return;
   }
   auto string_new = reinterpret_cast<void *(*)(const char *)>(s.boot.runtime.string_new);
-  void *opponent = string_new(s.npc);
+  void *opponent = string_new(s.opponent_id);
   if (!opponent) {
     publish_result(s, 1, -1, kLocalInvoke, "CompleteNpcBattle opponent string failed");
     return;
@@ -703,8 +1395,13 @@ void advance_complete(OwnerState &s) noexcept {
   bool invoked = false;
   void *promise = invoke_ex(s.boot, s.m_npc_complete, service, args, &invoked);
   root_free(s.boot, opponent_root);
-  if (!invoked || !promise) {
+  if (!invoked) {
     publish_result(s, 1, -1, kLocalInvoke, "CompleteNpcBattle invoke failed");
+    return;
+  }
+  if (!promise) {
+    publish_guard_failure(s, 1, kLocalPromiseNull,
+                          pgr_team_leader::local_error_reason(kLocalPromiseNull));
     return;
   }
   s.h_promise = root_new(s.boot, promise);
@@ -746,6 +1443,8 @@ void poll_complete(OwnerState &s) noexcept {
 }  // namespace
 
 void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *metadata) noexcept {
+  ensure_capture_hooks();
+  capture_bind_runtime_from_snapshot();
   if (!g_busy.load()) {
     if (g_stop_requested.load()) g_stop_requested.store(false);
     return;
@@ -788,17 +1487,28 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
       if (boot_api->snapshot(&snapshot) == PGR_BOOT_OK) {
         s.boot = snapshot;
         ready = s.boot.handle != nullptr;
+        capture_bind_runtime(s.boot.runtime.gchandle_new, s.boot.runtime.gchandle_free);
       }
     }
     if (!ready || !metadata) {
-      publish_result(s, -1, -1, kLocalRuntime, "runtime bootstrap or metadata unavailable");
+      s.active = false;
+      s.stage = 0;
+      publish_guard_failure(s, -1, kLocalRuntime, "runtime_unavailable");
       return;
     }
   }
   if (!s.active) return;
   s.md = metadata;
+  adopt_capture(s);
   if (!resolve_services(s)) {
-    publish_result(s, -1, -1, kLocalService, "CombatChallengeRpcService unavailable");
+    publish_guard_failure(s, -1, kLocalNoServiceInstance,
+                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
+    return;
+  }
+  int guard_error = 0;
+  const char *guard_reason = "";
+  if (!precheck_round(s, &guard_error, &guard_reason)) {
+    publish_guard_failure(s, -1, guard_error, guard_reason);
     return;
   }
   if (s.stage == 1) advance_start(s);

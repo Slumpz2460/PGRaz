@@ -3,6 +3,7 @@
 // pgrazor/src/dev/pgrazor/TeamLeaderTrainPolicy.java (Java 8) for the exact Result enums,
 // leader template ids, preset sizing and backoff schedule.
 #include <cstdint>
+#include <cstring>
 
 namespace pgr_team_leader {
 
@@ -26,6 +27,24 @@ constexpr int kMaxPauseThreshold = 100;
 constexpr int kDefaultPauseThreshold = 3;
 constexpr long long kBaseBackoffMs = 1000;
 constexpr long long kMaxBackoffMs = 30000;
+
+// Local bridge guard codes for missing capture state (separate from RPC Result enums).
+constexpr int kLocalNoServiceInstance = 10;
+constexpr int kLocalNullMethodInfo = 11;
+constexpr int kLocalEmptyOpponentId = 12;
+constexpr int kLocalEmptyRoster = 13;
+constexpr int kLocalPromiseNull = 14;
+
+constexpr const char *local_error_reason(int code) noexcept {
+  switch (code) {
+    case kLocalNoServiceInstance: return "no_service_instance";
+    case kLocalNullMethodInfo: return "null_method_info";
+    case kLocalEmptyOpponentId: return "empty_opponent_id";
+    case kLocalEmptyRoster: return "empty_roster";
+    case kLocalPromiseNull: return "promise_null";
+    default: return "";
+  }
+}
 
 enum Outcome { kOutcomeSuccess = 0, kOutcomeTransient = 1, kOutcomeHardStop = 2 };
 
@@ -86,6 +105,11 @@ inline int clamp_pause_threshold(int value) noexcept {
   if (value < kMinPauseThreshold) return kMinPauseThreshold;
   if (value > kMaxPauseThreshold) return kMaxPauseThreshold;
   return value;
+}
+
+inline bool is_raw_template_id(const char *value) noexcept {
+  return value && (std::strcmp(value, "9") == 0 || std::strcmp(value, "10") == 0 ||
+                   std::strcmp(value, "11") == 0);
 }
 
 inline int normalize_leader(int leader_id) noexcept {

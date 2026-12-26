@@ -9,6 +9,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -28,6 +29,8 @@ import android.widget.Toast;
  * for the Automation row icon.
  */
 public final class TeamLeaderTrainDialog {
+    private static final String TAG = "PGRazorGBL";
+
     private TeamLeaderTrainDialog() {}
 
     public static void show(Activity activity) {
@@ -175,6 +178,14 @@ public final class TeamLeaderTrainDialog {
         status.setGravity(Gravity.START);
         body.addView(status);
 
+        final TextView reasonView = label(ui, "");
+        reasonView.setMaxLines(2);
+        reasonView.setEllipsize(TextUtils.TruncateAt.END);
+        reasonView.setGravity(Gravity.START);
+        body.addView(reasonView);
+
+        final String[] lastReason = {""};
+
         ScrollView scroll = new ScrollView(ui);
         scroll.setFillViewport(true);
         scroll.setClipChildren(true);
@@ -190,7 +201,8 @@ public final class TeamLeaderTrainDialog {
                 updating[0] = true;
                 enable.setChecked(TeamLeaderTrain.enabled());
                 updating[0] = false;
-                boolean editable = !running && !paused;
+                // Paused sessions stay editable so Start can resume after the missing state is fixed.
+                boolean editable = !running;
                 targetInput.setEnabled(editable);
                 overrideInput.setEnabled(editable);
                 cooldownInput.setEnabled(editable);
@@ -203,6 +215,15 @@ public final class TeamLeaderTrainDialog {
                 stop.setEnabled(running);
                 reset.setEnabled(TeamLeaderTrain.enabled() || running || paused || TeamLeaderTrain.completed() > 0);
                 status.setText(TeamLeaderTrain.statusLine());
+                final String reason = TeamLeaderTrain.lastErrorReason();
+                reasonView.setText(reason.isEmpty() ? "" : guardHint(reason));
+                if (!reason.equals(lastReason[0])) {
+                    lastReason[0] = reason;
+                    if (!reason.isEmpty()) {
+                        Log.i(TAG, "TeamLeaderTrainDialog guard_reason=" + reason
+                                + " local_error=" + TeamLeaderTrain.message());
+                    }
+                }
                 handler.postDelayed(this, 250L);
             }
         };
@@ -229,6 +250,25 @@ public final class TeamLeaderTrainDialog {
             handler.post(refresh);
         });
         dialog.show();
+    }
+
+    private static String guardHint(String reason) {
+        if (TeamLeaderTrainPolicy.REASON_NO_SERVICE_INSTANCE.equals(reason)) {
+            return "Missing: no_service_instance. Open a Team Leader battle once so the hook captures the RPC service.";
+        }
+        if (TeamLeaderTrainPolicy.REASON_EMPTY_OPPONENT_ID.equals(reason)) {
+            return "Missing: empty_opponent_id. The fallback needs an observed opponentId string.";
+        }
+        if (TeamLeaderTrainPolicy.REASON_EMPTY_ROSTER.equals(reason)) {
+            return "Missing: empty_roster. No Team Leader start request with a roster was observed yet.";
+        }
+        if (TeamLeaderTrainPolicy.REASON_NULL_METHOD_INFO.equals(reason)) {
+            return "Missing: null_method_info. The Team Leader RPC MethodInfo was not captured yet.";
+        }
+        if (TeamLeaderTrainPolicy.REASON_PROMISE_NULL.equals(reason)) {
+            return "Missing: promise_null. The RPC call returned a null promise.";
+        }
+        return "Missing state: " + reason;
     }
 
     private static void properResetFields(EditText target, EditText override, EditText cooldown,

@@ -50,6 +50,7 @@ public final class TeamLeaderTrain {
     public static int jitterMs() { synchronized (LOCK) { return session.jitterMs; } }
     public static int pauseThreshold() { synchronized (LOCK) { return session.pauseThreshold; } }
     public static String message() { synchronized (LOCK) { return session.message; } }
+    public static String lastErrorReason() { synchronized (LOCK) { return session.lastErrorReason; } }
 
     public static String statusLine() {
         synchronized (LOCK) {
@@ -181,6 +182,7 @@ public final class TeamLeaderTrain {
         String json = null;
         try { json = nativePollResult(); } catch (Throwable missing) { }
         String logLine = null;
+        String guardLine = null;
         if (json != null) {
             try {
                 JSONObject o = new JSONObject(json);
@@ -189,6 +191,8 @@ public final class TeamLeaderTrain {
                 final int start = o.optInt("start_result", -1);
                 final int complete = o.optInt("complete_result", -1);
                 final int localError = o.optInt("local_error", 0);
+                final String errorText = o.optString("error", "");
+                final String templateId = o.optString("npc_template_id", "");
                 final long now = SystemClock.elapsedRealtime();
                 final boolean gblNow = gblActive();
                 boolean gblBlocked = false;
@@ -197,8 +201,12 @@ public final class TeamLeaderTrain {
                         lastSeq = seq;
                         if (done && session.inFlight) {
                             int sample = session.jitterMs > 0 ? RANDOM.nextInt(session.jitterMs + 1) : 0;
-                            session.onRound(now, start, complete, localError, sample);
+                            session.onRound(now, start, complete, localError, errorText, sample);
                             logLine = session.npcTrainLogLine();
+                            if (localError != 0 && !errorText.isEmpty()) {
+                                guardLine = "op=NpcTrainGuard NpcTemplateId=" + templateId
+                                        + " reason=" + errorText + " local_error=" + localError;
+                            }
                         }
                     }
                     if (session.running && !session.inFlight) {
@@ -214,7 +222,7 @@ public final class TeamLeaderTrain {
                             try {
                                 ok = nativeStartRound(template, completed, target, cooldown, backoff);
                             } catch (Throwable missing) {
-                                session.onRound(now, -1, -1, 254, 0);
+                                session.onRound(now, -1, -1, 254, "native_start_round_failed", 0);
                                 logLine = session.npcTrainLogLine();
                             }
                             if (ok) session.noteRoundStarted();
@@ -229,6 +237,7 @@ public final class TeamLeaderTrain {
                 Log.w(TAG, "TeamLeader result parse failed: " + bad.getClass().getSimpleName());
             }
         }
+        if (guardLine != null) Log.i(TAG, guardLine);
         if (logLine != null) Log.i(TAG, logLine);
     }
 }
