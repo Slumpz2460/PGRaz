@@ -819,12 +819,74 @@ void publish_result(OwnerState &s, int start_result, int complete_result, int lo
   }
 }
 
-void publish_guard_failure(OwnerState &s, int start_result, int local_error,
-                           const char *reason) noexcept {
-  if (__android_log_print) {
-    __android_log_print(4, kTag, "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d",
-                        s.npc, reason ? reason : "", local_error);
+// Safe teardown of every rooted object/method captured for the failed round. Keeps only
+// the round bookkeeping (npc/completed/target/ms) so publish_result can still report it.
+void teardown_round(OwnerState &s) noexcept {
+  if (s.h_promise) {
+    root_free(s.boot, s.h_promise);
+    s.h_promise = 0;
   }
+  if (s.h_rpc) {
+    root_free(s.boot, s.h_rpc);
+    s.h_rpc = 0;
+  }
+  if (s.h_biz) {
+    root_free(s.boot, s.h_biz);
+    s.h_biz = 0;
+  }
+  if (s.h_obs_start) {
+    root_free(s.boot, s.h_obs_start);
+    s.h_obs_start = 0;
+  }
+  if (s.h_obs_complete) {
+    root_free(s.boot, s.h_obs_complete);
+    s.h_obs_complete = 0;
+  }
+  s.rpc_obj = nullptr;
+  s.rpc_class = nullptr;
+  s.m_open = nullptr;
+  s.m_complete = nullptr;
+  s.biz_obj = nullptr;
+  s.biz_class = nullptr;
+  s.m_npc_complete = nullptr;
+  s.cls_start = nullptr;
+  s.cls_complete = nullptr;
+  s.obs_start = nullptr;
+  s.obs_complete = nullptr;
+  s.cap_open_method = nullptr;
+  s.cap_complete_method = nullptr;
+  s.p_fields_ready = false;
+  s.p_complete = s.p_error = s.p_value = nullptr;
+  s.has_roster = false;
+  s.roster_count = 0;
+  s.opponent_id[0] = '\0';
+  s.opponent_source[0] = '\0';
+  s.fallback_complete = false;
+  s.active = false;
+  s.stage = 0;
+}
+
+void publish_guard_failure(OwnerState &s, int start_result, int local_error,
+                           const char *reason, const char *caller = "tick",
+                           const char *key = "") noexcept {
+  const bool unsupported = local_error == kLocalNullMethodInfo;
+  if (__android_log_print) {
+    __android_log_print(4, kTag,
+                        "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s",
+                        s.npc, reason ? reason : "", local_error,
+                        caller ? caller : "unknown", key && key[0] ? key : "unknown",
+                        pgr_team_leader::kGameBuildLabel);
+    if (unsupported) {
+      __android_log_print(4, kTag,
+                          "op=NpcTrainUnsupported NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s status=unsupported_in_this_pgrazer_build fallback=standard_or_manual_leader_battle",
+                          s.npc, reason ? reason : "", local_error,
+                          caller ? caller : "unknown", key && key[0] ? key : "unknown",
+                          pgr_team_leader::kGameBuildLabel);
+    }
+  }
+  // Missing MethodInfo is unsupported in this build: tear down captured roots/pointers so
+  // stale references cannot linger, then report a clean unsupported result for fallback.
+  if (unsupported) teardown_round(s);
   publish_result(s, start_result, -1, local_error, reason);
 }
 
@@ -1069,18 +1131,37 @@ bool opponent_id_valid(const OwnerState &s) noexcept {
   return true;
 }
 
-bool precheck_round(OwnerState &s, int *local_error, const char **reason) noexcept {
+bool precheck_round(OwnerState &s, int *local_error, const char **reason,
+                    const char **caller = nullptr, const char **key = nullptr) noexcept {
   auto fail = [&](int code) noexcept {
     if (local_error) *local_error = code;
     if (reason) *reason = pgr_team_leader::local_error_reason(code);
     return false;
   };
   void *service = s.h_rpc ? root_get(s.boot, s.h_rpc) : nullptr;
-  if (!service || !s.rpc_obj) return fail(kLocalNoServiceInstance);
+  if (!service || !s.rpc_obj) {
+    if (caller) *caller = "precheck_round";
+    if (key) *key = "service:ICombatChallengeRpcService";
+    return fail(kLocalNoServiceInstance);
+  }
   const bool vnext_complete = s.m_complete != nullptr;
-  if (!s.m_open || (!vnext_complete && !s.m_npc_complete)) return fail(kLocalNullMethodInfo);
-  if (!vnext_complete && !opponent_id_valid(s)) return fail(kLocalEmptyOpponentId);
-  if (!s.has_roster) return fail(kLocalEmptyRoster);
+  if (!s.m_open || (!vnext_complete && !s.m_npc_complete)) {
+    if (caller) *caller = "precheck_round";
+    if (key) *key = !s.m_open ? "method:OpenTeamLeaderVNextCombatSession"
+                              : (!vnext_complete ? "method:CompleteTeamLeaderVNextCombatSession"
+                                                 : "method:CompleteNpcBattle");
+    return fail(kLocalNullMethodInfo);
+  }
+  if (!vnext_complete && !opponent_id_valid(s)) {
+    if (caller) *caller = "precheck_round";
+    if (key) *key = "field:opponentId";
+    return fail(kLocalEmptyOpponentId);
+  }
+  if (!s.has_roster) {
+    if (caller) *caller = "precheck_round";
+    if (key) *key = "field:StartTeamLeaderBattleProto.Roster";
+    return fail(kLocalEmptyRoster);
+  }
   return true;
 }
 
@@ -1089,10 +1170,11 @@ bool precheck_round(OwnerState &s, int *local_error, const char **reason) noexce
 // ---------------------------------------------------------------------------
 bool resolve_services(OwnerState &s) noexcept {
   if (s.h_rpc && s.rpc_obj && s.m_open) return true;
-  if (!s.md || !s.boot.handle) return s.rpc_obj != nullptr;
+  if (!s.md || !s.boot.handle) return s.rpc_obj != nullptr && s.m_open != nullptr;
 
   // 1. Captured live service from the Dobby hooks.
   if (s.rpc_obj) {
+    if (!s.h_rpc) return false;
     void *service = root_get(s.boot, s.h_rpc);
     if (!service) return false;
     adopt_rpc_service(s, service, s.cap_open_method, s.cap_complete_method);
@@ -1247,10 +1329,17 @@ void advance_start(OwnerState &s) noexcept {
     publish_result(s, -1, -1, kLocalProto, "StartTeamLeaderBattleProto unavailable");
     return;
   }
-  void *service = root_get(s.boot, s.h_rpc);
-  if (!service) {
+  void *service = s.h_rpc ? root_get(s.boot, s.h_rpc) : nullptr;
+  if (!service || !s.rpc_obj) {
     publish_guard_failure(s, -1, kLocalNoServiceInstance,
-                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
+                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance),
+                          "advance_start", "service:ICombatChallengeRpcService");
+    return;
+  }
+  if (!s.m_open) {
+    publish_guard_failure(s, -1, kLocalNullMethodInfo,
+                          pgr_team_leader::local_error_reason(kLocalNullMethodInfo),
+                          "advance_start", "method:OpenTeamLeaderVNextCombatSession");
     return;
   }
   void *request = build_proto(s.boot, s.cls_start, s.npc,
@@ -1320,7 +1409,7 @@ void poll_start(OwnerState &s) noexcept {
 }
 
 void advance_complete(OwnerState &s) noexcept {
-  if (!s.m_complete) {
+  if (!s.m_complete && s.rpc_class) {
     s.m_complete = find_method(s.boot, s.rpc_class, "CompleteTeamLeaderVNextCombatSession", 1,
                                rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
   }
@@ -1330,10 +1419,11 @@ void advance_complete(OwnerState &s) noexcept {
       publish_result(s, 1, -1, kLocalProto, "CompleteTeamLeaderBattleProto unavailable");
       return;
     }
-    void *service = root_get(s.boot, s.h_rpc);
-    if (!service) {
+    void *service = s.h_rpc ? root_get(s.boot, s.h_rpc) : nullptr;
+    if (!service || !s.rpc_obj) {
       publish_guard_failure(s, 1, kLocalNoServiceInstance,
-                            pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
+                            pgr_team_leader::local_error_reason(kLocalNoServiceInstance),
+                            "advance_complete", "service:ICombatChallengeRpcService");
       return;
     }
     void *request = build_proto(s.boot, s.cls_complete, s.npc,
@@ -1368,20 +1458,30 @@ void advance_complete(OwnerState &s) noexcept {
     return;
   }
   // Fallback/reference: CombatChallengeService.CompleteNpcBattle(string opponentId).
-  if (!ensure_business_service(s)) {
+  if (!s.m_npc_complete) {
     publish_guard_failure(s, 1, kLocalNullMethodInfo,
-                          pgr_team_leader::local_error_reason(kLocalNullMethodInfo));
+                          pgr_team_leader::local_error_reason(kLocalNullMethodInfo),
+                          "advance_complete",
+                          "method:CompleteTeamLeaderVNextCombatSession|method:CompleteNpcBattle");
+    return;
+  }
+  if (!ensure_business_service(s) || !s.m_npc_complete || !s.biz_obj || !s.h_biz) {
+    publish_guard_failure(s, 1, kLocalNullMethodInfo,
+                          pgr_team_leader::local_error_reason(kLocalNullMethodInfo),
+                          "advance_complete", "service:CombatChallengeService.CompleteNpcBattle");
     return;
   }
   if (!opponent_id_valid(s)) {
     publish_guard_failure(s, 1, kLocalEmptyOpponentId,
-                          pgr_team_leader::local_error_reason(kLocalEmptyOpponentId));
+                          pgr_team_leader::local_error_reason(kLocalEmptyOpponentId),
+                          "advance_complete", "field:opponentId");
     return;
   }
   void *service = root_get(s.boot, s.h_biz);
   if (!service || !s.boot.runtime.string_new) {
     publish_guard_failure(s, 1, kLocalNoServiceInstance,
-                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
+                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance),
+                          "advance_complete", "service:CombatChallengeService.CompleteNpcBattle");
     return;
   }
   auto string_new = reinterpret_cast<void *(*)(const char *)>(s.boot.runtime.string_new);
@@ -1507,8 +1607,10 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
   }
   int guard_error = 0;
   const char *guard_reason = "";
-  if (!precheck_round(s, &guard_error, &guard_reason)) {
-    publish_guard_failure(s, -1, guard_error, guard_reason);
+  const char *guard_caller = "tick";
+  const char *guard_key = "";
+  if (!precheck_round(s, &guard_error, &guard_reason, &guard_caller, &guard_key)) {
+    publish_guard_failure(s, -1, guard_error, guard_reason, guard_caller, guard_key);
     return;
   }
   if (s.stage == 1) advance_start(s);

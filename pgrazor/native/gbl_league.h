@@ -523,6 +523,22 @@ struct TeamPrefs {
     bool auto_pick = true;      // false: keep the game's current party and just confirm
 };
 
+// True when the user pinned the pre-made party (auto-pick off, a party slot, or a party
+// name). The runner then keeps the league and party already selected in the game and
+// only validates/confirms that party before queueing; it never rotates leagues or
+// re-opens the party picker.
+inline bool team_is_pinned(const TeamPrefs &prefs) {
+    return !prefs.auto_pick || (prefs.preferred_slot >= 1 && prefs.preferred_slot <= 3) ||
+           !prefs.preferred_name.empty();
+}
+
+inline const char *team_pin_reason(const TeamPrefs &prefs) {
+    if (!prefs.auto_pick) return "auto-pick off";
+    if (prefs.preferred_slot >= 1 && prefs.preferred_slot <= 3) return "party slot pinned";
+    if (!prefs.preferred_name.empty()) return "party name pinned";
+    return "auto";
+}
+
 struct TeamPick {
     int order[3] = {-1, -1, -1};
     int count = 0;

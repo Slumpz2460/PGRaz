@@ -35,6 +35,9 @@ constexpr int kLocalEmptyOpponentId = 12;
 constexpr int kLocalEmptyRoster = 13;
 constexpr int kLocalPromiseNull = 14;
 
+// Game profile the Team Leader RPC layout was verified against (for guard/unsupported logs).
+constexpr const char *kGameBuildLabel = "0.441.2/2026121002";
+
 constexpr const char *local_error_reason(int code) noexcept {
   switch (code) {
     case kLocalNoServiceInstance: return "no_service_instance";
@@ -42,6 +45,8 @@ constexpr const char *local_error_reason(int code) noexcept {
     case kLocalEmptyOpponentId: return "empty_opponent_id";
     case kLocalEmptyRoster: return "empty_roster";
     case kLocalPromiseNull: return "promise_null";
+    // Missing RPC MethodInfo cannot be fixed by retrying in this build: surface as
+    // unsupported and fall back to the standard/manual Team Leader battle.
     default: return "";
   }
 }

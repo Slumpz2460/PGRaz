@@ -163,7 +163,7 @@ final class TeamLeaderTrainPolicy {
     }
 
     static final int ACTION_NONE = 0, ACTION_CONTINUE = 1, ACTION_RETRY = 2,
-            ACTION_PAUSED = 3, ACTION_HARD_STOP = 4, ACTION_DONE = 5;
+            ACTION_PAUSED = 3, ACTION_HARD_STOP = 4, ACTION_DONE = 5, ACTION_UNSUPPORTED = 6;
 
     static final String REASON_NO_SERVICE_INSTANCE = "no_service_instance";
     static final String REASON_EMPTY_OPPONENT_ID = "empty_opponent_id";
@@ -203,6 +203,10 @@ final class TeamLeaderTrainPolicy {
         long backoffMs;
         long nextRoundAtMs;
         String message = "Off";
+        boolean unsupported;
+        String lastGuardCaller = "";
+        String lastGuardKey = "";
+        String lastBuild = "";
 
         void setLeader(int id) { leaderId = normalizeLeader(id); }
         void setNpcTemplateOverride(String value) { npcOverride = normalizeNpcTemplateOverride(value); }
@@ -248,6 +252,9 @@ final class TeamLeaderTrainPolicy {
             lastCompleteResult = -1;
             lastLocalError = 0;
             lastErrorReason = "";
+            unsupported = false;
+            lastGuardCaller = "";
+            lastGuardKey = "";
             backoffMs = 0;
             nextRoundAtMs = nowMs;
             message = "Running";
@@ -257,6 +264,7 @@ final class TeamLeaderTrainPolicy {
         void stop() {
             running = false;
             paused = false;
+            unsupported = false;
             inFlight = false;
             nextRoundAtMs = 0;
             message = "Stopped";
@@ -265,6 +273,7 @@ final class TeamLeaderTrainPolicy {
         void reset() {
             running = false;
             paused = false;
+            unsupported = false;
             inFlight = false;
             enabled = false;
             completed = 0;
@@ -273,6 +282,9 @@ final class TeamLeaderTrainPolicy {
             lastCompleteResult = -1;
             lastLocalError = 0;
             lastErrorReason = "";
+            lastGuardCaller = "";
+            lastGuardKey = "";
+            lastBuild = "";
             backoffMs = 0;
             nextRoundAtMs = 0;
             message = "Off";
@@ -280,7 +292,7 @@ final class TeamLeaderTrainPolicy {
 
         /** Throttle: one in-flight round and a wait until the cooldown/backoff deadline. */
         boolean readyToStartRound(long nowMs) {
-            return running && !paused && !inFlight && nowMs >= nextRoundAtMs;
+            return running && !paused && !unsupported && !inFlight && nowMs >= nextRoundAtMs;
         }
 
         void noteRoundStarted() {
@@ -296,11 +308,25 @@ final class TeamLeaderTrainPolicy {
         /** Applies one finished round with the native error reason (guard reasons pause at once). */
         int onRound(long nowMs, int startCode, int completeCode, int localError, String reason,
                     int jitterSample) {
+            return onRound(nowMs, startCode, completeCode, localError, reason, "", "", "", jitterSample);
+        }
+
+        /**
+         * Applies one finished round with caller/key/build metadata. A missing RPC MethodInfo
+         * (null_method_info) is unsupported in this PGRazor build: the session stops cleanly
+         * (not a dead Paused state), logs the metadata, and tells the user to fall back to the
+         * standard/manual Team Leader battle. Start can retry after the missing state exists.
+         */
+        int onRound(long nowMs, int startCode, int completeCode, int localError, String reason,
+                    String caller, String key, String build, int jitterSample) {
             inFlight = false;
             lastStartResult = startCode;
             lastCompleteResult = completeCode;
             lastLocalError = localError;
             lastErrorReason = localError == 0 || reason == null ? "" : reason.trim();
+            lastGuardCaller = caller == null ? "" : caller.trim();
+            lastGuardKey = key == null ? "" : key.trim();
+            lastBuild = build == null ? "" : build.trim();
             final boolean success = localError == 0 && startCode == 1 && completeCode == 1;
             if (success) {
                 completed++;
@@ -329,8 +355,20 @@ final class TeamLeaderTrainPolicy {
             failures++;
             backoffMs = backoffMs(failures);
             if (localError != 0 && isGuardReason(lastErrorReason)) {
+                if (REASON_NULL_METHOD_INFO.equals(lastErrorReason)) {
+                    running = false;
+                    paused = false;
+                    unsupported = true;
+                    failures = 0;
+                    backoffMs = 0;
+                    nextRoundAtMs = 0;
+                    message = "Unsupported in this PGRazor build: null_method_info (RPC MethodInfo missing). "
+                            + "Fall back to the standard/manual Team Leader battle.";
+                    return ACTION_UNSUPPORTED;
+                }
                 running = false;
                 paused = true;
+                unsupported = false;
                 nextRoundAtMs = 0;
                 message = "Blocked: " + lastErrorReason + " (local error " + localError + ")";
                 return ACTION_PAUSED;
@@ -368,7 +406,7 @@ final class TeamLeaderTrainPolicy {
 
         /** completed/target, countdown, last Result name + code. */
         String statusLine(long nowMs) {
-            final String state = paused ? "Paused" : running ? "Running" : enabled ? "Enabled" : "Off";
+            final String state = unsupported ? "Unsupported" : paused ? "Paused" : running ? "Running" : enabled ? "Enabled" : "Off";
             final String countdown;
             if (inFlight) countdown = "waiting";
             else if (running && !paused) {
@@ -390,7 +428,22 @@ final class TeamLeaderTrainPolicy {
                     + " start_result_name=" + (lastStartResult >= 0 ? StartResult.nameOf(lastStartResult) : "none")
                     + " complete_result_name=" + (lastCompleteResult >= 0 ? CompleteResult.nameOf(lastCompleteResult) : "none")
                     + " local_error=" + lastLocalError
-                    + " local_error_reason=" + (lastErrorReason.isEmpty() ? "none" : lastErrorReason);
+                    + " local_error_reason=" + (lastErrorReason.isEmpty() ? "none" : lastErrorReason)
+                    + " caller=" + (lastGuardCaller.isEmpty() ? "unknown" : lastGuardCaller)
+                    + " key=" + (lastGuardKey.isEmpty() ? "unknown" : lastGuardKey)
+                    + " build=" + (lastBuild.isEmpty() ? "unknown" : lastBuild);
+        }
+
+        /** Explicit unsupported/fallback audit line for null_method_info. */
+        String unsupportedLogLine() {
+            return "op=NpcTrainUnsupported NpcTemplateId=" + npcTemplateId()
+                    + " status=" + (unsupported ? "unsupported_in_this_pgrazer_build" : "not_unsupported")
+                    + " reason=" + (lastErrorReason.isEmpty() ? "none" : lastErrorReason)
+                    + " local_error=" + lastLocalError
+                    + " caller=" + (lastGuardCaller.isEmpty() ? "unknown" : lastGuardCaller)
+                    + " key=" + (lastGuardKey.isEmpty() ? "method:TeamLeaderVNextRpc" : lastGuardKey)
+                    + " build=" + (lastBuild.isEmpty() ? "unknown" : lastBuild)
+                    + " fallback=standard_or_manual_leader_battle";
         }
     }
 }

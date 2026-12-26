@@ -146,7 +146,7 @@ public final class TeamLeaderTrainPolicyTest {
 
         // Explicit capture pre-check reasons pause at once and show in status + op=NpcTrain log.
         String[] guardReasons = {"no_service_instance", "empty_opponent_id", "empty_roster",
-                "null_method_info", "promise_null"};
+                "promise_null"};
         for (String reason : guardReasons) {
             s.start(31000, false);
             s.noteRoundStarted();
@@ -158,6 +158,38 @@ public final class TeamLeaderTrainPolicyTest {
                     "op=NpcTrain shows guard reason: " + reason);
             check(TeamLeaderTrainPolicy.isGuardReason(reason), "guard reason classified: " + reason);
         }
+        // null_method_info: unsupported in this PGRazor build, never a dead Paused at 0/2000.
+        s.start(31200, false);
+        s.noteRoundStarted();
+        int unsupportedAction = s.onRound(31300, -1, -1, 11, "null_method_info",
+                "advance_complete", "method:CompleteTeamLeaderVNextCombatSession",
+                "0.441.2/2026121002", 0);
+        check(unsupportedAction == TeamLeaderTrainPolicy.ACTION_UNSUPPORTED && s.unsupported
+                && !s.paused && !s.running, "null_method_info reports unsupported, not paused");
+        check(!s.readyToStartRound(31300), "unsupported session does not schedule rounds");
+        String unsupportedStatus = s.statusLine(31300);
+        check(unsupportedStatus.contains("Unsupported") && !unsupportedStatus.contains("Paused")
+                && unsupportedStatus.contains("null_method_info"),
+                "unsupported status line is clear and not Paused: " + unsupportedStatus);
+        check(s.message.contains("Unsupported in this PGRazor build")
+                && s.message.contains("manual"), "unsupported message offers manual fallback");
+        String log = s.npcTrainLogLine();
+        check(log.contains("caller=advance_complete") && log.contains("build=0.441.2/2026121002")
+                && log.contains("key=method:CompleteTeamLeaderVNextCombatSession"),
+                "op=NpcTrain carries caller/key/build metadata: " + log);
+        String unsupportedLog = s.unsupportedLogLine();
+        check(unsupportedLog.startsWith("op=NpcTrainUnsupported")
+                && unsupportedLog.contains("status=unsupported_in_this_pgrazer_build")
+                && unsupportedLog.contains("caller=advance_complete")
+                && unsupportedLog.contains("key=method:CompleteTeamLeaderVNextCombatSession")
+                && unsupportedLog.contains("build=0.441.2/2026121002")
+                && unsupportedLog.contains("fallback=standard_or_manual_leader_battle"),
+                "unsupported audit line has caller/key/build/fallback: " + unsupportedLog);
+        // Start must still be able to retry after the missing state/capture is fixed.
+        check(s.start(31400, false) && s.running && !s.unsupported && !s.paused,
+                "unsupported session can retry without reset");
+        s.stop();
+        check(!s.unsupported, "stop clears unsupported state");
         check(!TeamLeaderTrainPolicy.isGuardReason("some_other_error"), "unknown reason stays transient");
         s.reset();
         check(!s.enabled && !s.running && !s.paused && s.completed == 0 && s.failures == 0

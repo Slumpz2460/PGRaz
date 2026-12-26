@@ -198,6 +198,7 @@ public final class TeamLeaderTrainDialog {
                 if (!dialog.isShowing()) return;
                 boolean running = TeamLeaderTrain.running();
                 boolean paused = TeamLeaderTrain.paused();
+                boolean unsupported = TeamLeaderTrain.unsupported();
                 updating[0] = true;
                 enable.setChecked(TeamLeaderTrain.enabled());
                 updating[0] = false;
@@ -212,8 +213,8 @@ public final class TeamLeaderTrainDialog {
                 for (RadioButton choice : leaderButtons) choice.setEnabled(editable);
                 if (presets.getChildCount() > 0) for (int i = 0; i < presets.getChildCount(); i++) presets.getChildAt(i).setEnabled(editable);
                 start.setEnabled(TeamLeaderTrain.enabled() && editable);
-                stop.setEnabled(running);
-                reset.setEnabled(TeamLeaderTrain.enabled() || running || paused || TeamLeaderTrain.completed() > 0);
+                stop.setEnabled(running || paused || unsupported);
+                reset.setEnabled(TeamLeaderTrain.enabled() || running || paused || unsupported || TeamLeaderTrain.completed() > 0);
                 status.setText(TeamLeaderTrain.statusLine());
                 final String reason = TeamLeaderTrain.lastErrorReason();
                 reasonView.setText(reason.isEmpty() ? "" : guardHint(reason));
@@ -221,7 +222,11 @@ public final class TeamLeaderTrainDialog {
                     lastReason[0] = reason;
                     if (!reason.isEmpty()) {
                         Log.i(TAG, "TeamLeaderTrainDialog guard_reason=" + reason
-                                + " local_error=" + TeamLeaderTrain.message());
+                                + " local_error=" + TeamLeaderTrain.message()
+                                + " caller=" + TeamLeaderTrain.guardCaller()
+                                + " key=" + TeamLeaderTrain.guardKey()
+                                + " build=" + TeamLeaderTrain.buildLabel()
+                                + " unsupported=" + unsupported);
                     }
                 }
                 handler.postDelayed(this, 250L);
@@ -263,7 +268,8 @@ public final class TeamLeaderTrainDialog {
             return "Missing: empty_roster. No Team Leader start request with a roster was observed yet.";
         }
         if (TeamLeaderTrainPolicy.REASON_NULL_METHOD_INFO.equals(reason)) {
-            return "Missing: null_method_info. The Team Leader RPC MethodInfo was not captured yet.";
+            return UiText.t(UiText.KEY_TEAM_LEADER_UNSUPPORTED_NULL_METHOD_INFO) + " "
+                    + UiText.t(UiText.KEY_TEAM_LEADER_MANUAL_FALLBACK);
         }
         if (TeamLeaderTrainPolicy.REASON_PROMISE_NULL.equals(reason)) {
             return "Missing: promise_null. The RPC call returned a null promise.";

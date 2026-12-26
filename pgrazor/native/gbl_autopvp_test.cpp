@@ -881,6 +881,23 @@ int main() {
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::CUP);
         pgr_gbl::set_league_config("nonsense", 0, "", true);
         assert(pgr_gbl::g_league_tab == pgr_gbl_league::LeagueTab::AUTO);
+        // Pinned/pre-made party detection: auto-pick off, pinned slot or pinned name keeps
+        // the selected league/party; plain auto team stays auto.
+        {
+            pgr_gbl_league::TeamPrefs prefs;
+            assert(!pgr_gbl_league::team_is_pinned(prefs));
+            prefs.auto_pick = false;
+            assert(pgr_gbl_league::team_is_pinned(prefs));
+            assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "auto-pick off") == 0);
+            prefs.auto_pick = true;
+            prefs.preferred_slot = 2;
+            assert(pgr_gbl_league::team_is_pinned(prefs));
+            assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "party slot pinned") == 0);
+            prefs.preferred_slot = 0;
+            prefs.preferred_name = "Dragonite";
+            assert(pgr_gbl_league::team_is_pinned(prefs));
+            assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "party name pinned") == 0);
+        }
         pgr_gbl::reset_for_test();
     }
 

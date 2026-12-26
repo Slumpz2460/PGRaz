@@ -2395,9 +2395,13 @@ std::string ui_setup_league(uint64_t now) {
     bool preserve_current = false;
     bool used_fallback = false;
     pgr_gbl_league::LeagueTab tab = pgr_gbl_league::LeagueTab::AUTO;
+    bool pinned_team = false;
+    const char *pin_reason = "auto";
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         tab = g_league_tab;
+        pinned_team = pgr_gbl_league::team_is_pinned(g_team_prefs);
+        pin_reason = pgr_gbl_league::team_pin_reason(g_team_prefs);
     }
     if (panels) {
         const size_t n = ui_array_length(panels.get());
@@ -2481,6 +2485,24 @@ std::string ui_setup_league(uint64_t now) {
                 g_active_league_valid = true;
             }
         }
+    }
+    // Pre-made / pinned party: keep the league already selected in the game (no AUTO
+    // rotation, no tab switch) and go straight to validating the current party. Only when
+    // the hub has no league selected yet do the normal selection steps run below.
+    if (pinned_team && have_current && current > 0) {
+        {
+            std::lock_guard<std::mutex> lock(g_ui_mu);
+            g_league_selected_latched = true;
+            g_ui_league_clicks = 0;
+            g_ui_league_clicked = 0;
+            g_league_scroll_attempts = 0;
+            g_league_scroll_ms = 0;
+            g_league_no_panels_streak = 0;
+            g_league_no_panels_ms = 0;
+            g_league_pause_reason.clear();
+        }
+        log_ui_status_throttled("LeagueDiscovery", "preserved", pin_reason, 0);
+        return {};
     }
     // The chosen league is already selected: accept it and continue to party/queue
     // without clicking a different league/cup in the same tab. For an explicit standard
@@ -4703,7 +4725,31 @@ std::string gbl_ui_step_impl(uint64_t token, uint64_t now) {
             }
             // Rank and pick the best legal party once per party screen before submitting. Any
             // reflection/discovery failure is contained here so SubmitButtonPressed always runs.
+            // A pinned/pre-made party (auto-pick off, pinned slot or name) skips ranking and the
+            // party picker entirely: the already-selected party is accepted and confirmed.
+            bool pinned_team = false;
+            const char *pin_reason = "auto";
             {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                pinned_team = pgr_gbl_league::team_is_pinned(g_team_prefs);
+                pin_reason = pgr_gbl_league::team_pin_reason(g_team_prefs);
+            }
+            if (pinned_team) {
+                {
+                    std::lock_guard<std::mutex> lock(g_ui_mu);
+                    if (g_party_widget != party.get() || g_party_league_id != known_league_id) {
+                        reset_party_click_budget_locked();
+                        g_party_widget = party.get();
+                        g_party_league_id = known_league_id;
+                    }
+                    g_party_rank_ms = now;
+                    g_party_rank_done = true;
+                    g_party_paused = false;
+                    g_party_pause_reason.clear();
+                    g_party_pause_ms = 0;
+                }
+                log_ui_status_throttled("TeamSelect", "preserved", pin_reason, party_clicks);
+            } else {
                 pgr_gbl_league::LeagueInfo league;
                 const bool have_league = ui_current_league(league);
                 if (have_league) {
@@ -5434,8 +5480,11 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             input_blocked = true;
         }
     }
-    // Clear a stale input_blocked latch when a fresh Dobby snapshot is in battle and no
-    // shield modal is open (CombatVNext.Start active). Charge/swap are not skipped forever.
+    // Clear a stale input_blocked latch after the grace window whenever no shield prompt is
+    // up and the Dobby trace is not actively blocking input. Works with or without a fresh
+    // snapshot, so a charged move at full energy is never suppressed forever.
+    const bool trace_blocks_input = have_trace && combat_trace.input_blocked &&
+                                    combat_trace.input_blocked_until_ms > now;
     if (!input_blocked) {
         g_input_blocked_since_ms.store(0, std::memory_order_release);
     } else if (combat && !manual_leave_prompt && snapshot_live && snap.in_battle &&
@@ -5451,6 +5500,23 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (__android_log_print && (count <= 3 || (count % 20) == 0)) {
                 __android_log_print(4, "PGRazorGBL",
                                     "op=InputGate status=cleared reason=CombatVNext.Start_snapshot_active blocked_ms=%llu cleared=%u",
+                                    static_cast<unsigned long long>(now - since), count);
+            }
+        }
+    } else if (input_blocked && combat && !manual_leave_prompt && !shield_prompt) {
+        uint64_t since = g_input_blocked_since_ms.load(std::memory_order_acquire);
+        if (!since || now < since) {
+            since = now;
+            g_input_blocked_since_ms.store(now, std::memory_order_release);
+        }
+        if (pgr_gbl_combat::should_clear_stale_input_block(true, shield_prompt, trace_blocks_input,
+                                                           now >= since ? now - since : 0,
+                                                           kInputBlockedGraceMs)) {
+            input_blocked = false;
+            const uint32_t count = g_input_blocked_cleared_count.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (__android_log_print && (count <= 3 || (count % 20) == 0)) {
+                __android_log_print(4, "PGRazorGBL",
+                                    "op=InputGate status=cleared reason=stale_latch_no_prompt blocked_ms=%llu cleared=%u",
                                     static_cast<unsigned long long>(now - since), count);
             }
         }
@@ -5473,7 +5539,10 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
             if (g_mode == active_mode && g_token == token && g_match.active) {
                 MatchState &m = g_match;
                 m.charge_check = false;
-                if (evaluated && still) m.charge_ms = now > kFastTapPauseMs ? now - kFastTapPauseMs : 0;
+                // Retry immediately when the press was not accepted (energy still charged) or
+                // when the pressed display could not be verified. Only a verified accepted
+                // press keeps the fast-tap pause for the minigame.
+                if (!evaluated || still) m.charge_ms = now > kFastTapPauseMs ? now - kFastTapPauseMs : 0;
                 if (__android_log_print && !m.post_match_silence) {
                     const char *detail = evaluated ? (still ? "still_charged_retry" : "energy_spent")
                                                    : "display_unavailable";
@@ -6331,18 +6400,13 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                              telemetry.active_attack >= double(telemetry.foe_attack))) {
                             ++m.cmp_wins;
                         }
-                    } else if (native.detail == "vnext-charge-not-ready" ||
-                               native.detail == "vnext-charge-buttons-missing" ||
-                               native.detail == "vnext-charge-target-missing" ||
-                               native.detail == "smart-charge-hold" ||
-                               native.detail == "vnext-gesture-disabled") {
+                    } else {
+                        // Any failed charged press did not open the minigame: retry on the next
+                        // fast-tap window instead of locking the move at full energy.
                         const uint64_t retry_backoff = kChargeAttemptCooldownMs > kTapCooldownMs
                                                            ? kChargeAttemptCooldownMs - kTapCooldownMs : 0;
                         m.last_charge = now > retry_backoff ? now - retry_backoff : 0;
                         m.charge_check = false;
-                        clear_pressed_charge();
-                    } else {
-                        m.last_charge = now;
                         clear_pressed_charge();
                     }
                 } else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {

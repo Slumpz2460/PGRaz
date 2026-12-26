@@ -51,6 +51,10 @@ public final class TeamLeaderTrain {
     public static int pauseThreshold() { synchronized (LOCK) { return session.pauseThreshold; } }
     public static String message() { synchronized (LOCK) { return session.message; } }
     public static String lastErrorReason() { synchronized (LOCK) { return session.lastErrorReason; } }
+    public static boolean unsupported() { synchronized (LOCK) { return session.unsupported; } }
+    public static String guardCaller() { synchronized (LOCK) { return session.lastGuardCaller; } }
+    public static String guardKey() { synchronized (LOCK) { return session.lastGuardKey; } }
+    public static String buildLabel() { synchronized (LOCK) { return session.lastBuild; } }
 
     public static String statusLine() {
         synchronized (LOCK) {
@@ -183,6 +187,8 @@ public final class TeamLeaderTrain {
         try { json = nativePollResult(); } catch (Throwable missing) { }
         String logLine = null;
         String guardLine = null;
+        String unsupportedLine = null;
+        final String build = BuildVersion.NAME + "/0.441.2";
         if (json != null) {
             try {
                 JSONObject o = new JSONObject(json);
@@ -201,11 +207,19 @@ public final class TeamLeaderTrain {
                         lastSeq = seq;
                         if (done && session.inFlight) {
                             int sample = session.jitterMs > 0 ? RANDOM.nextInt(session.jitterMs + 1) : 0;
-                            session.onRound(now, start, complete, localError, errorText, sample);
+                            final String caller = "TeamLeaderTrain.step";
+                            final String key = errorText.isEmpty()
+                                    ? "method:TeamLeaderVNextRpc" : "method:" + errorText;
+                            session.onRound(now, start, complete, localError, errorText,
+                                    caller, key, build, sample);
                             logLine = session.npcTrainLogLine();
                             if (localError != 0 && !errorText.isEmpty()) {
                                 guardLine = "op=NpcTrainGuard NpcTemplateId=" + templateId
-                                        + " reason=" + errorText + " local_error=" + localError;
+                                        + " reason=" + errorText + " local_error=" + localError
+                                        + " caller=" + caller + " key=" + key + " build=" + build;
+                            }
+                            if (session.unsupported) {
+                                unsupportedLine = session.unsupportedLogLine();
                             }
                         }
                     }
@@ -222,7 +236,8 @@ public final class TeamLeaderTrain {
                             try {
                                 ok = nativeStartRound(template, completed, target, cooldown, backoff);
                             } catch (Throwable missing) {
-                                session.onRound(now, -1, -1, 254, "native_start_round_failed", 0);
+                                session.onRound(now, -1, -1, 254, "native_start_round_failed",
+                                        "TeamLeaderTrain.step", "method:TeamLeaderVNextRpc", build, 0);
                                 logLine = session.npcTrainLogLine();
                             }
                             if (ok) session.noteRoundStarted();
@@ -238,6 +253,12 @@ public final class TeamLeaderTrain {
             }
         }
         if (guardLine != null) Log.i(TAG, guardLine);
+        if (unsupportedLine != null) {
+            Log.i(TAG, unsupportedLine);
+            // Native side already tore down its roots; clear any queued round so the retry path
+            // starts clean after the capture/build state changes.
+            stopNative();
+        }
         if (logLine != null) Log.i(TAG, logLine);
     }
 }

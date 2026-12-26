@@ -28,6 +28,24 @@ int main() {
     ChargeDecision d = decide_charge(c);
     check(d.trigger && d.wanted == 0 && std::strcmp(d.reason, "energy") == 0, "charge triggers at move cost");
 
+    // Full energy must fire even after a charged press paused fast taps.
+    c.energy = 100;
+    c.fast_tap_pause = true;
+    d = decide_charge(c);
+    check(d.trigger && d.wanted == 0, "full energy fires while fast taps are paused");
+    c.fast_tap_pause = false;
+    c.energy = 40;
+
+    // Stale input_blocked latch clears only after grace with no shield prompt/trace block.
+    check(should_clear_stale_input_block(true, false, false, 1200, 1200),
+          "stale input gate clears after grace");
+    check(!should_clear_stale_input_block(true, true, false, 5000, 1200),
+          "shield prompt keeps input gate");
+    check(!should_clear_stale_input_block(true, false, true, 5000, 1200),
+          "fresh trace block keeps input gate");
+    check(!should_clear_stale_input_block(false, false, false, 5000, 1200),
+          "clear input gate stays clear");
+
     // Second move is cheaper than the first.
     c.charge_cost[0] = 65;
     c.charge_cost[1] = 35;

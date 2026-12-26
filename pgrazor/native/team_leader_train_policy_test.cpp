@@ -59,6 +59,7 @@ int main() {
         std::strcmp(default_template_id(11), "11") == 0, "leader template ids");
   check(clamp_target(0) == 1 && clamp_target(500000) == 100000 && clamp_pause_threshold(0) == 1,
         "clamps");
+  check(std::strcmp(kGameBuildLabel, "0.441.2/2026121002") == 0, "build label for guard logs");
   check(std::strcmp(local_error_reason(kLocalNoServiceInstance), "no_service_instance") == 0 &&
         std::strcmp(local_error_reason(kLocalEmptyOpponentId), "empty_opponent_id") == 0 &&
         std::strcmp(local_error_reason(kLocalEmptyRoster), "empty_roster") == 0 &&

@@ -66,8 +66,8 @@ def feed_icon_assets():
     return icons
 
 SDK = Path(os.environ.get('ANDROID_HOME', str(Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Android/Sdk')))
-TOOLS = SDK / 'build-tools' / os.environ.get('PGRAZOR_BUILD_TOOLS', '36.1.0')
-ANDROID = SDK / 'platforms' / os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36.1') / 'android.jar'
+TOOLS = SDK / 'build-tools' / os.environ.get('PGRAZOR_BUILD_TOOLS', '36.0.0')
+ANDROID = SDK / 'platforms' / os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36') / 'android.jar'
 BUILD = ROOT / 'build'
 
 def run(*args):
@@ -120,6 +120,10 @@ def main():
     run('java','-cp',BUILD/'tests','dev.pgrazor.UpdateRulesTest')
     run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/TeamLeaderTrainPolicy.java',ROOT/'test/TeamLeaderTrainPolicyTest.java')
     run('java','-cp',BUILD/'tests','dev.pgrazor.TeamLeaderTrainPolicyTest')
+    run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/UiText.java',ROOT/'test/UiTextTest.java')
+    run('java','-cp',BUILD/'tests','dev.pgrazor.UiTextTest')
+    run('javac','-encoding','UTF-8','-d',BUILD/'tests',ROOT/'src/dev/pgrazor/GblSessionGuard.java',ROOT/'src/dev/pgrazor/GblTeamOptions.java',ROOT/'test/GblSelectionTest.java')
+    run('java','-cp',BUILD/'tests','dev.pgrazor.GblSelectionTest')
     if args.test_only: return
     version = release_version(ROOT)
     # Fresh outputs prevent a failed compiler from silently reusing old classes.

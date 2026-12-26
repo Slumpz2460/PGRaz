@@ -189,11 +189,11 @@ class AxmlTests(unittest.TestCase):
 
     def test_real_apks_and_aapt(self):
         sdk=Path(os.environ.get('ANDROID_HOME',str(Path(os.environ.get('LOCALAPPDATA',''))/'Android/Sdk')))
-        aapt=sdk/'build-tools'/os.environ.get('PGRAZOR_BUILD_TOOLS','36.1.0')/'aapt.exe'
+        aapt=sdk/'build-tools'/os.environ.get('PGRAZOR_BUILD_TOOLS','36.0.0')/'aapt.exe'
         if not aapt.is_file(): self.skipTest('Installed Android aapt unavailable')
         folder=ROOT/'build/axml-tests'
         folder.mkdir(parents=True,exist_ok=True)
-        android=sdk/'platforms'/os.environ.get('PGRAZOR_ANDROID_PLATFORM','android-36.1')/'android.jar'
+        android=sdk/'platforms'/os.environ.get('PGRAZOR_ANDROID_PLATFORM', 'android-36')/'android.jar'
         if not android.is_file(): self.skipTest('Installed Android platform unavailable')
         fixture_apk=folder/'own-manifest-fixture.apk'
         subprocess.run([str(aapt),'package','-f','-M',str(ROOT/'AndroidManifest.xml'),'-I',str(android),'-F',str(fixture_apk)],check=True,capture_output=True)

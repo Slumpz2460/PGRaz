@@ -29,6 +29,7 @@ import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -97,6 +98,13 @@ public final class GblActionBridge {
     };
     private static final String[] LEAGUE_KEYS = {"auto", "great", "ultra", "master", "cup"};
     private static volatile boolean paused;
+    // Overlay polling cache: the HUD refreshes at 10 Hz, so status/matchup JNI reads are
+    // throttled and shared instead of hitting the native engine on every UI frame.
+    private static final Object CACHE_LOCK = new Object();
+    private static String cachedStatusJson = "";
+    private static long cachedStatusAtMs;
+    private static String cachedMatchupJson = "";
+    private static long cachedMatchupAtMs;
 
     private GblActionBridge() {
         if (coords == null || DEFAULT_COORDS == null) return;
@@ -157,6 +165,7 @@ public final class GblActionBridge {
             activeMode = 0;
         }
         paused = false;
+        invalidateNativeCaches();
     }
 
     /** Immediate yield flag from the overlay: drops taps without stopping the session. */
@@ -204,6 +213,19 @@ public final class GblActionBridge {
         synchronized (LOCK) { overlayCollapsed = collapsed; }
         savePrefs(app);
         Log.i(TAG, "Overlay collapsed=" + collapsed);
+    }
+
+    /** Clears any stale collapsed flag in memory and in prefs (battle start/end, relaunch). */
+    public static void clearOverlayCollapsedState() {
+        Application app = Control.application();
+        boolean wasCollapsed;
+        synchronized (LOCK) {
+            wasCollapsed = overlayCollapsed;
+            overlayCollapsed = false;
+        }
+        SharedPreferences p = prefs(app);
+        if (p != null && p.contains("overlay_collapsed")) p.edit().remove("overlay_collapsed").apply();
+        if (wasCollapsed) Log.i(TAG, "Overlay collapsed=false reason=stale_flag_cleared");
     }
 
     public static boolean matchupCardEnabled() {
@@ -325,12 +347,39 @@ public final class GblActionBridge {
         }
     }
 
+    private static void invalidateNativeCaches() {
+        synchronized (CACHE_LOCK) {
+            cachedStatusJson = "";
+            cachedStatusAtMs = 0;
+            cachedMatchupJson = "";
+            cachedMatchupAtMs = 0;
+        }
+    }
+
+    /** Throttled native batch status JSON, shared by the HUD score/league reads. */
+    private static String statusJsonCached(long ttlMs) {
+        ensureRegistered();
+        long now = System.currentTimeMillis();
+        synchronized (CACHE_LOCK) {
+            if (cachedStatusAtMs != 0 && now - cachedStatusAtMs < ttlMs) return cachedStatusJson;
+        }
+        String text = "";
+        try {
+            String raw = nativeGetGblStatusJson();
+            if (raw != null) text = raw;
+        } catch (Throwable ignored) { }
+        synchronized (CACHE_LOCK) {
+            cachedStatusJson = text;
+            cachedStatusAtMs = now;
+        }
+        return text;
+    }
+
     /** Detected active leagues and rules from the live league panel, for HUD/status text. */
     public static String leagueSummary() {
-        ensureRegistered();
         try {
-            String text = nativeGetGblStatusJson();
-            if (text != null) {
+            String text = statusJsonCached(800L);
+            if (!text.isEmpty()) {
                 JSONObject o = new JSONObject(text);
                 return o.optString("leagueSummary", "");
             }
@@ -347,9 +396,23 @@ public final class GblActionBridge {
         } catch (Throwable ignored) { return ""; }
     }
 
+    /** Matchup JSON shared between combat suppression and the card at a 400 ms cadence. */
+    public static String cachedMatchupJson() {
+        long now = System.currentTimeMillis();
+        synchronized (CACHE_LOCK) {
+            if (cachedMatchupAtMs != 0 && now - cachedMatchupAtMs < 400L) return cachedMatchupJson;
+        }
+        String text = matchupJson();
+        synchronized (CACHE_LOCK) {
+            cachedMatchupJson = text;
+            cachedMatchupAtMs = now;
+        }
+        return text;
+    }
+
     /** True while the native engine reports a live battle gate (used for auto-collapse). */
     public static boolean inBattle() {
-        String text = matchupJson();
+        String text = cachedMatchupJson();
         if (text.isEmpty()) return false;
         try {
             JSONObject o = new JSONObject(text);
@@ -357,17 +420,80 @@ public final class GblActionBridge {
         } catch (Throwable ignored) { return false; }
     }
 
+    /** True when the active Pokemon has enough energy for a charged move (full charge). */
+    public static boolean chargedReady() {
+        String text = cachedMatchupJson();
+        if (text.isEmpty()) return false;
+        try {
+            JSONObject o = new JSONObject(text);
+            if (o.optInt("valid", 0) == 0 || o.optInt("inBattle", 0) == 0) return false;
+            JSONObject active = o.optJSONObject("active");
+            if (active == null) return false;
+            int energy = active.optInt("energy", -1);
+            int c0 = 0, c1 = 0;
+            JSONArray charged = active.optJSONArray("charged");
+            if (charged != null) {
+                JSONObject m0 = charged.optJSONObject(0);
+                if (m0 != null) c0 = m0.optInt("energy", 0);
+                JSONObject m1 = charged.optJSONObject(1);
+                if (m1 != null) c1 = m1.optInt("energy", 0);
+            }
+            return GblSessionGuard.chargedReady(energy, c0, c1);
+        } catch (Throwable ignored) { return false; }
+    }
+
     /** Session wins/losses from the native batch status. Returns {wins, losses}. */
     public static int[] winsLosses() {
-        ensureRegistered();
         try {
-            String text = nativeGetGblStatusJson();
-            if (text != null) {
+            String text = statusJsonCached(800L);
+            if (!text.isEmpty()) {
                 JSONObject o = new JSONObject(text);
                 return new int[]{Math.max(0, o.optInt("wins", 0)), Math.max(0, o.optInt("losses", 0))};
             }
         } catch (Throwable ignored) { }
         return new int[]{0, 0};
+    }
+
+    /**
+     * Clears a stale Java session token when the native batch session is inactive or its
+     * token no longer matches. Called by the HUD/tick so runs never sit on Autodetecting...
+     * or 0/0 after a native stop/restart. Returns true when a stale session was cleared.
+     */
+    public static boolean syncNativeStatus() {
+        ensureRegistered();
+        String text;
+        synchronized (CACHE_LOCK) {
+            // Read native status directly so a stale token is detected immediately.
+            cachedStatusAtMs = 0;
+        }
+        text = statusJsonCached(0L);
+        if (text.isEmpty()) return false;
+        try {
+            JSONObject o = new JSONObject(text);
+            boolean active = o.optBoolean("active", false);
+            long nativeToken = o.optLong("sessionToken", o.optLong("token", 0L));
+            long staleToken = 0;
+            int staleMode = 0, day = 0, set = 0;
+            String reason = null;
+            synchronized (LOCK) {
+                reason = GblSessionGuard.staleReason(active, nativeToken, activeToken);
+                if (reason != null) {
+                    staleToken = activeToken;
+                    staleMode = activeMode;
+                    day = selectedDay;
+                    set = selectedSet;
+                    activeToken = 0;
+                    activeMode = 0;
+                }
+            }
+            if (staleToken != 0) {
+                paused = false;
+                logEntry("Stop", staleMode, day, set, staleToken, reason);
+                invalidateNativeCaches();
+                return true;
+            }
+        } catch (Throwable ignored) { }
+        return false;
     }
 
     /** Starts a session from the current persisted settings; used by the dialog and overlay. */
@@ -407,13 +533,9 @@ public final class GblActionBridge {
         String account = AccountProfiles.currentId();
         if (account == null || account.isEmpty()) account = "local";
         String dayKey = String.valueOf(BatchShowcasePolicy.dayKey(System.currentTimeMillis(), TimeZone.getDefault()));
-        String options = "{\"shield\":" + (shield ? 1 : 0)
-            + ",\"day6_set5_wins\":" + (custom ? customWins : 0)
-            + ",\"day6_set5_losses\":" + (custom ? 5 - customWins : 5)
-            + ",\"league\":\"" + LEAGUE_KEYS[accountLeagueTab] + "\""
-            + ",\"team_slot\":" + accountTeamSlot
-            + ",\"team_name\":\"" + jsonEscape(accountTeamName) + "\""
-            + ",\"auto_team\":" + (accountAutoTeam ? 1 : 0) + "}";
+        // Options are built directly from the UI/prefs values (no hardcoded overrides).
+        String options = GblTeamOptions.buildOptions(shield, custom, customWins, accountLeagueTab,
+            accountTeamSlot, accountTeamName, accountAutoTeam);
         // Fresh Settings start: always allocate a new token and drop any stale local session
         // state before calling native, so a previous battle/session token cannot be reused.
         final long token = freshToken();
@@ -437,6 +559,7 @@ public final class GblActionBridge {
         } else {
             logEntry("Start", mode, day, set, token, "native_start_rejected");
         }
+        invalidateNativeCaches();
         return ok;
     }
 
@@ -452,6 +575,7 @@ public final class GblActionBridge {
         }
         synchronized (LOCK) { activeToken = 0; activeMode = 0; }
         paused = false;
+        invalidateNativeCaches();
     }
 
     /** Called by the JNI trampoline after its token check. Never blocks the Unity thread. */
@@ -633,6 +757,7 @@ public final class GblActionBridge {
         if (prefsLoaded && account.equals(prefsAccount)) return;
         SharedPreferences p = prefs(context);
         if (p == null) return;
+        final boolean firstLoad = !prefsLoaded;
         synchronized (LOCK) {
             selectedMode = clampMode(p.getInt("mode", MODE_SCHEDULED));
             selectedDay = clamp(p.getInt("day", 1), 1, 6);
@@ -641,7 +766,9 @@ public final class GblActionBridge {
             customDay6Set5 = p.getBoolean("customDay6Set5", false);
             day6Set5Wins = clamp(p.getInt("day6Set5Wins", 0), 0, 5);
             overlayEnabled = p.getBoolean("overlay_enabled", true);
-            overlayCollapsed = p.getBoolean("overlay_collapsed", false);
+            // App relaunch starts expanded: a collapsed flag persisted by a previous process
+            // is stale and must not strand the overlay as a compact bar/chip.
+            overlayCollapsed = firstLoad ? false : p.getBoolean("overlay_collapsed", false);
             matchupCardEnabled = p.getBoolean("matchup_card_enabled", true);
             // Per-account league tab and team prefs; legacy keys remain the defaults.
             leagueTab = clamp(p.getInt("league_" + account, p.getInt("league", 0)), 0, LEAGUE_TABS.length - 1);
@@ -652,6 +779,7 @@ public final class GblActionBridge {
             autoTeam = p.getBoolean("autoTeam_" + account, p.getBoolean("autoTeam", true));
             prefsAccount = account;
         }
+        if (firstLoad && p.contains("overlay_collapsed")) p.edit().remove("overlay_collapsed").apply();
         prefsLoaded = true;
     }
 
@@ -998,26 +1126,7 @@ public final class GblActionBridge {
     }
 
     private static void refreshNativeStatus() {
-        ensureRegistered();
-        try {
-            String text = nativeGetGblStatusJson();
-            if (text == null) return;
-            JSONObject object = new JSONObject(text);
-            boolean active = object.optBoolean("active", false);
-            long staleToken = 0;
-            int staleMode = 0, day = 0, set = 0;
-            synchronized (LOCK) {
-                if (!active && activeToken != 0) {
-                    staleToken = activeToken;
-                    staleMode = activeMode;
-                    day = selectedDay;
-                    set = selectedSet;
-                    activeToken = 0;
-                    activeMode = 0;
-                }
-            }
-            if (staleToken != 0) logEntry("Stop", staleMode, day, set, staleToken, "native_status_inactive");
-        } catch (Throwable ignored) { }
+        syncNativeStatus();
     }
 
     private static String statusText() {
@@ -1035,6 +1144,7 @@ public final class GblActionBridge {
                 int lossCap = o.optInt("lossCap", schedule(day, set, customDay6Set5, day6Set5Wins)[3]);
                 int completed = o.optInt("completedSets", 0);
                 String phase = o.optString("phase", running() ? "running" : "idle");
+                if (!running() && "running".equals(phase)) phase = "idle";
                 String message = o.optString("message", "");
                 String leagues = o.optString("leagueSummary", "");
                 StringBuilder sb = new StringBuilder();
@@ -1054,7 +1164,7 @@ public final class GblActionBridge {
             String base = String.format(Locale.US, "%s  |  %s selected  |  Day %d Set %d  |  Tab: %s  |  Team: %s",
                 running() ? "Running" : "Idle", modeName(selectedMode), selectedDay, selectedSet,
                 LEAGUE_TABS[clamp(leagueTab, 0, LEAGUE_TABS.length - 1)],
-                autoTeam ? "auto-pick" : "current");
+                GblTeamOptions.teamPinned(autoTeam, teamSlot, teamName) ? "current" : "auto-pick");
             if (running() && activeToken > 0) base += "  |  Session token: " + activeToken;
             return base;
         }

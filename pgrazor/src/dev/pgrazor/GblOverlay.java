@@ -17,8 +17,10 @@ import android.util.DisplayMetrics;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowMetrics;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.InputStream;
@@ -117,6 +119,11 @@ final class GblOverlay extends LinearLayout {
     private boolean battleWasActive;
     private boolean manualExpandThisBattle;
     private long lastMatchupPollMs;
+    // Modular container binding: the expanded card and compact chip reuse the root, and a
+    // later layout change only needs to supply a different host/layout params via bindHost.
+    private ViewGroup hostLayer;
+    private int hostLeftMargin;
+    private int hostTopMargin;
 
     GblOverlay(Activity activity) {
         super(activity);
@@ -320,18 +327,69 @@ final class GblOverlay extends LinearLayout {
     }
 
     /** Applies the collapsed/expanded layout, tight root width and themed chrome. */
+    /**
+     * Binds the overlay to its host container with modular margins/layout params. A later
+     * layout redesign can re-host the same view without touching combat/state hooks.
+     */
+    void bindHost(ViewGroup host, FrameLayout.LayoutParams initial, int leftMarginPx, int topMarginPx) {
+        hostLayer = host;
+        hostLeftMargin = Math.max(0, leftMarginPx);
+        hostTopMargin = Math.max(0, topMarginPx);
+        if (initial != null && getLayoutParams() != initial) setLayoutParams(initial);
+    }
+
+    private FrameLayout.LayoutParams hostLayoutParams() {
+        ViewGroup.LayoutParams current = getLayoutParams();
+        FrameLayout.LayoutParams lp;
+        if (current instanceof FrameLayout.LayoutParams) {
+            lp = (FrameLayout.LayoutParams) current;
+        } else {
+            lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+            lp.leftMargin = hostLeftMargin;
+            lp.topMargin = hostTopMargin;
+        }
+        lp.width = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
+        lp.height = -2;
+        return lp;
+    }
+
+    /** Re-attaches a detached/mis-parented overlay once; never adds duplicate children. */
+    void ensureAttached() {
+        if (hostLayer == null) return;
+        ViewGroup parent = getParent() instanceof ViewGroup ? (ViewGroup) getParent() : null;
+        if (parent == hostLayer && hostLayer.indexOfChild(this) >= 0) return;
+        if (parent != null && parent != hostLayer) parent.removeView(this);
+        if (hostLayer.indexOfChild(this) < 0) hostLayer.addView(this, hostLayoutParams());
+    }
+
     private void applyCollapsedState() {
-        title.setVisibility(collapsed ? View.GONE : View.VISIBLE);
-        bodyContainer.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        // Decouple the expanded card (header + body) from the compact chip: collapsing hides
+        // the entire expanded chrome, including the header, so no grey bar can remain under
+        // the battle banner. Only the self-styled compact chip is shown.
+        int expandedVisibility = collapsed ? View.GONE : View.VISIBLE;
+        if (header.getVisibility() != expandedVisibility) header.setVisibility(expandedVisibility);
+        if (title.getVisibility() != (collapsed ? View.GONE : View.VISIBLE))
+            title.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        if (bodyContainer.getVisibility() != expandedVisibility)
+            bodyContainer.setVisibility(expandedVisibility);
         collapsedChip.setVisibility(collapsed ? View.VISIBLE : View.GONE);
         collapseToggle.setText(collapsed ? "v" : "-");
         collapseToggle.setContentDescription(collapsed ? "Expand GBL overlay" : "Collapse GBL overlay");
-        android.view.ViewGroup.LayoutParams lp = getLayoutParams();
-        if (lp instanceof android.widget.FrameLayout.LayoutParams) {
+        if (hostLayer != null) {
+            ensureAttached();
             int wantWidth = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
-            if (lp.width != wantWidth) {
-                lp.width = wantWidth;
-                setLayoutParams(lp);
+            ViewGroup.LayoutParams cur = getLayoutParams();
+            if (!(cur instanceof FrameLayout.LayoutParams) || cur.width != wantWidth || cur.height != -2) {
+                setLayoutParams(hostLayoutParams());
+            }
+        } else {
+            ViewGroup.LayoutParams lp = getLayoutParams();
+            if (lp instanceof FrameLayout.LayoutParams) {
+                int wantWidth = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
+                if (lp.width != wantWidth) {
+                    lp.width = wantWidth;
+                    setLayoutParams(lp);
+                }
             }
         }
         applyTheme();
@@ -343,12 +401,17 @@ final class GblOverlay extends LinearLayout {
         if (!scoreText.contentEquals(score.getText())) score.setText(scoreText);
         String chipText = String.format(Locale.US, "W %d · L %d", winsLosses[0], winsLosses[1]);
         if (!chipText.contentEquals(collapsedChip.getText())) collapsedChip.setText(chipText);
-        String leagueText = GblActionBridge.leagueSummary();
-        String tabText = GblActionBridge.leagueTabLabel();
-        if (!tabText.isEmpty()) {
-            leagueText = "Tab: " + tabText + (leagueText.isEmpty() ? "" : " · " + leagueText);
+        // Decoupled polling: during a full-charge / charged-move window only the cached score
+        // and card update; league discovery polling is paused for that combat window.
+        boolean charged = GblActionBridge.chargedReady();
+        if (!charged) {
+            String leagueText = GblActionBridge.leagueSummary();
+            String tabText = GblActionBridge.leagueTabLabel();
+            if (!tabText.isEmpty()) {
+                leagueText = "Tab: " + tabText + (leagueText.isEmpty() ? "" : " · " + leagueText);
+            }
+            if (!leagueText.contentEquals(leagues.getText())) leagues.setText(leagueText);
         }
-        if (!leagueText.contentEquals(leagues.getText())) leagues.setText(leagueText);
 
         boolean running = GblActionBridge.running();
         boolean paused = GblActionBridge.paused();
@@ -378,15 +441,33 @@ final class GblOverlay extends LinearLayout {
         int wanted = show ? View.VISIBLE : View.GONE;
         if (getVisibility() != wanted) setVisibility(wanted);
         if (!show) {
+            // Session stopped/hidden: clear stale collapsed flags and restore the expanded
+            // card for the next start. Clear only once per transition.
+            boolean hadStale = collapsed || manualExpandThisBattle || battleWasActive;
             battleWasActive = false;
             manualExpandThisBattle = false;
+            if (hadStale) {
+                collapsed = false;
+                applyCollapsedState();
+                applyDetailsState();
+                GblActionBridge.clearOverlayCollapsedState();
+            }
             return;
         }
+        ensureAttached();
         // Auto-collapse once when entering a live battle gate; a manual expand during the
         // same battle is never overridden until the battle ends.
         boolean battle = GblActionBridge.inBattle();
-        if (battle && !battleWasActive && !manualExpandThisBattle && !collapsed) {
-            setCollapsedState(true, false);
+        if (battle && !battleWasActive) {
+            // Clear any stale persisted flag at battle start, then auto-collapse in memory.
+            GblActionBridge.clearOverlayCollapsedState();
+            if (!manualExpandThisBattle && !collapsed) setCollapsedState(true, false);
+        }
+        if (!battle && battleWasActive) {
+            // Battle ended: clear the collapsed flag and restore the expanded card.
+            manualExpandThisBattle = false;
+            if (collapsed) setCollapsedState(false, false);
+            GblActionBridge.clearOverlayCollapsedState();
         }
         if (!battle) manualExpandThisBattle = false;
         battleWasActive = battle;
@@ -405,7 +486,7 @@ final class GblOverlay extends LinearLayout {
             return;
         }
         lastMatchupPollMs = now;
-        boolean shown = matchupCard.update(GblActionBridge.matchupJson());
+        boolean shown = matchupCard.update(GblActionBridge.cachedMatchupJson());
         matchupCard.setVisibility(shown ? View.VISIBLE : View.GONE);
     }
 
@@ -428,14 +509,21 @@ final class GblOverlay extends LinearLayout {
     }
 
     void applyTheme() {
-        setBackground(SettingsUi.shape(activity, Theme.surface(), 12, Theme.border()));
-        int padH = SettingsUi.dp(activity, collapsed ? 6 : 7);
-        int padTop = SettingsUi.dp(activity, collapsed ? 3 : 5);
-        int padBottom = SettingsUi.dp(activity, collapsed ? 4 : 6);
-        // Expanded HUD: reserve the top-left corner used by the floating R launcher so the
-        // badge never covers "GBL W/L", win/loss counts, "-" or the close button.
-        int badgeClear = collapsed ? 0 : SettingsUi.dp(activity, 46);
-        setPadding(padH + badgeClear, padTop + badgeClear, padH, padBottom);
+        // Collapsed: no root card background/padding at all; only the compact chip draws chrome,
+        // so no leftover grey bar can remain under the battle banner.
+        if (collapsed) {
+            setBackground(null);
+            setPadding(0, 0, 0, 0);
+        } else {
+            setBackground(SettingsUi.shape(activity, Theme.surface(), 12, Theme.border()));
+            int padH = SettingsUi.dp(activity, 7);
+            int padTop = SettingsUi.dp(activity, 5);
+            int padBottom = SettingsUi.dp(activity, 6);
+            // Expanded HUD: reserve the top-left corner used by the floating R launcher so the
+            // badge never covers "GBL W/L", win/loss counts, "-" or the close button.
+            int badgeClear = SettingsUi.dp(activity, 46);
+            setPadding(padH + badgeClear, padTop + badgeClear, padH, padBottom);
+        }
         title.setTextColor(Theme.accent());
         close.setTextColor(Theme.muted());
         close.setBackground(SettingsUi.pressable(activity));
