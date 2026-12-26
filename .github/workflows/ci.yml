@@ -33,6 +33,8 @@ jobs:
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "sources;android-36"
       - name: Verify Smart Battle Gen scope locks
         run: python -B tools/verify_scope_lock.py
+      - name: Verify map-icons asset preservation and UI shell contracts
+        run: python -B -m unittest discover -s pgrazor/test -p test_ui_assets_guard.py
       - name: Prepare pinned DEX test dependencies
         run: python -c "import sys; sys.path.insert(0, 'pgrazor'); import dex_bridges; dex_bridges.dependencies(download=True)"
       - run: python -B tools/check.py
@@ -54,3 +56,21 @@ jobs:
           path: dist/PGRazor-source-tools.zip
           if-no-files-found: error
           retention-days: 14
+  native-host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Compile and run host native policy/GBL/Smart Battle tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/native-host-tests
+          for t in battle_tactics_test battle_counter_test gbl_combat_policy_test gbl_policy_test team_leader_train_policy_test; do
+            g++ -std=c++17 -O2 -Wall -Wextra -I pgrazor/native "pgrazor/native/${t}.cpp" -ldl -o "build/native-host-tests/${t}"
+            "build/native-host-tests/${t}"
+          done
+          g++ -std=c++17 -O2 -Wall -Wextra -I pgrazor/native -fexceptions -pthread pgrazor/native/gbl_autopvp_test.cpp -ldl -o build/native-host-tests/gbl_autopvp_test
+          build/native-host-tests/gbl_autopvp_test
+          g++ -std=c++17 -O2 -Wall -Wextra -I pgrazor/native pgrazor/native/smart_battle_gen_test.cpp -pthread -lm -o build/native-host-tests/smart_battle_gen_test
+          build/native-host-tests/smart_battle_gen_test

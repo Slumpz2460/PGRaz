@@ -69,6 +69,12 @@ int main() {
   check(is_raw_template_id("9") && is_raw_template_id("10") && is_raw_template_id("11") &&
         !is_raw_template_id("CharacterBlanche") && !is_raw_template_id(nullptr),
         "raw leader enum is not an opponentId");
+  check(is_capture_pending(kLocalNullMethodInfo) && !is_capture_pending(kLocalPromiseNull),
+        "null_method_info is capture-pending, not a permanent build dead-end");
+  check(std::strcmp(local_error_recovery(kLocalNullMethodInfo),
+                    "open_team_leader_battle_once_or_retry") == 0 &&
+        std::strcmp(local_error_recovery(kLocalPromiseNull), "") == 0,
+        "capture-pending recovery hint");
 
   if (failures) {
     std::printf("team_leader_train_policy_test: %d failure(s)\n", failures);

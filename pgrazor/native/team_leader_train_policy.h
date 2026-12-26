@@ -45,10 +45,16 @@ constexpr const char *local_error_reason(int code) noexcept {
     case kLocalEmptyOpponentId: return "empty_opponent_id";
     case kLocalEmptyRoster: return "empty_roster";
     case kLocalPromiseNull: return "promise_null";
-    // Missing RPC MethodInfo cannot be fixed by retrying in this build: surface as
-    // unsupported and fall back to the standard/manual Team Leader battle.
+    // Missing RPC MethodInfo is a capture-pending guard: preserve captured roots and
+    // allow retry after the live VNext/legacy service is observed once.
     default: return "";
   }
+}
+
+inline bool is_capture_pending(int code) noexcept { return code == kLocalNullMethodInfo; }
+
+inline const char *local_error_recovery(int code) noexcept {
+  return code == kLocalNullMethodInfo ? "open_team_leader_battle_once_or_retry" : "";
 }
 
 enum Outcome { kOutcomeSuccess = 0, kOutcomeTransient = 1, kOutcomeHardStop = 2 };

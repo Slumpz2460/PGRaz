@@ -218,8 +218,8 @@ public final class TeamLeaderTrain {
                                         + " reason=" + errorText + " local_error=" + localError
                                         + " caller=" + caller + " key=" + key + " build=" + build;
                             }
-                            if (session.unsupported) {
-                                unsupportedLine = session.unsupportedLogLine();
+                            if (localError != 0 && TeamLeaderTrainPolicy.REASON_NULL_METHOD_INFO.equals(errorText)) {
+                                unsupportedLine = session.capturePendingLogLine();
                             }
                         }
                     }
@@ -255,9 +255,7 @@ public final class TeamLeaderTrain {
         if (guardLine != null) Log.i(TAG, guardLine);
         if (unsupportedLine != null) {
             Log.i(TAG, unsupportedLine);
-            // Native side already tore down its roots; clear any queued round so the retry path
-            // starts clean after the capture/build state changes.
-            stopNative();
+            // Capture-pending keeps the native service roots alive for the next Start retry.
         }
         if (logLine != null) Log.i(TAG, logLine);
     }

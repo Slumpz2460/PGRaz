@@ -13,12 +13,12 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -51,9 +51,17 @@ public final class TeamLeaderTrainDialog {
         body.addView(description);
 
         final boolean[] updating = {true};
-        final CheckBox enable = new CheckBox(ui);
-        enable.setText("Enable Team Leader VNext Training");
-        enable.setGravity(Gravity.START);
+        LinearLayout enableRow = new LinearLayout(ui);
+        enableRow.setOrientation(LinearLayout.HORIZONTAL);
+        enableRow.setGravity(Gravity.CENTER_VERTICAL);
+        enableRow.setMinimumHeight(Theme.dp(ui, 48));
+        TextView enableLabel = label(ui, "Enable Team Leader VNext Training");
+        enableLabel.setSingleLine(false);
+        enableLabel.setMaxLines(2);
+        enableLabel.setEllipsize(null);
+        enableRow.addView(enableLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final Switch enable = new Switch(ui);
+        enable.setContentDescription("Enable Team Leader VNext Training");
         enable.setChecked(TeamLeaderTrain.enabled());
         enable.setOnCheckedChangeListener((button, on) -> {
             if (updating[0]) return;
@@ -66,7 +74,8 @@ public final class TeamLeaderTrainDialog {
                 Toast.makeText(activity, "Team Leader training enabled", Toast.LENGTH_SHORT).show();
             }
         });
-        body.addView(enable);
+        enableRow.addView(enable, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        body.addView(enableRow);
 
         final EditText targetInput = numberInput(ui);
         targetInput.setText(String.valueOf(TeamLeaderTrain.target()));
@@ -268,8 +277,8 @@ public final class TeamLeaderTrainDialog {
             return "Missing: empty_roster. No Team Leader start request with a roster was observed yet.";
         }
         if (TeamLeaderTrainPolicy.REASON_NULL_METHOD_INFO.equals(reason)) {
-            return UiText.t(UiText.KEY_TEAM_LEADER_UNSUPPORTED_NULL_METHOD_INFO) + " "
-                    + UiText.t(UiText.KEY_TEAM_LEADER_MANUAL_FALLBACK);
+            return "Capture pending: null_method_info. Open a Team Leader battle once so the "
+                    + "0.441.2 VNext or legacy RPC MethodInfo is captured, then press Start again.";
         }
         if (TeamLeaderTrainPolicy.REASON_PROMISE_NULL.equals(reason)) {
             return "Missing: promise_null. The RPC call returned a null promise.";

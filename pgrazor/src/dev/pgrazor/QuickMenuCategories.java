@@ -3,23 +3,26 @@ package dev.pgrazor;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Stable groups for the quick menu; entry IDs are the append-only positions in QuickMenu.CUSTOMIZABLE. */
+/**
+ * Collapsible sections for the R quick menu. Entry IDs are the append-only positions in
+ * QuickMenu.CUSTOMIZABLE; saved entry order, visibility bits and every feature setting are unchanged.
+ */
 final class QuickMenuCategories {
-    static final int EXPLORE = 0, MOVEMENT = 1, AUTOMATION = 2, ACCOUNT_DISPLAY = 3, COUNT = 4;
-    static final String[] LABELS = {"Explore", "Movement", "Automation", "Account & display"};
+    static final int MOVEMENT = 0, CATCH_GIFTS = 1, OVERLAY = 2, SYSTEM = 3, COUNT = 4;
+    static final String[] LABELS = {"Movement", "Catch & Gifts", "Overlay", "System"};
 
     private QuickMenuCategories() {}
 
     static int categoryFor(int id) {
         switch (id) {
-            case 0: case 3: case 4: case 5: case 6: case 9:
-                return EXPLORE;
-            case 1: case 2: case 7: case 14:
+            case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 14:
                 return MOVEMENT;
-            case 10: case 11: case 13: case 15: case 16: case 17:
-                return AUTOMATION;
-            case 8: case 12: case 18: case 19: case 20:
-                return ACCOUNT_DISPLAY;
+            case 13: case 15: case 16: case 17:
+                return CATCH_GIFTS;
+            case 9: case 10: case 11: case 12: case 18: case 19:
+                return OVERLAY;
+            case 8: case 20:
+                return SYSTEM;
             default:
                 throw new IllegalArgumentException("Unknown quick-menu entry: " + id);
         }
@@ -36,7 +39,7 @@ final class QuickMenuCategories {
                 groups.get(categoryFor(id)).add(id);
             }
         }
-        groups.get(ACCOUNT_DISPLAY).add(settingsId);
+        groups.get(SYSTEM).add(settingsId);
         return groups;
     }
 }

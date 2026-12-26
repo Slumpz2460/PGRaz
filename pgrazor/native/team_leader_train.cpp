@@ -75,6 +75,8 @@ struct RoundResult {
   int32_t backoff_ms;
   char npc[kNpcCap];
   char error[kErrorCap];
+  char dispatch[40];
+  char recovery[80];
   uint64_t started_ms;
   uint64_t finished_ms;
 };
@@ -528,21 +530,29 @@ void *try_class(const char *ns, const char *name) noexcept {
 void *find_method(const PgrBootBinding &b, void *klass, const char *name, int argc,
                   uint64_t rva_value) noexcept {
   if (!klass) return nullptr;
-  if (b.meta.class_get_method_from_name) {
+  if (b.meta.class_get_method_from_name && name) {
     auto lookup = reinterpret_cast<void *(*)(void *, const char *, int)>(b.meta.class_get_method_from_name);
     void *method = lookup(klass, name, argc);
     if (method) return method;
   }
-  if (!b.meta.class_get_methods || !b.meta.method_get_param_count || !b.meta.method_get_name) return nullptr;
+  // Null-safe metadata scan. Some 0.441.2 builds expose class_get_methods but omit
+  // method_get_name; the RVA scan must still run rather than dead-ending on null_method_info.
+  if (!b.meta.class_get_methods || !b.meta.method_get_param_count) return nullptr;
   auto get_methods = reinterpret_cast<void *(*)(void *, void **)>(b.meta.class_get_methods);
   auto param_count = reinterpret_cast<uint32_t (*)(void *)>(b.meta.method_get_param_count);
-  auto get_name = reinterpret_cast<const char *(*)(void *)>(b.meta.method_get_name);
-  auto debug_info = reinterpret_cast<bool (*)(void *, void *)>(b.meta.debug_get_method_info);
+  auto get_name = b.meta.method_get_name
+      ? reinterpret_cast<const char *(*)(void *)>(b.meta.method_get_name) : nullptr;
+  auto debug_info = b.meta.debug_get_method_info
+      ? reinterpret_cast<bool (*)(void *, void *)>(b.meta.debug_get_method_info) : nullptr;
   void *iter = nullptr;
-  while (void *candidate = get_methods(klass, &iter)) {
+  for (int scanned = 0; scanned < 512; ++scanned) {
+    void *candidate = get_methods(klass, &iter);
+    if (!candidate) break;
     if (param_count(candidate) != static_cast<uint32_t>(argc)) continue;
-    const char *candidate_name = get_name(candidate);
-    if (name && candidate_name && std::strcmp(candidate_name, name) == 0) return candidate;
+    if (get_name && name) {
+      const char *candidate_name = get_name(candidate);
+      if (candidate_name && std::strcmp(candidate_name, name) == 0) return candidate;
+    }
     if (rva_value && debug_info && b.module_base) {
       uintptr_t info[4] = {0, 0, 0, 0};
       if (debug_info(candidate, info) &&
@@ -550,6 +560,18 @@ void *find_method(const PgrBootBinding &b, void *klass, const char *name, int ar
         return candidate;
       }
     }
+  }
+  return nullptr;
+}
+
+// Legacy Team Leader/npc battle entry names kept as a fallback when the 0.441.2
+// VNext Open method is unavailable or not yet named by the metadata scan.
+void *find_legacy_open(const PgrBootBinding &b, void *klass) noexcept {
+  static const char *const names[] = {
+      "OpenNpcBattle", "StartNpcBattle", "StartTeamLeaderBattle", "OpenTeamLeaderBattle"};
+  for (const char *name : names) {
+    void *method = find_method(b, klass, name, 1, 0);
+    if (method) return method;
   }
   return nullptr;
 }
@@ -627,7 +649,8 @@ void *find_rpc_field(const PgrBootBinding &b, void *business) noexcept {
     if (!name) continue;
     if (std::strstr(name, "CombatChallengeRpcService") != nullptr ||
         find_method(b, child_class, "OpenTeamLeaderVNextCombatSession", 1,
-                    rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession)) {
+                    rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession) ||
+        find_legacy_open(b, child_class)) {
       return child;
     }
   }
@@ -718,6 +741,7 @@ void *build_proto(const PgrBootBinding &b, void *klass, const char *npc, size_t 
 bool read_result_code(const PgrBootBinding &b, void *out_proto, size_t offset, int *code) noexcept {
   if (code) *code = -1;
   if (!out_proto || !code) return false;
+  if (offset < 0x10 || offset > 0x1000) return false;
   void *klass = class_of(b, out_proto);
   if (!klass) return false;
   void *field = field_from_name(b, klass, "Result");
@@ -755,8 +779,10 @@ struct OwnerState {
   void *biz_obj = nullptr;
   void *biz_class = nullptr;
   void *m_open = nullptr;
+  void *m_open_legacy = nullptr;
   void *m_complete = nullptr;
   void *m_npc_complete = nullptr;
+  bool legacy_open_used = false;
   void *cls_start = nullptr;
   void *cls_complete = nullptr;
   bool p_fields_ready = false;
@@ -783,6 +809,18 @@ struct OwnerState {
 
 OwnerState g_state;
 
+const char *dispatch_label(const OwnerState &s) noexcept {
+  if (s.legacy_open_used) return s.fallback_complete ? "legacy_open+legacy_complete" : "legacy_open+vnext_complete";
+  if (s.fallback_complete) return "vnext_open+legacy_complete";
+  if (s.m_open && s.m_complete) return "vnext";
+  if (s.m_open && s.m_npc_complete) return "vnext_open+legacy_complete_ready";
+  if (s.m_open) return "vnext_open_only";
+  if (s.m_open_legacy && s.m_npc_complete) return "legacy_open+legacy_complete_ready";
+  if (s.m_open_legacy) return "legacy_open_only";
+  if (s.m_npc_complete) return "legacy_complete_only";
+  return "unresolved";
+}
+
 void publish_result(OwnerState &s, int start_result, int complete_result, int local_error,
                     const char *error) noexcept {
   if (s.h_promise) {
@@ -806,6 +844,8 @@ void publish_result(OwnerState &s, int start_result, int complete_result, int lo
   result.backoff_ms = s.backoff_ms;
   copy_text(result.npc, sizeof(result.npc), s.npc);
   copy_text(result.error, sizeof(result.error), error ? error : "");
+  copy_text(result.dispatch, sizeof(result.dispatch), dispatch_label(s));
+  copy_text(result.recovery, sizeof(result.recovery), pgr_team_leader::local_error_recovery(local_error));
   result.started_ms = s.started_ms;
   result.finished_ms = clock_ms();
   {
@@ -814,8 +854,10 @@ void publish_result(OwnerState &s, int start_result, int complete_result, int lo
   }
   g_busy.store(false);
   if (local_error != kLocalOk && __android_log_print) {
-    __android_log_print(4, kTag, "op=NpcTrainError NpcTemplateId=%s local_error=%d error=%s",
-                        s.npc, local_error, error ? error : "");
+    __android_log_print(4, kTag,
+                        "op=NpcTrainError NpcTemplateId=%s local_error=%d error=%s dispatch=%s recovery=%s build=%s",
+                        s.npc, local_error, error ? error : "", result.dispatch, result.recovery,
+                        pgr_team_leader::kGameBuildLabel);
   }
 }
 
@@ -845,7 +887,9 @@ void teardown_round(OwnerState &s) noexcept {
   s.rpc_obj = nullptr;
   s.rpc_class = nullptr;
   s.m_open = nullptr;
+  s.m_open_legacy = nullptr;
   s.m_complete = nullptr;
+  s.legacy_open_used = false;
   s.biz_obj = nullptr;
   s.biz_class = nullptr;
   s.m_npc_complete = nullptr;
@@ -869,24 +913,25 @@ void teardown_round(OwnerState &s) noexcept {
 void publish_guard_failure(OwnerState &s, int start_result, int local_error,
                            const char *reason, const char *caller = "tick",
                            const char *key = "") noexcept {
-  const bool unsupported = local_error == kLocalNullMethodInfo;
+  const bool capture_pending = pgr_team_leader::is_capture_pending(local_error);
   if (__android_log_print) {
     __android_log_print(4, kTag,
-                        "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s",
+                        "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s dispatch=%s",
                         s.npc, reason ? reason : "", local_error,
                         caller ? caller : "unknown", key && key[0] ? key : "unknown",
-                        pgr_team_leader::kGameBuildLabel);
-    if (unsupported) {
+                        pgr_team_leader::kGameBuildLabel, dispatch_label(s));
+    if (capture_pending) {
       __android_log_print(4, kTag,
-                          "op=NpcTrainUnsupported NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s status=unsupported_in_this_pgrazer_build fallback=standard_or_manual_leader_battle",
+                          "op=NpcTrainCapturePending NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s status=capture_pending recovery=open_team_leader_battle_once_or_retry dispatch=%s",
                           s.npc, reason ? reason : "", local_error,
                           caller ? caller : "unknown", key && key[0] ? key : "unknown",
-                          pgr_team_leader::kGameBuildLabel);
+                          pgr_team_leader::kGameBuildLabel, dispatch_label(s));
     }
   }
-  // Missing MethodInfo is unsupported in this build: tear down captured roots/pointers so
-  // stale references cannot linger, then report a clean unsupported result for fallback.
-  if (unsupported) teardown_round(s);
+  // Keep the captured RPC service/method roots for null_method_info. Tearing them down here
+  // caused every retry to lose the live capture; preserving them lets the next round adopt
+  // VNext or legacy methods as soon as the metadata hooks supply them.
+  (void)capture_pending;
   publish_result(s, start_result, -1, local_error, reason);
 }
 
@@ -1042,6 +1087,7 @@ void adopt_rpc_service(OwnerState &s, void *service, void *open_method,
     s.rpc_obj = service;
     s.rpc_class = klass;
     s.m_open = nullptr;
+    s.m_open_legacy = nullptr;
     s.m_complete = nullptr;
   }
   if (open_method) s.m_open = open_method;
@@ -1050,6 +1096,7 @@ void adopt_rpc_service(OwnerState &s, void *service, void *open_method,
     s.m_open = find_method(s.boot, s.rpc_class, "OpenTeamLeaderVNextCombatSession", 1,
                            rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession);
   }
+  if (!s.m_open_legacy) s.m_open_legacy = find_legacy_open(s.boot, s.rpc_class);
   if (!s.m_complete) {
     s.m_complete = find_method(s.boot, s.rpc_class, "CompleteTeamLeaderVNextCombatSession", 1,
                                rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
@@ -1145,11 +1192,13 @@ bool precheck_round(OwnerState &s, int *local_error, const char **reason,
     return fail(kLocalNoServiceInstance);
   }
   const bool vnext_complete = s.m_complete != nullptr;
-  if (!s.m_open || (!vnext_complete && !s.m_npc_complete)) {
+  const bool has_open = s.m_open != nullptr || s.m_open_legacy != nullptr;
+  const bool has_complete = vnext_complete || s.m_npc_complete != nullptr;
+  if (!has_open || !has_complete) {
     if (caller) *caller = "precheck_round";
-    if (key) *key = !s.m_open ? "method:OpenTeamLeaderVNextCombatSession"
-                              : (!vnext_complete ? "method:CompleteTeamLeaderVNextCombatSession"
-                                                 : "method:CompleteNpcBattle");
+    if (key) *key = !has_open
+        ? "method:OpenTeamLeaderVNextCombatSession|legacy:OpenNpcBattle|StartNpcBattle|StartTeamLeaderBattle"
+        : "method:CompleteTeamLeaderVNextCombatSession|method:CompleteNpcBattle";
     return fail(kLocalNullMethodInfo);
   }
   if (!vnext_complete && !opponent_id_valid(s)) {
@@ -1169,8 +1218,10 @@ bool precheck_round(OwnerState &s, int *local_error, const char **reason,
 // Service resolution (captured live instance first, container fallback).
 // ---------------------------------------------------------------------------
 bool resolve_services(OwnerState &s) noexcept {
-  if (s.h_rpc && s.rpc_obj && s.m_open) return true;
-  if (!s.md || !s.boot.handle) return s.rpc_obj != nullptr && s.m_open != nullptr;
+  if (s.h_rpc && s.rpc_obj && (s.m_open || s.m_open_legacy)) return true;
+  if (!s.md || !s.boot.handle) {
+    return s.rpc_obj != nullptr && (s.m_open != nullptr || s.m_open_legacy != nullptr);
+  }
 
   // 1. Captured live service from the Dobby hooks.
   if (s.rpc_obj) {
@@ -1178,7 +1229,7 @@ bool resolve_services(OwnerState &s) noexcept {
     void *service = root_get(s.boot, s.h_rpc);
     if (!service) return false;
     adopt_rpc_service(s, service, s.cap_open_method, s.cap_complete_method);
-    if (s.m_open) return true;
+    if (s.m_open || s.m_open_legacy) return true;
   }
 
   // 2. Scene container lookup (previous path).
@@ -1193,9 +1244,10 @@ bool resolve_services(OwnerState &s) noexcept {
       if (!klass) continue;
       void *open = find_method(s.boot, klass, "OpenTeamLeaderVNextCombatSession", 1,
                                rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession);
+      void *open_legacy = open ? nullptr : find_legacy_open(s.boot, klass);
       void *complete = find_method(s.boot, klass, "CompleteTeamLeaderVNextCombatSession", 1,
                                    rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
-      if (!open && !complete) continue;
+      if (!open && !open_legacy && !complete) continue;
       uintptr_t handle = root_new(s.boot, obj);
       if (!handle) return false;
       if (s.h_rpc) root_free(s.boot, s.h_rpc);
@@ -1203,8 +1255,9 @@ bool resolve_services(OwnerState &s) noexcept {
       s.rpc_obj = obj;
       s.rpc_class = klass;
       s.m_open = open;
+      s.m_open_legacy = open_legacy;
       s.m_complete = complete;
-      return s.m_open != nullptr || s.m_complete != nullptr;
+      return s.m_open != nullptr || s.m_open_legacy != nullptr || s.m_complete != nullptr;
     }
   }
   // 3. Business service field scan fallback (CombatChallengeService.CompleteNpcBattle).
@@ -1235,9 +1288,10 @@ bool resolve_services(OwnerState &s) noexcept {
       if (!child_class) continue;
       void *open = find_method(s.boot, child_class, "OpenTeamLeaderVNextCombatSession", 1,
                                rva::CombatChallengeRpcService::kOpenTeamLeaderVNextCombatSession);
+      void *open_legacy = open ? nullptr : find_legacy_open(s.boot, child_class);
       void *complete = find_method(s.boot, child_class, "CompleteTeamLeaderVNextCombatSession", 1,
                                    rva::CombatChallengeRpcService::kCompleteTeamLeaderVNextCombatSession);
-      if (!open && !complete) continue;
+      if (!open && !open_legacy && !complete) continue;
       uintptr_t handle = root_new(s.boot, child);
       if (!handle) return false;
       if (s.h_rpc) root_free(s.boot, s.h_rpc);
@@ -1245,8 +1299,9 @@ bool resolve_services(OwnerState &s) noexcept {
       s.rpc_obj = child;
       s.rpc_class = child_class;
       s.m_open = open;
+      s.m_open_legacy = open_legacy;
       s.m_complete = complete;
-      return s.m_open != nullptr || s.m_complete != nullptr;
+      return s.m_open != nullptr || s.m_open_legacy != nullptr || s.m_complete != nullptr;
     }
   }
   return s.rpc_obj != nullptr;
@@ -1336,12 +1391,15 @@ void advance_start(OwnerState &s) noexcept {
                           "advance_start", "service:ICombatChallengeRpcService");
     return;
   }
-  if (!s.m_open) {
+  void *open_method = s.m_open ? s.m_open : s.m_open_legacy;
+  if (!open_method) {
     publish_guard_failure(s, -1, kLocalNullMethodInfo,
                           pgr_team_leader::local_error_reason(kLocalNullMethodInfo),
-                          "advance_start", "method:OpenTeamLeaderVNextCombatSession");
+                          "advance_start",
+                          "method:OpenTeamLeaderVNextCombatSession|legacy:OpenNpcBattle|StartNpcBattle|StartTeamLeaderBattle");
     return;
   }
+  s.legacy_open_used = s.m_open == nullptr;
   void *request = build_proto(s.boot, s.cls_start, s.npc,
                               off::StartTeamLeaderBattleProto::kNpcTemplateId);
   if (!request) {
@@ -1352,10 +1410,12 @@ void advance_start(OwnerState &s) noexcept {
   uintptr_t request_root = root_new(s.boot, request);
   void *args[] = {request};
   bool invoked = false;
-  void *promise = invoke_ex(s.boot, s.m_open, service, args, &invoked);
+  void *promise = invoke_ex(s.boot, open_method, service, args, &invoked);
   root_free(s.boot, request_root);
   if (!invoked) {
-    publish_result(s, -1, -1, kLocalInvoke, "OpenTeamLeaderVNextCombatSession invoke failed");
+    publish_result(s, -1, -1, kLocalInvoke,
+                   s.legacy_open_used ? "legacy OpenNpcBattle invoke failed"
+                                      : "OpenTeamLeaderVNextCombatSession invoke failed");
     return;
   }
   if (!promise) {
@@ -1365,7 +1425,9 @@ void advance_start(OwnerState &s) noexcept {
   }
   s.h_promise = root_new(s.boot, promise);
   if (!s.h_promise) {
-    publish_result(s, -1, -1, kLocalPromise, "OpenTeamLeaderVNextCombatSession promise root failed");
+    publish_result(s, -1, -1, kLocalPromise,
+                   s.legacy_open_used ? "legacy OpenNpcBattle promise root failed"
+                                      : "OpenTeamLeaderVNextCombatSession promise root failed");
     return;
   }
   s.p_fields_ready = false;
@@ -1577,6 +1639,7 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
     s.backoff_ms = request.backoff_ms;
     copy_text(s.npc, sizeof(s.npc), request.npc);
     s.fallback_complete = false;
+    s.legacy_open_used = false;
     s.active = true;
     s.stage = 1;
     s.md = metadata;
@@ -1660,10 +1723,11 @@ bool pgr_team_leader_status_json(char *out, size_t cap) noexcept {
       out, cap,
       "{\"seq\":%llu,\"active\":%d,\"done\":%d,\"start_result\":%d,\"complete_result\":%d,"
       "\"local_error\":%d,\"npc_template_id\":\"%s\",\"completed\":%d,\"target\":%d,"
-      "\"cooldown_ms\":%d,\"backoff_ms\":%d,\"error\":\"%s\",\"started_ms\":%llu,\"finished_ms\":%llu}",
+      "\"cooldown_ms\":%d,\"backoff_ms\":%d,\"error\":\"%s\",\"dispatch\":\"%s\","
+      "\"recovery\":\"%s\",\"started_ms\":%llu,\"finished_ms\":%llu}",
       static_cast<unsigned long long>(r.seq), r.active, r.done, r.start_result,
       r.complete_result, r.local_error, r.npc, r.completed, r.target, r.cooldown_ms,
-      r.backoff_ms, r.error, static_cast<unsigned long long>(r.started_ms),
+      r.backoff_ms, r.error, r.dispatch, r.recovery, static_cast<unsigned long long>(r.started_ms),
       static_cast<unsigned long long>(r.finished_ms));
   return written > 0 && static_cast<size_t>(written) < cap;
 }

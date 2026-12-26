@@ -158,36 +158,35 @@ public final class TeamLeaderTrainPolicyTest {
                     "op=NpcTrain shows guard reason: " + reason);
             check(TeamLeaderTrainPolicy.isGuardReason(reason), "guard reason classified: " + reason);
         }
-        // null_method_info: unsupported in this PGRazor build, never a dead Paused at 0/2000.
+        // null_method_info: capture-pending guard (0.441.2 VNext/legacy fallback), never dead-end.
         s.start(31200, false);
         s.noteRoundStarted();
-        int unsupportedAction = s.onRound(31300, -1, -1, 11, "null_method_info",
+        int captureAction = s.onRound(31300, -1, -1, 11, "null_method_info",
                 "advance_complete", "method:CompleteTeamLeaderVNextCombatSession",
                 "0.441.2/2026121002", 0);
-        check(unsupportedAction == TeamLeaderTrainPolicy.ACTION_UNSUPPORTED && s.unsupported
-                && !s.paused && !s.running, "null_method_info reports unsupported, not paused");
-        check(!s.readyToStartRound(31300), "unsupported session does not schedule rounds");
-        String unsupportedStatus = s.statusLine(31300);
-        check(unsupportedStatus.contains("Unsupported") && !unsupportedStatus.contains("Paused")
-                && unsupportedStatus.contains("null_method_info"),
-                "unsupported status line is clear and not Paused: " + unsupportedStatus);
-        check(s.message.contains("Unsupported in this PGRazor build")
-                && s.message.contains("manual"), "unsupported message offers manual fallback");
+        check(captureAction == TeamLeaderTrainPolicy.ACTION_PAUSED && s.paused
+                && !s.unsupported && !s.running, "null_method_info reports capture pending, not unsupported");
+        check(!s.readyToStartRound(31300), "capture-pending session does not schedule rounds");
+        String captureStatus = s.statusLine(31300);
+        check(captureStatus.contains("Paused") && captureStatus.contains("null_method_info"),
+                "capture-pending status line shows Paused and guard reason: " + captureStatus);
+        check(s.message.contains("Capture pending") && s.message.contains("Start again")
+                && !s.message.contains("Unsupported"), "capture-pending message offers capture retry");
         String log = s.npcTrainLogLine();
         check(log.contains("caller=advance_complete") && log.contains("build=0.441.2/2026121002")
                 && log.contains("key=method:CompleteTeamLeaderVNextCombatSession"),
                 "op=NpcTrain carries caller/key/build metadata: " + log);
-        String unsupportedLog = s.unsupportedLogLine();
-        check(unsupportedLog.startsWith("op=NpcTrainUnsupported")
-                && unsupportedLog.contains("status=unsupported_in_this_pgrazer_build")
-                && unsupportedLog.contains("caller=advance_complete")
-                && unsupportedLog.contains("key=method:CompleteTeamLeaderVNextCombatSession")
-                && unsupportedLog.contains("build=0.441.2/2026121002")
-                && unsupportedLog.contains("fallback=standard_or_manual_leader_battle"),
-                "unsupported audit line has caller/key/build/fallback: " + unsupportedLog);
+        String captureLog = s.capturePendingLogLine();
+        check(captureLog.startsWith("op=NpcTrainCapturePending")
+                && captureLog.contains("status=capture_pending")
+                && captureLog.contains("caller=advance_complete")
+                && captureLog.contains("key=method:CompleteTeamLeaderVNextCombatSession")
+                && captureLog.contains("build=0.441.2/2026121002")
+                && captureLog.contains("recovery=open_team_leader_battle_once_or_retry"),
+                "capture-pending audit line has caller/key/build/recovery: " + captureLog);
         // Start must still be able to retry after the missing state/capture is fixed.
         check(s.start(31400, false) && s.running && !s.unsupported && !s.paused,
-                "unsupported session can retry without reset");
+                "capture-pending session can retry without reset");
         s.stop();
         check(!s.unsupported, "stop clears unsupported state");
         check(!TeamLeaderTrainPolicy.isGuardReason("some_other_error"), "unknown reason stays transient");

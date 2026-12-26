@@ -313,9 +313,9 @@ final class TeamLeaderTrainPolicy {
 
         /**
          * Applies one finished round with caller/key/build metadata. A missing RPC MethodInfo
-         * (null_method_info) is unsupported in this PGRazor build: the session stops cleanly
-         * (not a dead Paused state), logs the metadata, and tells the user to fall back to the
-         * standard/manual Team Leader battle. Start can retry after the missing state exists.
+         * (null_method_info) is a capture-pending guard: the session pauses with structured
+         * recovery metadata, keeps the native capture roots, and lets Start retry once the
+         * 0.441.2 VNext or legacy Team Leader service is observed.
          */
         int onRound(long nowMs, int startCode, int completeCode, int localError, String reason,
                     String caller, String key, String build, int jitterSample) {
@@ -357,14 +357,14 @@ final class TeamLeaderTrainPolicy {
             if (localError != 0 && isGuardReason(lastErrorReason)) {
                 if (REASON_NULL_METHOD_INFO.equals(lastErrorReason)) {
                     running = false;
-                    paused = false;
-                    unsupported = true;
+                    paused = true;
+                    unsupported = false;
                     failures = 0;
                     backoffMs = 0;
                     nextRoundAtMs = 0;
-                    message = "Unsupported in this PGRazor build: null_method_info (RPC MethodInfo missing). "
-                            + "Fall back to the standard/manual Team Leader battle.";
-                    return ACTION_UNSUPPORTED;
+                    message = "Capture pending: null_method_info (RPC MethodInfo not captured yet). "
+                            + "Open a Team Leader battle once, then Start again.";
+                    return ACTION_PAUSED;
                 }
                 running = false;
                 paused = true;
@@ -434,16 +434,17 @@ final class TeamLeaderTrainPolicy {
                     + " build=" + (lastBuild.isEmpty() ? "unknown" : lastBuild);
         }
 
-        /** Explicit unsupported/fallback audit line for null_method_info. */
-        String unsupportedLogLine() {
-            return "op=NpcTrainUnsupported NpcTemplateId=" + npcTemplateId()
-                    + " status=" + (unsupported ? "unsupported_in_this_pgrazer_build" : "not_unsupported")
+        /** Structured capture-pending audit line for null_method_info. */
+        String capturePendingLogLine() {
+            return "op=NpcTrainCapturePending NpcTemplateId=" + npcTemplateId()
+                    + " status=" + (paused && REASON_NULL_METHOD_INFO.equals(lastErrorReason)
+                            ? "capture_pending" : "not_capture_pending")
                     + " reason=" + (lastErrorReason.isEmpty() ? "none" : lastErrorReason)
                     + " local_error=" + lastLocalError
                     + " caller=" + (lastGuardCaller.isEmpty() ? "unknown" : lastGuardCaller)
                     + " key=" + (lastGuardKey.isEmpty() ? "method:TeamLeaderVNextRpc" : lastGuardKey)
                     + " build=" + (lastBuild.isEmpty() ? "unknown" : lastBuild)
-                    + " fallback=standard_or_manual_leader_battle";
+                    + " recovery=open_team_leader_battle_once_or_retry";
         }
     }
 }

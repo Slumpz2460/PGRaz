@@ -23,6 +23,11 @@ import java.util.Locale;
  * Icons are the shared {@link MenuIcon} glyphs, also used by the settings home screen. Theme and the
  * walking-speed caption follow {@link Control}; map/autowalk/location actions are delegated
  * to the host through {@link Listener} so map handling is never duplicated here.
+ *
+ * <p>This menu is a single floating surface with collapsible sections. Floating HUD chrome (the
+ * cooldown timer, HUD stats overlay and GBL box) is never a child of this view or its Dialog: Pad
+ * hosts those separately in its overlay layer so they cannot overlap a row or leave a stray bar
+ * when this menu collapses.
  */
 public final class QuickMenu {
     public interface Listener {
@@ -381,9 +386,9 @@ public final class QuickMenu {
         row.setClickable(true);
         row.setFocusable(true);
 
-        int iconKind = category == QuickMenuCategories.EXPLORE ? MenuIcon.MAP
-            : category == QuickMenuCategories.MOVEMENT ? MenuIcon.WALK
-            : category == QuickMenuCategories.AUTOMATION ? MenuIcon.AUTOMATION : MenuIcon.ACCOUNTS;
+        int iconKind = category == QuickMenuCategories.MOVEMENT ? MenuIcon.WALK
+            : category == QuickMenuCategories.CATCH_GIFTS ? MenuIcon.CATCH
+            : category == QuickMenuCategories.OVERLAY ? MenuIcon.AUTOMATION : MenuIcon.SETTINGS;
         LinearLayout iconTile = new LinearLayout(activity);
         iconTile.setGravity(Gravity.CENTER);
         MenuIcon icon = new MenuIcon(activity, iconKind);
@@ -621,7 +626,7 @@ public final class QuickMenu {
             header.setContentDescription(QuickMenuCategories.LABELS[category]+", "+visible+" entries, "
                 +(expanded?"expanded":"collapsed"));
             header.setBackground(SettingsUi.ripple(SettingsUi.rounded(activity,
-                expanded?Theme.accentSoft():Theme.raised(),10)));
+                expanded?Theme.accentSoft():0xffffffff,10)));
             categoryLabels.get(category).setTextColor(expanded?Theme.accent():Theme.muted());
             categoryCounts.get(category).setTextColor(expanded?Theme.accent():Theme.faint());
             categoryCounts.get(category).setBackground(SettingsUi.rounded(activity,
@@ -801,7 +806,7 @@ public final class QuickMenu {
         root.setForeground(SettingsUi.shape(activity,android.graphics.Color.TRANSPARENT,Theme.RADIUS_CARD,Theme.border()));
         configureWindow(window);
         card.setDividerDrawable(SettingsUi.hairline(activity));
-        header.setBackground(SettingsUi.shape(activity, Theme.accentSoft(), 12, Theme.border()));
+        header.setBackground(SettingsUi.shape(activity, Theme.surface(), 12, Theme.border()));
         headerMark.setTextColor(Theme.accentInk());
         headerMark.setBackground(SettingsUi.rounded(activity, Theme.accentFill(), 9));
         headerTitle.setTextColor(Theme.ink());
@@ -815,7 +820,7 @@ public final class QuickMenu {
             iconTiles.get(i).setBackground(SettingsUi.rounded(activity,
                 rowEnabled.get(i) ? Theme.accentSoft() : Theme.raised(), 9));
             if (rows.get(i).isClickable()) {
-                rows.get(i).setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, Theme.raised(), 10)));
+                rows.get(i).setBackground(SettingsUi.ripple(SettingsUi.rounded(activity, 0xffffffff, 8)));
             }
         }
         refreshCategoryHeaders();

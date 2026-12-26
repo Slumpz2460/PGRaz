@@ -44,6 +44,8 @@ jobs:
           node-version: '22'
       - name: Verify Smart Battle Gen scope locks
         run: python -B tools/verify_scope_lock.py
+      - name: Verify map-icons asset preservation and UI shell contracts
+        run: python -B -m unittest discover -s pgrazor/test -p test_ui_assets_guard.py
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools

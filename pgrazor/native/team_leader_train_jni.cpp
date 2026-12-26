@@ -46,7 +46,7 @@ void JNICALL jni_stop_round(JNIEnv *, jclass) {
 
 jstring JNICALL jni_poll_result(JNIEnv *env, jclass) {
   if (!env) return nullptr;
-  char json[512] = {0};
+  char json[1024] = {0};
   if (!pgr_team_leader_status_json(json, sizeof(json))) return nullptr;
   return env->NewStringUTF(json);
 }

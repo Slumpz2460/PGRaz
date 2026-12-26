@@ -266,10 +266,9 @@ public final class SmartCatchSettings {
     }
     private static TextView row(Activity a,LinearLayout body,String title,String[] names,int selected,Choice save){
         TextView button=button(body,title+": "+names[selected]);final int[] current={selected};
-        button.setOnClickListener(v->{
-            AlertDialog d=Theme.builder(Theme.wrap(a)).setTitle(title).setSingleChoiceItems(names,current[0],(dialog,index)->{save.set(index);current[0]=index;NewFeatures.setLabel(button,title+": "+names[index]);dialog.dismiss();}).setNegativeButton("Cancel",null).create();
-            DialogLifecycle.bind(a,d,null);d.setOnShowListener(x->Theme.chrome(d));d.show();
-        });
+        button.setOnClickListener(v-> SheetPicker.show(a, title, names, current[0], index -> {
+            save.set(index); current[0]=index; NewFeatures.setLabel(button, title+": "+names[index]);
+        }));
         return button;
     }
     /** A number button whose text {@code show} keeps up to date, since one value can change another. */
