@@ -48,7 +48,10 @@ public final class TeamLeaderTrainPolicyTest {
         check(TeamLeaderTrainPolicy.PRESET_BRONZE == 10 && TeamLeaderTrainPolicy.PRESET_SILVER == 100
                 && TeamLeaderTrainPolicy.PRESET_GOLD == 1000 && TeamLeaderTrainPolicy.PRESET_PLATINUM == 2000,
                 "Bronze 10 / Silver 100 / Gold 1000 / Platinum 2000");
-        check("Platinum 2000".equals(TeamLeaderTrainPolicy.PRESET_LABELS[3]), "Platinum preset label");
+        check("Platinum".equals(TeamLeaderTrainPolicy.PRESET_LABELS[3])
+                && "Bronze".equals(TeamLeaderTrainPolicy.PRESET_LABELS[0])
+                && "Silver".equals(TeamLeaderTrainPolicy.PRESET_LABELS[1])
+                && "Gold".equals(TeamLeaderTrainPolicy.PRESET_LABELS[2]), "exact medal preset labels");
         check("Bronze".equals(TeamLeaderTrainPolicy.medalTier(10))
                 && "Silver".equals(TeamLeaderTrainPolicy.medalTier(100))
                 && "Gold".equals(TeamLeaderTrainPolicy.medalTier(1000))

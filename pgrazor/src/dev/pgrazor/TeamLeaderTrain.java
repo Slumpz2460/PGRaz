@@ -205,6 +205,7 @@ public final class TeamLeaderTrain {
                 final long now = SystemClock.elapsedRealtime();
                 final boolean gblNow = gblActive();
                 boolean gblBlocked = false;
+                boolean stopNow = false;
                 synchronized (LOCK) {
                     if (seq > lastSeq) {
                         lastSeq = seq;
@@ -215,6 +216,7 @@ public final class TeamLeaderTrain {
                                     ? "method:TeamLeaderVNextRpc" : "method:" + errorText;
                             session.onRound(now, start, complete, localError, errorText,
                                     caller, key, build, sample);
+                            if (!session.running) stopNow = true;
                             logLine = session.npcTrainLogLine();
                             if (localError != 0 && !errorText.isEmpty()) {
                                 guardLine = "op=NpcTrainGuard NpcTemplateId=" + templateId
@@ -247,8 +249,12 @@ public final class TeamLeaderTrain {
                         }
                     }
                 }
-                if (gblBlocked) {
+                if (stopNow || gblBlocked) {
+                    // Stopping, pausing after errors or exhausting retries always clears the
+                    // native busy flag so Batch GBL can start immediately.
                     stopNative();
+                }
+                if (gblBlocked) {
                     Log.i(TAG, "TeamLeader stopped: GBL/PvP match active");
                 }
             } catch (Throwable bad) {

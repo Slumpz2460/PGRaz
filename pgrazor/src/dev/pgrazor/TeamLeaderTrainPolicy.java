@@ -19,7 +19,7 @@ final class TeamLeaderTrainPolicy {
 
     static final int PRESET_BRONZE = 10, PRESET_SILVER = 100, PRESET_GOLD = 1000, PRESET_PLATINUM = 2000;
     static final int[] PRESETS = {PRESET_BRONZE, PRESET_SILVER, PRESET_GOLD, PRESET_PLATINUM};
-    static final String[] PRESET_LABELS = {"Bronze 10", "Silver 100", "Gold 1000", "Platinum 2000"};
+    static final String[] PRESET_LABELS = {"Bronze", "Silver", "Gold", "Platinum"};
     static final String[] PRESET_TIERS = {"Bronze", "Silver", "Gold", "Platinum"};
 
     static final int MIN_TARGET = 1, MAX_TARGET = 100000, DEFAULT_TARGET = PRESET_PLATINUM;

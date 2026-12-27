@@ -839,8 +839,22 @@ const char *dispatch_label(const OwnerState &s) noexcept {
   return "unresolved";
 }
 
+const char *recovery_diagnostic(int local_error, const char *reason, const char *detail) noexcept {
+  if (local_error == kLocalOk) return "none";
+  if (detail && detail[0]) {
+    const char *ui = pgr_team_leader::ui_recovery_hint(detail);
+    if (ui && ui[0]) return ui;
+  }
+  if (reason && std::strncmp(reason, "ui_", 3) == 0) {
+    const char *ui = pgr_team_leader::ui_recovery_hint(reason);
+    if (ui && ui[0]) return ui;
+  }
+  const char *base = pgr_team_leader::local_error_recovery(local_error);
+  return (base && base[0]) ? base : "check_log_and_retry";
+}
+
 void publish_result(OwnerState &s, int start_result, int complete_result, int local_error,
-                    const char *error) noexcept {
+                    const char *error, const char *recovery_override = nullptr) noexcept {
   if (s.h_promise) {
     root_free(s.boot, s.h_promise);
     s.h_promise = 0;
@@ -863,7 +877,9 @@ void publish_result(OwnerState &s, int start_result, int complete_result, int lo
   copy_text(result.npc, sizeof(result.npc), s.npc);
   copy_text(result.error, sizeof(result.error), error ? error : "");
   copy_text(result.dispatch, sizeof(result.dispatch), dispatch_label(s));
-  copy_text(result.recovery, sizeof(result.recovery), pgr_team_leader::local_error_recovery(local_error));
+  const char *recovery = (recovery_override && recovery_override[0])
+      ? recovery_override : recovery_diagnostic(local_error, error, nullptr);
+  copy_text(result.recovery, sizeof(result.recovery), recovery ? recovery : "check_log_and_retry");
   result.started_ms = s.started_ms;
   result.finished_ms = clock_ms();
   {
@@ -936,13 +952,16 @@ void teardown_round(OwnerState &s) noexcept {
 
 void publish_guard_failure(OwnerState &s, int start_result, int local_error,
                            const char *reason, const char *caller = "tick",
-                           const char *key = "") noexcept {
+                           const char *key = "", const char *detail = nullptr) noexcept {
   const bool capture_pending = pgr_team_leader::is_capture_pending(local_error);
+  const char *recovery = recovery_diagnostic(local_error, reason, detail);
   if (__android_log_print) {
     __android_log_print(4, kTag,
-                        "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s build=%s dispatch=%s",
+                        "op=NpcTrainGuard NpcTemplateId=%s reason=%s local_error=%d caller=%s key=%s recovery=%s detail=%s build=%s dispatch=%s",
                         s.npc, reason ? reason : "", local_error,
                         caller ? caller : "unknown", key && key[0] ? key : "unknown",
+                        recovery ? recovery : "check_log_and_retry",
+                        detail && detail[0] ? detail : "none",
                         pgr_team_leader::kGameBuildLabel, dispatch_label(s));
     if (capture_pending) {
       __android_log_print(4, kTag,
@@ -956,7 +975,7 @@ void publish_guard_failure(OwnerState &s, int start_result, int local_error,
   // caused every retry to lose the live capture; preserving them lets the next round adopt
   // VNext or legacy methods as soon as the metadata hooks supply them.
   (void)capture_pending;
-  publish_result(s, start_result, -1, local_error, reason);
+  publish_result(s, start_result, -1, local_error, reason, recovery);
 }
 
 void abort_round(OwnerState &s) noexcept {
@@ -1712,7 +1731,8 @@ void poll_ui_entry(OwnerState &s) noexcept {
                             s.npc, kLocalResult, detail ? detail : "",
                             pgr_team_leader::kGameBuildLabel);
       publish_guard_failure(s, -1, kLocalResult, "ui_entry_timeout", "ui_entry",
-                            "ui:CombatVNextGuiController");
+                            "ui:CombatVNextGuiController",
+                            detail && detail[0] ? detail : "ui_entry_timeout");
     }
     return;
   }
@@ -1722,7 +1742,8 @@ void poll_ui_entry(OwnerState &s) noexcept {
                       : state == -3 ? "ui_leader_unavailable"
                       : state == -4 ? "ui_party_rejected"
                       : state == -5 ? "ui_no_open_league"
-                      : state == -6 ? "ui_hub_unavailable"
+                      : state == -6 ? (detail && std::strstr(detail, "ui_hub_spawn")
+                              ? "ui_hub_spawner_missing" : "ui_hub_unavailable")
                       : "ui_entry_failed";
     if (__android_log_print)
       __android_log_print(4, kTag,
@@ -1730,7 +1751,8 @@ void poll_ui_entry(OwnerState &s) noexcept {
                           "state=%d detail=%s build=%s",
                           s.npc, why, kLocalResult, state, detail ? detail : "",
                           pgr_team_leader::kGameBuildLabel);
-    publish_guard_failure(s, -1, kLocalResult, why, "ui_entry", "ui:ICombatHubSpawner");
+    publish_guard_failure(s, -1, kLocalResult, why, "ui_entry", "ui:ICombatHubSpawner",
+                          detail && detail[0] ? detail : why);
     return;
   }
   // 1 = battle screen visible, 2 = results screen visible: the GBL-style battle loop takes over.
@@ -1752,18 +1774,17 @@ void poll_ui_entry(OwnerState &s) noexcept {
 void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *metadata) noexcept {
   ensure_capture_hooks();
   capture_bind_runtime_from_snapshot();
-  if (!g_busy.load()) {
-    if (g_stop_requested.load()) g_stop_requested.store(false);
+  if (g_stop_requested.exchange(false)) {
+    // stop_round clears g_busy immediately (so GBL is never blocked by a stopped round)
+    // and the owner tick still tears down any active round state here.
+    if (g_state.active || g_busy.load()) abort_round(g_state);
     return;
   }
+  if (!g_busy.load()) return;
   OwnerState &s = g_state;
   if (owner_tid) {
     if (s.owner_tid == 0) s.owner_tid = owner_tid;
     else if (s.owner_tid != owner_tid) return;
-  }
-  if (g_stop_requested.exchange(false)) {
-    abort_round(s);
-    return;
   }
   if (!s.active) {
     RoundRequest request{};
@@ -1881,7 +1902,11 @@ bool pgr_team_leader_start_round(const char *npc_template_id, int32_t completed,
 void pgr_team_leader_stop_round() noexcept {
   std::lock_guard<std::mutex> lock(g_mailbox_mu);
   g_request.pending = false;
+  g_latest.active = 0;
   g_stop_requested.store(true);
+  // Always clear the busy flag, even when the owner tick is not running, so a stop,
+  // pause or retry exhaustion can never leave team_leader_training_active set.
+  g_busy.store(false, std::memory_order_release);
 }
 
 bool pgr_team_leader_status_json(char *out, size_t cap) noexcept {

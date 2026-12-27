@@ -408,7 +408,7 @@ final class GblOverlay extends LinearLayout {
         // and card update; league discovery polling is paused for that combat window.
         boolean charged = GblActionBridge.chargedReady();
         if (!charged) {
-            String leagueText = GblActionBridge.leagueSummary();
+            String leagueText = GblActionBridge.leagueStatusLine();
             String tabText = GblActionBridge.leagueTabLabel();
             if (!tabText.isEmpty()) {
                 leagueText = String.format(Locale.US, I18n.t("gbl_tab_prefix"), tabText)

@@ -1336,7 +1336,10 @@ int pgr_team_leader_ui_entry(uint64_t now_ms,const PgrSharedMetadataOutput *meta
    if(std::strcmp(raw,"10")==0)st.leader_key="candela";
    else if(std::strcmp(raw,"11")==0)st.leader_key="spark";
    else if(std::strcmp(raw,"9")==0||!raw[0])st.leader_key="blanche";
-   else{st.leader_key=raw;for(char &c:st.leader_key)if(c>='A'&&c<='Z')c=char(c+32);}
+   else{st.leader_key=raw;for(char &c:st.leader_key)if(c>='A'&&c<='Z')c=char(c+32);
+    if(st.leader_key.find("blanche")!=std::string::npos)st.leader_key="blanche";
+    else if(st.leader_key.find("candela")!=std::string::npos)st.leader_key="candela";
+    else if(st.leader_key.find("spark")!=std::string::npos)st.leader_key="spark";}
   }
   if(scene_transition_active(now))return 0;
   // A battle or its results already up: hand over to the GBL-style auto-battle poll.
@@ -1389,12 +1392,56 @@ int pgr_team_leader_ui_entry(uint64_t now_ms,const PgrSharedMetadataOutput *meta
   }
   if(st.hub_ms&&now-st.hub_ms<8000)return 0;
   if(st.hub_tries>=3){st.last_error="ui_hub_unavailable";st.active=false;return -6;}
-  Root spawner=resolve("Niantic.Holoholo.Combat.HubState","ICombatHubSpawner");
-  if(!spawner){st.last_error="ui_hub_spawner_missing";st.active=false;return -6;}
-  check_permission();void *args[]={nullptr};call(spawner.get(),"SpawnCombatHub",1,args);
+  // Safe fallback 1: use the game's own Battle button / hub menu item when present.
+  try{
+   if(Root battle=live_named("Niantic.Holoholo.Combat.VsSeeker","VsSeekerBattleWidget")){
+    bool visible=true;
+    try{visible=unbox<bool>(invoke(method(klass(battle.get()),"get_IsVisible",0),battle.get()));}catch(...){}
+    if(visible){
+     check_permission();call(battle.get(),"OnBattleButtonClick");
+     mark_scene_transition(now);++st.hub_tries;st.hub_ms=st.last_action_ms=now;return 0;
+    }
+   }
+   if(Root menu=probe_screen("Niantic.Holoholo.Map.UI","MainMenuGuiController",true)){
+    bool open=false;
+    try{open=unbox<bool>(invoke(method(klass(menu.get()),"get_MenuOpen",0),menu.get()));}catch(...){}
+    if(!open)check_permission(),call(menu.get(),"OpenMenu");
+    else check_permission(),call(menu.get(),"ClickCombatHub");
+    mark_scene_transition(now);++st.hub_tries;st.hub_ms=st.last_action_ms=now;return 0;
+   }
+  }catch(const Failure &f){
+   if(f.where.find("Stopped")!=std::string::npos||f.where.find("Account changed")!=std::string::npos){
+    st.last_error=std::string("ui_entry_failure:")+f.where;st.active=false;return -1;
+   }
+  }catch(...){}
+  // Safe fallback 2: hub interface resolution under a guard. A missing/unregistered
+  // ICombatHubSpawner reports ui_hub_spawner_missing (state=-6), not ui_entry_exception.
+  Root spawner;
+  try{
+   check_permission();
+   spawner=resolve("Niantic.Holoholo.Combat.HubState","ICombatHubSpawner");
+  }catch(const Failure &f){
+   if(f.where.find("Stopped")!=std::string::npos||f.where.find("Account changed")!=std::string::npos){
+    st.last_error=std::string("ui_entry_failure:")+f.where;st.active=false;return -1;
+   }
+   st.last_error=std::string("ui_hub_spawner_missing:")+f.where;st.active=false;return -6;
+  }catch(...){
+   st.last_error="ui_hub_spawner_exception:resolve";st.active=false;return -6;
+  }
+  if(!spawner){st.last_error="ui_hub_spawner_missing:ICombatHubSpawner";st.active=false;return -6;}
+  try{
+   void *args[]={nullptr};call(spawner.get(),"SpawnCombatHub",1,args);
+  }catch(const Failure &f){
+   st.last_error=std::string("ui_hub_spawn_exception:")+f.where;st.active=false;return -6;
+  }catch(...){
+   st.last_error="ui_hub_spawn_exception:SpawnCombatHub";st.active=false;return -6;
+  }
   mark_scene_transition(now);++st.hub_tries;st.hub_ms=st.last_action_ms=now;return 0;
+ }catch(const Failure &f){
+  st.last_error=st.last_error.empty()?std::string("ui_entry_exception:")+f.where:st.last_error;
+  st.active=false;return -1;
  }catch(...){
-  st.last_error=st.last_error.empty()?"ui_entry_exception":st.last_error;
+  st.last_error=st.last_error.empty()?"ui_entry_exception:unknown":st.last_error;
   st.active=false;return -1;
  }
 }

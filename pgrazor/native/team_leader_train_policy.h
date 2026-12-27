@@ -54,7 +54,47 @@ constexpr const char *local_error_reason(int code) noexcept {
 inline bool is_capture_pending(int code) noexcept { return code == kLocalNullMethodInfo; }
 
 inline const char *local_error_recovery(int code) noexcept {
-  return code == kLocalNullMethodInfo ? "open_team_leader_battle_once_or_retry" : "";
+  switch (code) {
+    case 1: return "check_runtime_bootstrap_and_foreground";
+    case 2: return "open_team_leader_battle_once_or_retry";
+    case 3: return "missing_interface:ICombatChallengeRpcService_open_battle_once_then_retry";
+    case 4: return "missing_symbol:TeamLeaderBattleProto_open_battle_once";
+    case 5: return "missing_method:TeamLeaderVNextRpc_open_battle_once_or_retry";
+    case 6: return "retry_start_round";
+    case 7: return "retry_start_round";
+    case 8: return "missing_screen_or_state:reopen_battle_hub_and_retry";
+    case 9: return "stopped";
+    case kLocalNoServiceInstance:
+      return "missing_interface:ICombatChallengeRpcService_open_battle_once_then_retry";
+    case kLocalNullMethodInfo: return "open_team_leader_battle_once_or_retry";
+    case kLocalEmptyOpponentId:
+      return "missing_symbol:opponentId_open_battle_once_then_retry";
+    case kLocalEmptyRoster:
+      return "missing_symbol:StartTeamLeaderBattleProto.Roster_open_battle_once_then_retry";
+    case kLocalPromiseNull: return "retry_start_round";
+    default: return "check_log_and_retry";
+  }
+}
+
+// Explicit recovery diagnostics for the safe UI navigation fallback (dailies.cpp).
+// Names the missing symbol, interface, activity or screen instead of leaving recovery= blank.
+inline const char *ui_recovery_hint(const char *detail) noexcept {
+  if (!detail || !detail[0]) return "missing_screen:CombatVNextGuiController";
+  if (std::strstr(detail, "ui_hub_spawner_missing")) return "missing_symbol:ICombatHubSpawner";
+  if (std::strstr(detail, "ui_hub_spawner_exception") ||
+      std::strstr(detail, "ui_hub_spawn_exception"))
+    return "missing_interface:ICombatHubSpawner";
+  if (std::strstr(detail, "ui_hub_unavailable")) return "missing_activity:CombatHubGuiController";
+  if (std::strstr(detail, "ui_leader_unavailable")) return "missing_symbol:NpcTrainerWidget";
+  if (std::strstr(detail, "ui_party_rejected"))
+    return "missing_screen:CombatPokemonPartyWidget";
+  if (std::strstr(detail, "ui_no_open_league")) return "missing_screen:CombatLeagueWidget";
+  if (std::strstr(detail, "ui_entry_timeout"))
+    return "missing_screen:CombatVNextGuiController";
+  if (std::strstr(detail, "ui_entry_exception")) return "missing_screen:open_battle_once_or_retry";
+  if (std::strstr(detail, "ui_hub_spawner") || std::strstr(detail, "ui_hub_spawn"))
+    return "missing_interface:ICombatHubSpawner";
+  return "missing_screen:retry_or_open_battle_hub";
 }
 
 enum Outcome { kOutcomeSuccess = 0, kOutcomeTransient = 1, kOutcomeHardStop = 2 };

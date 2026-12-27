@@ -72,9 +72,25 @@ int main() {
   check(is_capture_pending(kLocalNullMethodInfo) && !is_capture_pending(kLocalPromiseNull),
         "null_method_info is capture-pending, not a permanent build dead-end");
   check(std::strcmp(local_error_recovery(kLocalNullMethodInfo),
-                    "open_team_leader_battle_once_or_retry") == 0 &&
-        std::strcmp(local_error_recovery(kLocalPromiseNull), "") == 0,
+                    "open_team_leader_battle_once_or_retry") == 0,
         "capture-pending recovery hint");
+  check(local_error_recovery(kLocalNoServiceInstance)[0] != '\0' &&
+        local_error_recovery(kLocalEmptyOpponentId)[0] != '\0' &&
+        local_error_recovery(kLocalEmptyRoster)[0] != '\0' &&
+        local_error_recovery(kLocalPromiseNull)[0] != '\0' &&
+        local_error_recovery(8)[0] != '\0' &&
+        local_error_recovery(999)[0] != '\0',
+        "every local error has an explicit recovery diagnostic");
+  check(std::strcmp(ui_recovery_hint("ui_hub_spawner_missing"),
+                    "missing_symbol:ICombatHubSpawner") == 0 &&
+        std::strcmp(ui_recovery_hint("ui_hub_spawn_exception:SpawnCombatHub"),
+                    "missing_interface:ICombatHubSpawner") == 0 &&
+        std::strcmp(ui_recovery_hint("ui_hub_unavailable"),
+                    "missing_activity:CombatHubGuiController") == 0 &&
+        std::strcmp(ui_recovery_hint("ui_entry_timeout"),
+                    "missing_screen:CombatVNextGuiController") == 0 &&
+        ui_recovery_hint(nullptr)[0] != '\0',
+        "UI fallback names the missing symbol/interface/activity/screen");
 
   if (failures) {
     std::printf("team_leader_train_policy_test: %d failure(s)\n", failures);

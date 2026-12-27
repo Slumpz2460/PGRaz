@@ -83,26 +83,45 @@ public final class TeamLeaderTrainDialog {
         targetInput.setText(String.valueOf(TeamLeaderTrain.target()));
         body.addView(fieldRow(ui, label(ui, I18n.t("team_leader_target")), targetInput));
 
+        // Medal chips: two rows of two so Bronze/Silver/Gold/Platinum never clip to "Bron...".
         LinearLayout presets = new LinearLayout(ui);
-        presets.setOrientation(LinearLayout.HORIZONTAL);
-        presets.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        presets.setOrientation(LinearLayout.VERTICAL);
         presets.setClipChildren(true);
         presets.setClipToPadding(true);
+        LinearLayout presetRow = null;
         for (int i = 0; i < TeamLeaderTrainPolicy.PRESETS.length; i++) {
             final int preset = TeamLeaderTrainPolicy.PRESETS[i];
+            final String presetLabel = TeamLeaderTrainPolicy.PRESET_LABELS[i];
+            if (i % 2 == 0) {
+                presetRow = new LinearLayout(ui);
+                presetRow.setOrientation(LinearLayout.HORIZONTAL);
+                presetRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                presetRow.setClipChildren(true);
+                presetRow.setClipToPadding(true);
+                presets.addView(presetRow, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
             Button button = new Button(ui);
-            button.setText(TeamLeaderTrainPolicy.PRESET_LABELS[i]);
+            button.setText(presetLabel);
+            button.setContentDescription(presetLabel + " " + preset);
             button.setAllCaps(false);
             button.setSingleLine(true);
-            button.setEllipsize(TextUtils.TruncateAt.END);
+            button.setEllipsize(null);
             button.setGravity(Gravity.CENTER);
+            button.setTextSize(11);
+            button.setIncludeFontPadding(false);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setMinHeight(Theme.dp(ui, 32));
+            button.setMinimumHeight(Theme.dp(ui, 32));
+            button.setPadding(Theme.dp(ui, 2), 0, Theme.dp(ui, 2), 0);
             button.setOnClickListener(v -> {
                 targetInput.setText(String.valueOf(preset));
                 TeamLeaderTrain.setTarget(preset);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(Theme.dp(ui, 2), 0, Theme.dp(ui, 2), 0);
-            presets.addView(button, lp);
+            lp.setMargins(Theme.dp(ui, 2), Theme.dp(ui, 1), Theme.dp(ui, 2), Theme.dp(ui, 1));
+            presetRow.addView(button, lp);
         }
         body.addView(presets);
 
@@ -119,11 +138,22 @@ public final class TeamLeaderTrainDialog {
             final int id = TeamLeaderTrainPolicy.LEADER_IDS[i];
             RadioButton choice = new RadioButton(ui);
             choice.setId(i + 1);
-            choice.setText(TeamLeaderTrainPolicy.LEADER_NAMES[i] + " (" + id + ")");
+            // Exact leader names ("Blanche", "Candela", "Spark") with tight radio padding
+            // so no label clips to "Blanch..."; the id stays in the content description.
+            choice.setText(TeamLeaderTrainPolicy.LEADER_NAMES[i]);
+            choice.setContentDescription(TeamLeaderTrainPolicy.LEADER_NAMES[i] + " (" + id + ")");
             choice.setSingleLine(true);
-            choice.setEllipsize(TextUtils.TruncateAt.END);
+            choice.setEllipsize(null);
             choice.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            leaders.addView(choice, new RadioGroup.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            choice.setTextSize(11);
+            choice.setIncludeFontPadding(false);
+            choice.setMinWidth(0);
+            choice.setMinimumWidth(0);
+            choice.setPadding(0, 0, Theme.dp(ui, 2), 0);
+            RadioGroup.LayoutParams choiceLp = new RadioGroup.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            choiceLp.setMargins(0, 0, Theme.dp(ui, 2), 0);
+            leaders.addView(choice, choiceLp);
             leaderButtons[i] = choice;
             if (id == currentLeader) selected = i;
         }
@@ -136,9 +166,14 @@ public final class TeamLeaderTrainDialog {
         body.addView(leaders);
 
         final EditText overrideInput = textInput(ui);
-        overrideInput.setHint("Optional NpcTemplateId override (default 9/10/11)");
+        overrideInput.setHint("9, 10, 11 or custom ID");
         overrideInput.setText(TeamLeaderTrain.npcOverride());
-        body.addView(fieldRow(ui, label(ui, "NpcTemplateId"), overrideInput));
+        TextView overrideLabel = label(ui, "Optional NpcTemplateId");
+        overrideLabel.setSingleLine(false);
+        overrideLabel.setMaxLines(2);
+        overrideLabel.setEllipsize(null);
+        overrideLabel.setTextSize(11);
+        body.addView(fieldRow(ui, overrideLabel, overrideInput));
 
         final EditText cooldownInput = numberInput(ui);
         cooldownInput.setText(String.valueOf(TeamLeaderTrain.cooldownMs()));
@@ -304,6 +339,10 @@ public final class TeamLeaderTrainDialog {
         }
         if (TeamLeaderTrainPolicy.REASON_PROMISE_NULL.equals(reason)) {
             return "Missing: promise_null. The RPC call returned a null promise.";
+        }
+        if (reason.startsWith("ui_")) {
+            return "Missing UI state: " + reason
+                    + ". Open the Battle hub once, keep the game foregrounded, then Start again.";
         }
         return "Missing state: " + reason;
     }

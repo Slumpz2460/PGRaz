@@ -860,6 +860,11 @@ void test_move_buff_mask() {
     CHECK(move_buff_mask_from_deltas(0, 0, 0, 1) == kMoveBuffDefUp);
     CHECK(move_buff_mask_from_deltas(0, 0, -2, 1) == (kMoveBuffAtkDown | kMoveBuffDefUp));
     CHECK(pgr_sbg::off::CombatMoveSettingsProto::kModifier == 0x38);
+    CHECK(pgr_sbg::off::CombatMoveSettingsProto::kType == 0x14);
+    CHECK(pgr_sbg::off::MoveModifierProto::kModifier == 0x38);
+    CHECK(pgr_sbg::off::MoveModifierProto::kVsEffect == 0xA0);
+    CHECK(pgr_sbg::off::ModifierCondition::kCondition == 0x10);
+    CHECK(pgr_sbg::off::MoveModifierMode::kFirst == 11 && pgr_sbg::off::MoveModifierMode::kLast == 14);
     CHECK(pgr_sbg::off::PokemonProtoFields::kMove2 == 0x2C);
     CHECK(pgr_sbg::off::PokemonProtoFields::kMove3 == 0x30);
     CHECK(pgr_sbg::off::BattlePartyState::kCombatLeagueTemplateId == 0x50);

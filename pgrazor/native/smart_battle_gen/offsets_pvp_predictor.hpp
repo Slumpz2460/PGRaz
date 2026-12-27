@@ -260,12 +260,28 @@ constexpr size_t kBattleResults = 0x18;  // BattleResults
 // CombatMoveSettingsProto / CombatMoveBuffsProto (0.441.2, cold-path only).
 namespace CombatMoveSettingsProto {
 constexpr size_t kUniqueId = 0x10;
+constexpr size_t kType = 0x14;      // HoloPokemonType (confirmed 0.441.2)
 constexpr size_t kPower = 0x18;
 constexpr size_t kDurationTurns = 0x28;
 constexpr size_t kEnergyDelta = 0x2C;
 constexpr size_t kBuffs = 0x30;
 constexpr size_t kModifier = 0x38;  // MoveModifierProto pointer (confirmed 0.441.2)
 }  // namespace CombatMoveSettingsProto
+
+// MoveModifierProto / ModifierCondition / MoveModifierMode (0.441.2, confirmed).
+namespace MoveModifierProto {
+constexpr size_t kModifier = 0x38;
+constexpr size_t kVsEffect = 0xA0;
+}  // namespace MoveModifierProto
+namespace ModifierCondition {
+constexpr size_t kCondition = 0x10;
+}  // namespace ModifierCondition
+namespace MoveModifierMode {
+constexpr int kFirst = 11;
+constexpr int kLast = 14;
+}  // namespace MoveModifierMode
+constexpr int kMoveModifierModeMin = MoveModifierMode::kFirst;
+constexpr int kMoveModifierModeMax = MoveModifierMode::kLast;
 
 // Confirmed Pokemon GO / Combat proto move slots (0.441.2).
 namespace PokemonProtoFields {
@@ -374,11 +390,17 @@ static_assert(off::BattleActorState::kAttackBoostsToBroadcast == 0x50, "boosts t
 static_assert(off::BattleActorState::kAttackBoostBroadcastSerialWatermark == 0x64,
               "boost broadcast watermark must stay +0x64");
 static_assert(off::CombatMoveSettingsProto::kUniqueId == 0x10, "move unique id must stay +0x10");
+static_assert(off::CombatMoveSettingsProto::kType == 0x14, "move type must stay +0x14");
 static_assert(off::CombatMoveSettingsProto::kPower == 0x18, "move power must stay +0x18");
 static_assert(off::CombatMoveSettingsProto::kDurationTurns == 0x28, "move duration turns must stay +0x28");
 static_assert(off::CombatMoveSettingsProto::kEnergyDelta == 0x2C, "move energy delta must stay +0x2C");
 static_assert(off::CombatMoveSettingsProto::kBuffs == 0x30, "move buffs must stay +0x30");
 static_assert(off::CombatMoveSettingsProto::kModifier == 0x38, "move modifier must stay +0x38");
+static_assert(off::MoveModifierProto::kModifier == 0x38, "MoveModifierProto.Modifier must stay +0x38");
+static_assert(off::MoveModifierProto::kVsEffect == 0xA0, "MoveModifierProto.VsEffect must stay +0xA0");
+static_assert(off::ModifierCondition::kCondition == 0x10, "ModifierCondition must stay +0x10");
+static_assert(off::MoveModifierMode::kFirst == 11 && off::MoveModifierMode::kLast == 14,
+              "MoveModifierMode range must stay 11..14");
 static_assert(off::PokemonProtoFields::kMove2 == 0x2C, "Move2 must stay +0x2C");
 static_assert(off::PokemonProtoFields::kMove3 == 0x30, "Move3 must stay +0x30");
 static_assert(off::BattlePartyState::kCombatLeagueTemplateId == 0x50,

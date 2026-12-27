@@ -128,6 +128,7 @@ public final class GblActionBridge {
     private static native void nativeStopGblBatch();
     private static native String nativeGetGblStatusJson();
     private static native String nativeGetGblMatchupJson();
+    private static native String nativeGetGblReaderLabels();
     private static native void nativeSetGblShieldPolicy(boolean enabled);
 
     /** Binds this singleton to the native callback trampoline. Safe to call repeatedly. */
@@ -390,6 +391,36 @@ public final class GblActionBridge {
         return "";
     }
 
+    private static String leagueFallbackLine() {
+        String tab = leagueTabLabel();
+        if (tab != null && !tab.isEmpty() && !tab.startsWith("AUTO")) {
+            // The chosen league is already cached/selected even before the panel scan finishes.
+            return "using selected " + tab + (running() ? " (scan pending)" : "");
+        }
+        return "AUTO rotation (scan pending)";
+    }
+
+    /** League status with a clear non-blocking fallback instead of a stuck "detecting...". */
+    public static String leagueStatusLine() {
+        String summary = leagueSummary();
+        return summary != null && !summary.isEmpty() ? summary : leagueFallbackLine();
+    }
+
+    /** Live CombatStateV2 / ICombatChallengeService reader labels for audit logs. */
+    public static String readerLabels() {
+        try {
+            String labels = nativeGetGblReaderLabels();
+            if (labels != null && !labels.isEmpty()) return labels;
+        } catch (Throwable ignored) { }
+        return "CombatStateV2=n/a ICombatChallengeService=n/a";
+    }
+
+    private static String telemetryStatusLine() {
+        String labels = readerLabels();
+        if (labels.contains("n/a")) labels += " (UI-button fallback)";
+        return labels;
+    }
+
     /** Read-only compact matchup snapshot for the overlay card ("" when unavailable). */
     public static String matchupJson() {
         ensureRegistered();
@@ -515,7 +546,9 @@ public final class GblActionBridge {
             return false;
         }
         loadPrefs(app);
-        if (TeamLeaderTrain.enabled() || TeamLeaderTrain.running() || TeamLeaderTrain.paused()) {
+        // Only a live Team Leader round blocks Batch GBL. Stopped, paused or errored-out
+        // training clears the busy flag so Batch GBL can start at once.
+        if (TeamLeaderTrain.running()) {
             logEntry("Start", selectedMode, selectedDay, selectedSet, 0L, "early_return:team_leader_training_active");
             return false;
         }
@@ -845,7 +878,7 @@ public final class GblActionBridge {
             + " sessionToken=" + token + " runtimeEnabled=" + runtimeEnabled
             + " foregroundGate=" + foregroundGate + " busyFlags=0x" + Integer.toHexString(busyFlags)
             + " guardReason=" + (reason == null ? "none" : reason)
-            + " CombatStateV2=n/a ICombatChallengeService=n/a");
+            + " " + readerLabels());
     }
 
     public static void show(Activity activity) {
@@ -1097,7 +1130,7 @@ public final class GblActionBridge {
                 return;
             }
             boolean ok = startSession(activity);
-            if (!ok) Toast.makeText(activity, "Could not start Batch GBL.", Toast.LENGTH_SHORT).show();
+            if (!ok) showAnchoredToast(activity, "Could not start Batch GBL.");
             refreshControls.run();
         });
 
@@ -1116,6 +1149,16 @@ public final class GblActionBridge {
             handler.post(refresh);
         });
         dialog.show();
+    }
+
+    /** Error toast anchored at the top so it never covers the Stop button at the bottom. */
+    private static void showAnchoredToast(Activity activity, String message) {
+        if (activity == null || message == null) return;
+        try {
+            Toast toast = Toast.makeText(activity, message, Toast.LENGTH_SHORT);
+            toast.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, Theme.dp(activity, 72));
+            toast.show();
+        } catch (Throwable ignored) { }
     }
 
     /** One inline switch row: label on the left, standard switch on the right. */
@@ -1166,9 +1209,10 @@ public final class GblActionBridge {
                     .append(" (caps ").append(winCap).append("/").append(lossCap).append(")")
                     .append("  |  Completed sets: ").append(completed)
                     .append("\nLeague tab: ").append(leagueTabLabel())
-                    .append("  |  Leagues: ").append(leagues.isEmpty() ? "detecting..." : leagues);
+                    .append("  |  Leagues: ").append(leagues.isEmpty() ? leagueFallbackLine() : leagues);
                 final long token = activeToken;
                 if (running() && token > 0) sb.append("\nSession token: ").append(token);
+                sb.append("\nTelemetry: ").append(telemetryStatusLine());
                 return sb.toString();
             } catch (Throwable ignored) { }
         }

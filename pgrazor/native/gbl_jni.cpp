@@ -426,6 +426,26 @@ jstring JNICALL native_get_gbl_matchup_json(JNIEnv *env, jclass) {
     return nullptr;
 }
 
+// Live CombatStateV2 / ICombatChallengeService reader availability for Java audit logs.
+jstring JNICALL native_get_gbl_reader_labels(JNIEnv *env, jclass) {
+    if (!env) return nullptr;
+    try {
+        clear_pending(env);
+        const char *cs = pgraz_gbl_combat_state_reader_label
+            ? pgraz_gbl_combat_state_reader_label() : "n/a";
+        const char *ic = pgraz_gbl_challenge_service_reader_label
+            ? pgraz_gbl_challenge_service_reader_label() : "n/a";
+        if (!cs || !*cs) cs = "n/a";
+        if (!ic || !*ic) ic = "n/a";
+        char out[96];
+        std::snprintf(out, sizeof(out), "CombatStateV2=%s ICombatChallengeService=%s", cs, ic);
+        return env->NewStringUTF(out);
+    } catch (...) {
+        clear_pending(env);
+        return nullptr;
+    }
+}
+
 void native_set_gbl_shield_policy_impl(jboolean enabled) {
     pgr_gbl::set_shield_policy(enabled == JNI_TRUE);
 }
@@ -455,6 +475,8 @@ const JNINativeMethod kMethods[] = {
      reinterpret_cast<void *>(&native_get_gbl_status_json)},
     {const_cast<char *>("nativeGetGblMatchupJson"), const_cast<char *>("()Ljava/lang/String;"),
      reinterpret_cast<void *>(&native_get_gbl_matchup_json)},
+    {const_cast<char *>("nativeGetGblReaderLabels"), const_cast<char *>("()Ljava/lang/String;"),
+     reinterpret_cast<void *>(&native_get_gbl_reader_labels)},
     {const_cast<char *>("nativeSetGblShieldPolicy"), const_cast<char *>("(Z)V"),
      reinterpret_cast<void *>(&native_set_gbl_shield_policy)},
 };
