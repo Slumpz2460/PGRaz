@@ -12,6 +12,8 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
@@ -122,6 +124,13 @@ final class GblOverlay extends LinearLayout {
     private boolean battleWasActive;
     private boolean manualExpandThisBattle;
     private long lastMatchupPollMs;
+    private long lastInBattleMs;
+    private final Handler hudHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hideAfterBattle = new Runnable() {
+        @Override public void run() {
+            if (!GblActionBridge.inBattle()) hideGblHud();
+        }
+    };
     // Modular container binding: the expanded card and compact chip reuse the root, and a
     // later layout change only needs to supply a different host/layout params via bindHost.
     private ViewGroup hostLayer;
@@ -166,7 +175,7 @@ final class GblOverlay extends LinearLayout {
         close.setFocusable(true);
         close.setOnClickListener(v -> {
             GblActionBridge.setOverlayEnabled(false);
-            setVisibility(View.GONE);
+            hideGblHud();
         });
         header.addView(close, new LayoutParams(SettingsUi.dp(activity, 28), SettingsUi.dp(activity, 28)));
         addView(header, new LayoutParams(-1, -2));
@@ -180,7 +189,7 @@ final class GblOverlay extends LinearLayout {
         scoreRow.setGravity(Gravity.CENTER_VERTICAL);
         scoreRow.setClipChildren(true);
         scoreRow.setClipToPadding(true);
-        score = SettingsUi.text(activity, "W 0  ·  L 0", (int) Theme.TYPE_BODY, Theme.ink());
+        score = SettingsUi.text(activity, "W 0 · L 0", (int) Theme.TYPE_BODY, Theme.ink());
         score.setTypeface(Theme.mono());
         score.setLetterSpacing(0f);
         score.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -351,8 +360,8 @@ final class GblOverlay extends LinearLayout {
             lp.leftMargin = hostLeftMargin;
             lp.topMargin = hostTopMargin;
         }
-        lp.width = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
-        lp.height = -2;
+        lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         return lp;
     }
 
@@ -379,20 +388,13 @@ final class GblOverlay extends LinearLayout {
         collapseToggle.setText(collapsed ? "v" : "-");
         collapseToggle.setContentDescription(I18n.t(collapsed ? "gbl_expand_overlay" : "gbl_collapse_overlay"));
         if (hostLayer != null) {
-            ensureAttached();
-            int wantWidth = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
+            // Strict wrap-content host bounds: the root never takes MATCH_PARENT width/height.
+            // Attachment is controlled by refresh(); collapsing never re-adds a hidden view.
             ViewGroup.LayoutParams cur = getLayoutParams();
-            if (!(cur instanceof FrameLayout.LayoutParams) || cur.width != wantWidth || cur.height != -2) {
+            if (!(cur instanceof FrameLayout.LayoutParams)
+                || cur.width != ViewGroup.LayoutParams.WRAP_CONTENT
+                || cur.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
                 setLayoutParams(hostLayoutParams());
-            }
-        } else {
-            ViewGroup.LayoutParams lp = getLayoutParams();
-            if (lp instanceof FrameLayout.LayoutParams) {
-                int wantWidth = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
-                if (lp.width != wantWidth) {
-                    lp.width = wantWidth;
-                    setLayoutParams(lp);
-                }
             }
         }
         applyTheme();
@@ -400,7 +402,7 @@ final class GblOverlay extends LinearLayout {
 
     private void refreshState() {
         int[] winsLosses = GblActionBridge.winsLosses();
-        String scoreText = String.format(Locale.US, "W %d  ·  L %d", winsLosses[0], winsLosses[1]);
+        String scoreText = String.format(Locale.US, "W %d · L %d", winsLosses[0], winsLosses[1]);
         if (!scoreText.contentEquals(score.getText())) score.setText(scoreText);
         String chipText = String.format(Locale.US, "W %d · L %d", winsLosses[0], winsLosses[1]);
         if (!chipText.contentEquals(collapsedChip.getText())) collapsedChip.setText(chipText);
@@ -439,14 +441,21 @@ final class GblOverlay extends LinearLayout {
             8, active ? Theme.accent() : Theme.border()));
     }
 
-    /** Shows the box only when enabled and a GBL session/battle context is active. */
+    /**
+     * Shows the box only during a live GBL battle (plus the 1.6 s grace hold after battle).
+     * Teardown is independent of the R menu: closing the HUD never dismisses the R popup,
+     * and opening/closing the R popup never hides or re-attaches the HUD.
+     */
     void refresh(boolean gate) {
-        boolean show = gate && GblActionBridge.overlayEnabled() && GblActionBridge.running();
-        int wanted = show ? View.VISIBLE : View.GONE;
-        if (getVisibility() != wanted) setVisibility(wanted);
+        boolean running = GblActionBridge.running();
+        boolean battle = running && GblActionBridge.inBattle();
+        long now = System.currentTimeMillis();
+        if (battle) lastInBattleMs = now;
+        boolean hold = battle || (lastInBattleMs != 0 && now - lastInBattleMs <= MATCHUP_GRACE_MS);
+        boolean show = gate && running && GblActionBridge.overlayEnabled() && hold;
         if (!show) {
-            // Session stopped/hidden: clear stale collapsed flags and restore the expanded
-            // card for the next start. Clear only once per transition.
+            // Session stopped, overlay hidden or battle ended: clear stale collapsed flags and
+            // remove both the W/L card and the matchup host from the overlay parent.
             boolean hadStale = collapsed || manualExpandThisBattle || battleWasActive;
             battleWasActive = false;
             manualExpandThisBattle = false;
@@ -456,13 +465,15 @@ final class GblOverlay extends LinearLayout {
                 applyDetailsState();
                 GblActionBridge.clearOverlayCollapsedState();
             }
+            hideGblHud();
             return;
         }
+        hudHandler.removeCallbacks(hideAfterBattle);
+        if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
         ensureAttached();
         // Auto-collapse once when entering a live battle gate only when the matchup card is
         // disabled. With the card enabled the HUD stays expanded so combat taps never turn it
         // into a grey chip/bar and the live matchup card remains visible.
-        boolean battle = GblActionBridge.inBattle();
         boolean card = GblActionBridge.matchupCardEnabled();
         if (battle && !battleWasActive) {
             GblActionBridge.clearOverlayCollapsedState();
@@ -473,37 +484,87 @@ final class GblOverlay extends LinearLayout {
             }
         }
         if (!battle && battleWasActive) {
-            // Battle ended: clear the collapsed flag and restore the expanded card.
+            // Battle ended: keep the last card for the grace window, then tear down.
             manualExpandThisBattle = false;
             if (collapsed) setCollapsedState(false, false);
             GblActionBridge.clearOverlayCollapsedState();
+            hudHandler.removeCallbacks(hideAfterBattle);
+            hudHandler.postDelayed(hideAfterBattle, MATCHUP_GRACE_MS);
         }
         if (!battle) manualExpandThisBattle = false;
         battleWasActive = battle;
         refreshState();
     }
 
+    /**
+     * Tears down the GBL HUD: cancels pending HUD runnables, hides the matchup card and removes
+     * the W/L card (with its matchup host) from the overlay parent so no pill or dark bar stays
+     * pinned over the map. It never touches the R menu.
+     */
+    void hideGblHud() {
+        hudHandler.removeCallbacks(hideAfterBattle);
+        lastInBattleMs = 0;
+        lastMatchupPollMs = 0;
+        battleWasActive = false;
+        manualExpandThisBattle = false;
+        if (matchupCard.hasData() || matchupCard.isMatchActive()) matchupCard.reset();
+        setMatchupCardVisibleRaw(false);
+        if (getVisibility() != View.GONE) setVisibility(View.GONE);
+        ViewGroup current = getParent() instanceof ViewGroup ? (ViewGroup) getParent() : null;
+        if (current != null) current.removeView(this);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        hudHandler.removeCallbacks(hideAfterBattle);
+        super.onDetachedFromWindow();
+    }
+
     private void refreshMatchupCard() {
-        boolean showCard = !collapsed && detailsExpanded && GblActionBridge.matchupCardEnabled();
+        long now = System.currentTimeMillis();
+        boolean battleHold = isBattleHold(now);
+        // In battle the card occupies its dedicated slot even when the details row is closed.
+        boolean showCard = GblActionBridge.matchupCardEnabled()
+            && !collapsed && (detailsExpanded || battleHold);
         if (!showCard) {
             setMatchupCardVisible(false);
             return;
         }
-        long now = System.currentTimeMillis();
         if (now - lastMatchupPollMs < 250 && matchupCard.hasData()) {
             setMatchupCardVisible(true);
             return;
         }
         lastMatchupPollMs = now;
         boolean shown = matchupCard.update(GblActionBridge.cachedMatchupJson());
-        // Hide/zero-height only outside battle with no valid cached matchup. In battle or
-        // while a match is active the last valid card is held through transient gaps.
-        boolean hold = GblActionBridge.inBattle() || matchupCard.isMatchActive();
-        setMatchupCardVisible(shown || (hold && matchupCard.hasData()));
+        // Keep the valid card visible and measured through in-battle gaps; hide/zero-height
+        // only outside battle with no valid cached matchup.
+        setMatchupCardVisible(shown || (battleHold && matchupCard.hasData()));
+    }
+
+    private boolean isBattleHold(long now) {
+        return GblActionBridge.inBattle()
+            || (lastInBattleMs != 0 && now - lastInBattleMs <= MATCHUP_GRACE_MS)
+            || matchupCard.isMatchActive();
     }
 
     /** Shows the matchup card or collapses it to GONE with a 0dp height (no grey host bar). */
     private void setMatchupCardVisible(boolean show) {
+        long now = System.currentTimeMillis();
+        // During battle with valid cached telemetry the card is never zero-sized or left as an
+        // empty bar; GONE + 0dp is used only outside battle with no valid cached matchup.
+        boolean stayInBattle = isBattleHold(now) && matchupCard.hasData()
+            && GblActionBridge.matchupCardEnabled();
+        boolean visible = show || stayInBattle;
+        int vis = visible ? View.VISIBLE : View.GONE;
+        if (matchupCard.getVisibility() != vis) matchupCard.setVisibility(vis);
+        ViewGroup.LayoutParams lp = matchupCard.getLayoutParams();
+        int height = visible ? SettingsUi.dp(activity, MATCHUP_CARD_HEIGHT_DP) : 0;
+        if (lp != null && lp.height != height) {
+            lp.height = height;
+            matchupCard.setLayoutParams(lp);
+        }
+    }
+
+    private void setMatchupCardVisibleRaw(boolean show) {
         int vis = show ? View.VISIBLE : View.GONE;
         if (matchupCard.getVisibility() != vis) matchupCard.setVisibility(vis);
         ViewGroup.LayoutParams lp = matchupCard.getLayoutParams();
@@ -543,10 +604,9 @@ final class GblOverlay extends LinearLayout {
             int padH = SettingsUi.dp(activity, 7);
             int padTop = SettingsUi.dp(activity, 5);
             int padBottom = SettingsUi.dp(activity, 6);
-            // Expanded HUD: reserve the top-left corner used by the floating R launcher so the
-            // badge never covers "GBL W/L", win/loss counts, "-" or the close button.
-            int badgeClear = SettingsUi.dp(activity, 46);
-            setPadding(padH + badgeClear, padTop + badgeClear, padH, padBottom);
+            // Edge-docked card with explicit safe margins; the content spans the full card
+            // width so "W 0 · L 0" and the ON/RUNNING pills never clip against the corner.
+            setPadding(padH, padTop, padH, padBottom);
         }
         title.setTextColor(Theme.accent());
         close.setTextColor(Theme.muted());
@@ -652,6 +712,7 @@ final class GblOverlay extends LinearLayout {
         private final Path cardPath = new Path();
         private boolean valid;
         private long lastValidMs;
+        private long lastInBattleMs;
         private boolean matchActive;
         private String activeName = "", foeName = "";
         private int activeType0, activeType1, foeType0, foeType1;
@@ -694,7 +755,12 @@ final class GblOverlay extends LinearLayout {
             try {
                 JSONObject o = new JSONObject(json == null ? "{}" : json);
                 boolean inBattleNow = o.optInt("inBattle", 0) != 0;
-                matchActive = inBattleNow || o.optInt("matchActive", 0) != 0;
+                if (inBattleNow) {
+                    lastInBattleMs = now;
+                    matchActive = true;
+                } else if (matchActive && (lastInBattleMs == 0 || now - lastInBattleMs > MATCHUP_GRACE_MS)) {
+                    matchActive = false;
+                }
                 boolean ok = o.optInt("valid", 0) != 0 && inBattleNow;
                 JSONObject a = o.optJSONObject("active");
                 JSONObject f = o.optJSONObject("foe");
@@ -740,24 +806,36 @@ final class GblOverlay extends LinearLayout {
                     return true;
                 }
                 // Transient gap (switch/charge/KO frame) or cache refresh: hold the last valid
-                // card during the grace window or while the match is still active, and never
-                // wipe valid telemetry on a HUD tap.
+                // card only inside the 1.6 s grace window, and never wipe valid telemetry on a
+                // HUD tap. A stale matchActive flag must not pin the card over the map.
                 if (valid) {
-                    if (now - lastValidMs <= MATCHUP_GRACE_MS || matchActive) return true;
+                    if (now - lastValidMs <= MATCHUP_GRACE_MS) return true;
                     valid = false;
+                    matchActive = false;
                     setContentDescription(I18n.t("gbl_matchup_unavailable"));
                     invalidate();
                 }
                 return false;
             } catch (Throwable ignored) {
-                if (valid && (matchActive || now - lastValidMs <= MATCHUP_GRACE_MS)) return true;
+                if (valid && now - lastValidMs <= MATCHUP_GRACE_MS) return true;
             }
             if (valid) {
                 valid = false;
+                matchActive = false;
                 setContentDescription(I18n.t("gbl_matchup_unavailable"));
                 invalidate();
             }
             return false;
+        }
+
+        /** Clears the last match telemetry so a torn-down card cannot re-show stale data. */
+        void reset() {
+            valid = false;
+            matchActive = false;
+            lastValidMs = 0;
+            lastInBattleMs = 0;
+            setContentDescription(I18n.t("gbl_matchup_unavailable"));
+            invalidate();
         }
 
         private int[] typesOf(JSONArray array) {

@@ -104,6 +104,8 @@ public final class GblActionBridge {
     // Overlay polling cache: the HUD refreshes at 10 Hz, so status/matchup JNI reads are
     // throttled and shared instead of hitting the native engine on every UI frame.
     private static final Object CACHE_LOCK = new Object();
+    private static final long MATCHUP_TTL_MS = 400L;
+    private static final long MATCHUP_FRESH_MS = 1600L;
     private static String cachedStatusJson = "";
     private static long cachedStatusAtMs;
     private static String cachedMatchupJson = "";
@@ -434,32 +436,36 @@ public final class GblActionBridge {
     public static String cachedMatchupJson() {
         long now = System.currentTimeMillis();
         synchronized (CACHE_LOCK) {
-            if (cachedMatchupAtMs != 0 && now - cachedMatchupAtMs < 400L) return cachedMatchupJson;
+            if (cachedMatchupAtMs != 0 && now - cachedMatchupAtMs < MATCHUP_TTL_MS) return cachedMatchupJson;
         }
         String text = matchupJson();
         synchronized (CACHE_LOCK) {
-            if (text != null && !text.isEmpty()) {
-                cachedMatchupJson = text;
-            } else if (cachedMatchupJson.isEmpty()) {
-                cachedMatchupJson = "";
-            }
+            // Never keep a stale inBattle/valid sample alive after the native side stops
+            // reporting: the HUD hides on battle exit and the R menu stays open on the map.
+            cachedMatchupJson = text == null ? "" : text;
             cachedMatchupAtMs = now;
             return cachedMatchupJson;
         }
     }
 
-    /** True while the native engine reports a live battle gate (used for auto-collapse). */
+    /** True only while the native engine reports a fresh, valid live battle gate. */
     public static boolean inBattle() {
+        if (!running()) return false;
         String text = cachedMatchupJson();
         if (text.isEmpty()) return false;
+        long now = System.currentTimeMillis();
+        synchronized (CACHE_LOCK) {
+            if (cachedMatchupAtMs == 0 || now - cachedMatchupAtMs > MATCHUP_FRESH_MS) return false;
+        }
         try {
             JSONObject o = new JSONObject(text);
-            return o.optInt("inBattle", 0) != 0;
+            return o.optInt("valid", 0) != 0 && o.optInt("inBattle", 0) != 0;
         } catch (Throwable ignored) { return false; }
     }
 
     /** True when the active Pokemon has enough energy for a charged move (full charge). */
     public static boolean chargedReady() {
+        if (!running()) return false;
         String text = cachedMatchupJson();
         if (text.isEmpty()) return false;
         try {

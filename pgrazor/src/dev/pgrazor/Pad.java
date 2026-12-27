@@ -46,6 +46,8 @@ public final class Pad {
     // Floating in-battle GBL W/L control box (Automation -> GBL settings switch, synced both ways).
     private GblOverlay gblOverlay;
     private OverlayDrag gblOverlayDrag;
+    // Battle transition latch: the R menu hides once per battle entry, never on every tick.
+    private boolean combatWasActive;
     // Throttled stale-token reconciliation so runs never stay stuck on Autodetecting.../0/0.
     private long lastNativeSyncMs;
     private TextView vgpActivity, buddyEmotionStatus, catchChance;
@@ -272,9 +274,10 @@ public final class Pad {
         hudStatsLayout.rightMargin=dp(12);hudStatsLayout.topMargin=dp(224);overlays.addView(hudStatsOverlay,hudStatsLayout);
         hudStatsOverlay.setVisibility(View.GONE);hudStatsDrag=OverlayDrag.attach(overlays,hudStatsOverlay,"hud-stats");
         gblOverlay=new GblOverlay(host);
-        FrameLayout.LayoutParams gblLayout=new FrameLayout.LayoutParams(dp(196),-2,Gravity.TOP|Gravity.LEFT);
-        gblLayout.leftMargin=dp(12);gblLayout.topMargin=dp(500);
-        gblOverlay.bindHost(overlays,gblLayout,dp(12),dp(500));
+        // Edge-docked top-left with explicit safe margins and strict wrap-content bounds.
+        FrameLayout.LayoutParams gblLayout=new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT,Gravity.TOP|Gravity.LEFT);
+        gblLayout.leftMargin=dp(12);gblLayout.topMargin=dp(156);
+        gblOverlay.bindHost(overlays,gblLayout,dp(12),dp(156));
         overlays.addView(gblOverlay,gblLayout);gblOverlay.setVisibility(View.GONE);
         gblOverlayDrag=OverlayDrag.attach(overlays,gblOverlay,"gbl-overlay");
         encounterBadge=text("",12,ink());encounterBadge.setPadding(dp(10),dp(6),dp(10),dp(6));encounterBadge.setSingleLine(true);encounterBadge.setBackground(rounded(surface(),10));
@@ -534,7 +537,10 @@ public final class Pad {
         // Active GBL combat: hide overlapping modals/drawers and conflicting floating controls
         // so they cannot cover the charged-move minigame or battle buttons.
         boolean combat=GblActionBridge.running()&&GblActionBridge.inBattle();
-        if(combat&&quickMenu!=null&&quickMenu.isShowing())quickMenu.hide();
+        // Hide the R menu once when a battle starts. A reopened menu stays open; stale
+        // battle state can never snap it shut on the map or loop it closed every tick.
+        if(combat&&!combatWasActive&&quickMenu!=null&&quickMenu.isShowing())quickMenu.hide();
+        combatWasActive=combat;
         if(combat&&stick.isHeld())stick.release(true);
         if(gymFeedOverlay!=null)gymFeedOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);
         boolean black=ShundoSniper.dark()&&!settings.isVisible();
@@ -582,7 +588,7 @@ public final class Pad {
         String routeReward=Control.takeGameRoutesRewardNotice();
         if(!routeReward.isEmpty()&&!layer.hidden())Toast.makeText(activity,routeReward,Toast.LENGTH_LONG).show();
         if(gameRoutesOverlay!=null)gameRoutesOverlay.refresh(!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);
-        if(cooldownTimer!=null){cooldownTimer.setVisibility(Control.cooldownOverlay()&&!combat?View.VISIBLE:View.GONE);setTextIfChanged(cooldownTimer,"☰  "+Cooldown.label());int cooldownColor=Cooldown.remaining()>0?Theme.warn():accent();if(cooldownTimer.getCurrentTextColor()!=cooldownColor)cooldownTimer.setTextColor(cooldownColor);}
+        if(cooldownTimer!=null){int cooldownWanted=Control.cooldownOverlay()&&!combat?View.VISIBLE:View.GONE;if(cooldownTimer.getVisibility()!=cooldownWanted){cooldownTimer.setVisibility(cooldownWanted);if(cooldownWanted==View.VISIBLE&&cooldownDrag!=null)cooldownDrag.refreshBounds();}setTextIfChanged(cooldownTimer,"☰  "+Cooldown.label());int cooldownColor=Cooldown.remaining()>0?Theme.warn():accent();if(cooldownTimer.getCurrentTextColor()!=cooldownColor)cooldownTimer.setTextColor(cooldownColor);}
         // The view combines this Pad-side gate with Control.localTimeOverlay()/desiredEnabled() and its own throttle;
         // a false gate (settings open, quick menu up, or overlays hidden) stops its clock work entirely.
         if(localTime!=null){localTime.refresh(!layer.hidden()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing())&&!combat);}
@@ -590,8 +596,9 @@ public final class Pad {
             hudStatsOverlay.refresh(!layer.hidden()&&!settings.isVisible()&&!combat);
             if(before!=View.VISIBLE&&hudStatsOverlay.getVisibility()==View.VISIBLE&&hudStatsDrag!=null)hudStatsDrag.refreshBounds();}
         if(gblOverlay!=null){int before=gblOverlay.getVisibility();
-            gblOverlay.refresh(!layer.hidden()&&!settings.isVisible()&&!(quickMenu!=null&&quickMenu.isShowing()));
-            if(gblOverlay.getVisibility()==View.VISIBLE)gblOverlay.ensureAttached();
+            // Independent of the R menu: opening or dismissing the menu never hides, shows,
+            // re-attaches or tears down the GBL HUD.
+            gblOverlay.refresh(!layer.hidden()&&!settings.isVisible());
             if(before!=View.VISIBLE&&gblOverlay.getVisibility()==View.VISIBLE&&gblOverlayDrag!=null)gblOverlayDrag.refreshBounds();}
         if (lastEnabled != Control.engine.enabled) { lastEnabled = Control.engine.enabled; stick.invalidate(); }
         // The launcher's status dot shows whether spoofing is on; redraw it only when that changes.
@@ -886,7 +893,7 @@ public final class Pad {
         if(quickMenu!=null){quickMenu.destroy();quickMenu=null;}
         if(cooldownDrag!=null){cooldownDrag.detach();cooldownDrag=null;}if(vgpDrag!=null){vgpDrag.detach();vgpDrag=null;}if(transferDrag!=null){transferDrag.detach();transferDrag=null;}if(gameRoutesDrag!=null){gameRoutesDrag.detach();gameRoutesDrag=null;}
         if(hudStatsDrag!=null){hudStatsDrag.detach();hudStatsDrag=null;}if(hudStatsOverlay!=null){hudStatsOverlay.close();overlays.removeView(hudStatsOverlay);hudStatsOverlay=null;}
-        if(gblOverlayDrag!=null){gblOverlayDrag.detach();gblOverlayDrag=null;}if(gblOverlay!=null){overlays.removeView(gblOverlay);gblOverlay=null;}
+        if(gblOverlayDrag!=null){gblOverlayDrag.detach();gblOverlayDrag=null;}if(gblOverlay!=null){gblOverlay.hideGblHud();overlays.removeView(gblOverlay);gblOverlay=null;}combatWasActive=false;
         if(localTimeDrag!=null){localTimeDrag.detach();localTimeDrag=null;}if(localTime!=null){localTime.close();overlays.removeView(localTime);localTime=null;}
         if(buddyEmotionDrag!=null){buddyEmotionDrag.detach();buddyEmotionDrag=null;}
         if(buddyEmotionStatus!=null)overlays.removeView(buddyEmotionStatus);

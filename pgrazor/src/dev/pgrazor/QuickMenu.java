@@ -134,6 +134,7 @@ public final class QuickMenu {
     private final Handler backdropHandler=new Handler(Looper.getMainLooper());
     private final Runnable nextBackdrop=this::captureBackdrop;
     private boolean copyingBackdrop;
+    private int backdropGeneration;
     private final List<TextView> rowLabels = new ArrayList<>();
     private final List<MenuIcon> rowIcons = new ArrayList<>();
     private final List<LinearLayout> iconTiles = new ArrayList<>();
@@ -242,16 +243,22 @@ public final class QuickMenu {
 
         popup=new Dialog(activity,android.R.style.Theme_Material_Panel);
         popup.setContentView(root,new ViewGroup.LayoutParams(-1,-1));
-        popup.setCancelable(true);popup.setCanceledOnTouchOutside(true);
+        // Outside touches pass through to the game and the floating HUDs; they must never
+        // dismiss this menu or steal the tap. Only the R toggle or the close row dismisses it.
+        popup.setCancelable(true);popup.setCanceledOnTouchOutside(false);
         popup.setOnDismissListener(d->{
             shownX=shownY=shownWidth=shownHeight=-1;
+            backdropGeneration++;
+            copyingBackdrop=false;
             backdropHandler.removeCallbacks(nextBackdrop);
             backdrop.setImageDrawable(null);
         });
         Window popupWindow=popup.getWindow();
         if(popupWindow!=null){
-            popupWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
-            popupWindow.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            popupWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            popupWindow.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
             popupWindow.setDimAmount(0);popupWindow.setGravity(Gravity.TOP|Gravity.LEFT);popupWindow.setWindowAnimations(0);
             configureWindow(popupWindow);
         }
@@ -683,7 +690,14 @@ public final class QuickMenu {
     }
     public boolean isShowing() { return popup.isShowing(); }
     public void toggle() { if (isShowing()) hide(); else show(); }
-    public void hide() { if(popup.isShowing())popup.dismiss(); }
+    public void hide() {
+        // Cancel every pending menu callback before dismissing so no stale repost can
+        // close or disturb the menu after it is reopened.
+        backdropHandler.removeCallbacks(nextBackdrop);
+        backdropGeneration++;
+        copyingBackdrop=false;
+        if(popup.isShowing())popup.dismiss();
+    }
     public void show() {
         updateIconMode();
         updateVisibility();
@@ -694,6 +708,7 @@ public final class QuickMenu {
         if(!popup.isShowing())popup.show();
         position();
         configureWindow(popup.getWindow());
+        backdropGeneration++;
         backdropHandler.removeCallbacks(nextBackdrop);
         backdropHandler.post(nextBackdrop);
     }
@@ -877,9 +892,15 @@ public final class QuickMenu {
     }
 
     private void configureWindow(Window window){
-        if(window!=null)window.setClipToOutline(true);
+        if(window==null)return;
+        // Non-modal outside touches go to the underlying game and overlays; no watch-outside
+        // flag and no outside-touch dismissal.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
+        window.setClipToOutline(true);
         Theme.configureAcrylicWindow(window,activity);
-        if(window!=null&&Build.VERSION.SDK_INT>=31)window.setBackgroundBlurRadius(0);
+        if(Build.VERSION.SDK_INT>=31)window.setBackgroundBlurRadius(0);
     }
 
     private SurfaceView gameSurface(View view){
@@ -896,6 +917,7 @@ public final class QuickMenu {
 
     private void captureBackdrop(){
         if(!popup.isShowing()||backdrop.getVisibility()!=View.VISIBLE||copyingBackdrop)return;
+        final int generation=backdropGeneration;
         SurfaceView surface=gameSurface(parent);
         if(surface==null||shownWidth<1||shownHeight<1){
             backdropHandler.postDelayed(nextBackdrop,500);
@@ -912,13 +934,14 @@ public final class QuickMenu {
         try{
             PixelCopy.request(surface,area,frame,result->{
                 copyingBackdrop=false;
+                if(generation!=backdropGeneration){frame.recycle();return;}
                 if(result==PixelCopy.SUCCESS&&popup.isShowing()&&backdrop.getVisibility()==View.VISIBLE)backdrop.setImageBitmap(frame);
                 else frame.recycle();
                 if(popup.isShowing())backdropHandler.postDelayed(nextBackdrop,250);
             },backdropHandler);
         }catch(RuntimeException unavailable){
             copyingBackdrop=false;frame.recycle();
-            if(popup.isShowing())backdropHandler.postDelayed(nextBackdrop,1000);
+            if(generation==backdropGeneration&&popup.isShowing())backdropHandler.postDelayed(nextBackdrop,1000);
         }
     }
 
