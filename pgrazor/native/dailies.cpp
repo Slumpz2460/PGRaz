@@ -1197,6 +1197,16 @@ struct TeamLeaderAuto {
  void *shield_modal_seen=nullptr;
 } g_tl_auto;
 
+// UI navigation fallback for Team Leader Training when the RPC entry methods are not
+// available (null_method_info): opens the Battle hub, picks Blanche/Candela/Spark (or the
+// NpcTemplateId override), and drives the same game screens the Battle hub uses.
+struct TeamLeaderUiEntry {
+ bool active=false;
+ uint64_t started_ms=0,last_action_ms=0,hub_ms=0,league_ms=0;
+ int hub_tries=0,submits=0;
+ std::string leader_key,last_league,last_error;
+} g_tl_ui;
+
 bool tl_prepare(const PgrSharedMetadataOutput *metadata){
  if(!metadata)return false;
  md=metadata;
@@ -1305,6 +1315,89 @@ int pgr_team_leader_close_result(uint64_t now_ms,const PgrSharedMetadataOutput *
 }
 
 bool pgr_team_leader_battle_active(){return g_tl_battle_active;}
+
+void pgr_team_leader_ui_entry_reset(){
+ g_tl_ui=TeamLeaderUiEntry{};
+}
+
+const char *pgr_team_leader_ui_entry_error(){
+ return g_tl_ui.last_error.empty()?"":g_tl_ui.last_error.c_str();
+}
+
+int pgr_team_leader_ui_entry(uint64_t now_ms,const PgrSharedMetadataOutput *metadata,const char *npc_template_id){
+ if(!tl_prepare(metadata))return -1;
+ TeamLeaderUiEntry &st=g_tl_ui;
+ try{
+  const uint64_t now=now_ms?now_ms:clock_ms();
+  if(!st.active){
+   st=TeamLeaderUiEntry{};
+   st.active=true;st.started_ms=now;
+   const char *raw=npc_template_id?npc_template_id:"";
+   if(std::strcmp(raw,"10")==0)st.leader_key="candela";
+   else if(std::strcmp(raw,"11")==0)st.leader_key="spark";
+   else if(std::strcmp(raw,"9")==0||!raw[0])st.leader_key="blanche";
+   else{st.leader_key=raw;for(char &c:st.leader_key)if(c>='A'&&c<='Z')c=char(c+32);}
+  }
+  if(scene_transition_active(now))return 0;
+  // A battle or its results already up: hand over to the GBL-style auto-battle poll.
+  if(probe_screen("Niantic.Holoholo.Combat.Resolution","CombatResolveGuiController",true)){
+   st.active=false;g_tl_battle_active=false;return 2;
+  }
+  Root gui=probe_screen("Niantic.Holoholo.Combat.UI","CombatVNextGuiController");
+  if(gui){st.active=false;g_tl_battle_active=true;return 1;}
+  if(now-st.started_ms>150000){
+   st.last_error="ui_entry_timeout";st.active=false;return -2;
+  }
+  if(st.last_action_ms&&now-st.last_action_ms<350)return 0;
+  if(press_conversation()){st.last_action_ms=now;return 0;}
+  if(close_info_cards()){st.last_action_ms=now;return 0;}
+  if(Root s=probe_screen("Niantic.Holoholo.Combat.NpcTrainers","NpcTrainerInterstitialGui")){
+   check_permission();call(s.get(),"PressChallenge");mark_scene_transition(now);st.last_action_ms=now;return 0;
+  }
+  if(Root w=live_named("Niantic.Holoholo.Combat.PokemonPartyState","CombatPokemonPartyWidget")){
+   if(st.submits>=3){st.last_error="ui_party_rejected";st.active=false;return -4;}
+   check_permission();call(w.get(),"SubmitButtonPressed");mark_scene_transition(now);++st.submits;st.last_action_ms=now;return 0;
+  }
+  if((!st.league_ms||now-st.league_ms>3500)&&live_named("Niantic.Holoholo.Combat.LeagueState","CombatLeagueWidget")){
+   std::string name;int visible_panels=0;Root b=league_button(name,visible_panels);
+   if(b){
+    check_permission();call(b.get(),"Press");mark_scene_transition(now);
+    st.league_ms=st.last_action_ms=now;st.last_league=name;return 0;
+   }
+   if(visible_panels>0){st.last_error="ui_no_open_league";st.active=false;return -5;}
+   return 0;
+  }
+  if(training_hub_ready(now,true)||live_named("Niantic.Holoholo.Combat.HubState.Training","NpcTrainerWidget")){
+   Root widgets=objects_of(cls_or_null("Niantic.Holoholo.Combat.HubState.Training","NpcTrainerWidget"));
+   const size_t n=array_length(widgets.get());
+   void *pick=nullptr,*first=nullptr;std::string pick_name,first_name,all;
+   for(size_t i=0;i<n&&i<8;++i){
+    void *w=element(widgets.get(),i);if(!w||!active_in_hierarchy(w))continue;
+    std::string label=component_text(w);
+    if(all.size()<180)all+=label+"; ";
+    if(!first){first=w;first_name=label;}
+    std::string lower=label;for(char &c:lower)if(c>='A'&&c<='Z')c=char(c+32);
+    if(!pick&&lower.find(st.leader_key)!=std::string::npos){pick=w;pick_name=label;}
+   }
+   if(!pick&&first){pick=first;pick_name=first_name;}
+   if(pick){
+    Root keep(pick);check_permission();call(keep.get(),"OnClick");mark_scene_transition(now);
+    st.last_action_ms=now;st.hub_tries=0;return 0;
+   }
+   if(n>0){st.last_error="ui_leader_unavailable: "+all;st.active=false;return -3;}
+   return 0;
+  }
+  if(st.hub_ms&&now-st.hub_ms<8000)return 0;
+  if(st.hub_tries>=3){st.last_error="ui_hub_unavailable";st.active=false;return -6;}
+  Root spawner=resolve("Niantic.Holoholo.Combat.HubState","ICombatHubSpawner");
+  if(!spawner){st.last_error="ui_hub_spawner_missing";st.active=false;return -6;}
+  check_permission();void *args[]={nullptr};call(spawner.get(),"SpawnCombatHub",1,args);
+  mark_scene_transition(now);++st.hub_tries;st.hub_ms=st.last_action_ms=now;return 0;
+ }catch(...){
+  st.last_error=st.last_error.empty()?"ui_entry_exception":st.last_error;
+  st.active=false;return -1;
+ }
+}
 
 bool pgr_dailies_training_battle(){return training_battle.load(std::memory_order_acquire)||g_tl_battle_active;}
 void pgr_dailies_stop(){

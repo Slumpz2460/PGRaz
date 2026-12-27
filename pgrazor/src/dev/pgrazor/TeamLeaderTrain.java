@@ -11,7 +11,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Team Leader VNext Training controller.
+ * Team Leader Training controller.
  *
  * <p>Runs a GBL-style auto-battle medal loop: the native bridge opens the selected Team Leader
  * battle, drives fast attacks, Smart charged moves and shields until the game resolves that

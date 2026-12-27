@@ -1,6 +1,6 @@
 package dev.pgrazor;
 
-/** Host JVM checks for the Team Leader VNext Training entry state, throttling, backoff and enums. */
+/** Host JVM checks for the Team Leader Training entry state, throttling, backoff and enums. */
 public final class TeamLeaderTrainPolicyTest {
     private static int failures;
 

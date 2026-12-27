@@ -4,7 +4,7 @@
 
 struct PgrSharedMetadataOutput;
 
-// Team Leader VNext Training bridge. Java queues one round through JNI; the game owner
+// Team Leader Training bridge. Java queues one round through JNI; the game owner
 // thread (encounter_host tick) resolves CombatChallengeRpcService from the scene container,
 // invokes OpenTeamLeaderVNextCombatSession and CompleteTeamLeaderVNextCombatSession (with
 // CombatChallengeService.CompleteNpcBattle kept as fallback), and publishes the Result codes.

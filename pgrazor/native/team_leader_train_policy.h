@@ -1,5 +1,5 @@
 #pragma once
-// Pure Team Leader VNext Training rules shared with the host C++ checks. Mirrors
+// Pure Team Leader Training rules shared with the host C++ checks. Mirrors
 // pgrazor/src/dev/pgrazor/TeamLeaderTrainPolicy.java (Java 8) for the exact Result enums,
 // leader template ids, preset sizing and backoff schedule.
 #include <cstdint>

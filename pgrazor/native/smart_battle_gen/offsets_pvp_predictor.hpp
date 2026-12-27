@@ -264,10 +264,41 @@ constexpr size_t kPower = 0x18;
 constexpr size_t kDurationTurns = 0x28;
 constexpr size_t kEnergyDelta = 0x2C;
 constexpr size_t kBuffs = 0x30;
+constexpr size_t kModifier = 0x38;  // MoveModifierProto pointer (confirmed 0.441.2)
 }  // namespace CombatMoveSettingsProto
+
+// Confirmed Pokemon GO / Combat proto move slots (0.441.2).
+namespace PokemonProtoFields {
+constexpr size_t kMove2 = 0x2C;
+constexpr size_t kMove3 = 0x30;
+}  // namespace PokemonProtoFields
+namespace BattlePartyState {
+constexpr size_t kCombatLeagueTemplateId = 0x50;  // BattlePartyCombatLeagueTemplateId
+}  // namespace BattlePartyState
+
+// Confirmed Pokemon GO 0.441.2 dump.cs type indices / method slots used by the Team Leader
+// and GBL entry paths. Method names resolved by reflection: GetCombatNpcTrainer(string,string),
+// GetAllCombatNpcTrainerNames(), CreateNpcCombatChallenge(profile, leagueId, pokemon, type=1),
+// StartNpcCombat, GetNpcCombatRewards, StartMatchmaking(string,IEnumerable<ulong>), MatchFound,
+// plus OpenNpcCombatSessionData/OpenNpcCombatSessionResponseData; interfaces
+// ICombatChallengeService, IVsSeekerService, IBattlePartyService, ArenaCombatState.
+namespace Confirmed04412 {
+constexpr int kNpcCombatStarterTypeDefIndex = 6357;
+constexpr int kStartNpcCombatSlot = 6288;
+constexpr int kNpcCombatStateTypeDefIndex = 6297;
+constexpr int kNpcCombatResolveStateTypeDefIndex = 6062;
+constexpr int kCombatMoveSettingsProtoTypeDefIndex = 16223;
+constexpr int kCombatMoveBuffsProtoTypeDefIndex = 16220;
+constexpr int kHoloPokemonMoveTypeDefIndex = 17137;
+constexpr int kCombatLeagueProtoTypeDefIndex = 18718;
+}  // namespace Confirmed04412
 
 namespace CombatMoveBuffsProto {
 constexpr size_t kFieldsStart = 0x10;
+constexpr size_t kAttackerAttackStatChange = 0x10;
+constexpr size_t kAttackerDefenseStatChange = 0x14;
+constexpr size_t kTargetAttackStatChange = 0x18;
+constexpr size_t kTargetDefenseStatChange = 0x1C;
 constexpr size_t kBuffActivationChance = 0x20;
 }  // namespace CombatMoveBuffsProto
 
@@ -347,6 +378,19 @@ static_assert(off::CombatMoveSettingsProto::kPower == 0x18, "move power must sta
 static_assert(off::CombatMoveSettingsProto::kDurationTurns == 0x28, "move duration turns must stay +0x28");
 static_assert(off::CombatMoveSettingsProto::kEnergyDelta == 0x2C, "move energy delta must stay +0x2C");
 static_assert(off::CombatMoveSettingsProto::kBuffs == 0x30, "move buffs must stay +0x30");
+static_assert(off::CombatMoveSettingsProto::kModifier == 0x38, "move modifier must stay +0x38");
+static_assert(off::PokemonProtoFields::kMove2 == 0x2C, "Move2 must stay +0x2C");
+static_assert(off::PokemonProtoFields::kMove3 == 0x30, "Move3 must stay +0x30");
+static_assert(off::BattlePartyState::kCombatLeagueTemplateId == 0x50,
+              "BattlePartyCombatLeagueTemplateId must stay +0x50");
+static_assert(off::CombatMoveBuffsProto::kAttackerAttackStatChange == 0x10,
+              "attacker attack stage change must stay +0x10");
+static_assert(off::CombatMoveBuffsProto::kAttackerDefenseStatChange == 0x14,
+              "attacker defense stage change must stay +0x14");
+static_assert(off::CombatMoveBuffsProto::kTargetAttackStatChange == 0x18,
+              "target attack stage change must stay +0x18");
+static_assert(off::CombatMoveBuffsProto::kTargetDefenseStatChange == 0x1C,
+              "target defense stage change must stay +0x1C");
 static_assert(off::CombatMoveBuffsProto::kBuffActivationChance == 0x20,
               "buff activation chance must stay +0x20");
 static_assert(off::StartTeamLeaderBattleProto::kRoster == 0x10, "StartTeamLeaderBattleProto.Roster must stay +0x10");

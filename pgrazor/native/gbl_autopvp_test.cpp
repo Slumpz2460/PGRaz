@@ -806,9 +806,9 @@ int main() {
         const size_t obs_pos = observed.find("\"foe\":");
         assert(obs_pos != std::string::npos);
         const std::string obs_foe = observed.substr(obs_pos);
-        assert(obs_foe.find("\"fast\":{\"type\":11,\"power\":12,\"energy\":10}") != std::string::npos);
-        assert(obs_foe.find("{\"type\":11,\"power\":90,\"energy\":50}") != std::string::npos);
-        assert(obs_foe.find("{\"type\":15,\"power\":100,\"energy\":60}") != std::string::npos);
+        assert(obs_foe.find("\"fast\":{\"type\":11,\"power\":12,\"energy\":10,") != std::string::npos);
+        assert(obs_foe.find("{\"type\":11,\"power\":90,\"energy\":50,") != std::string::npos);
+        assert(obs_foe.find("{\"type\":15,\"power\":100,\"energy\":60,") != std::string::npos);
         const pgr_gbl::Telemetry raw2 = pgr_gbl::last_telemetry();
         assert(raw2.foe_charge_type[0] == 0 && raw2.foe_charge_type[1] == 0);
         // Single live charged type still fills the missing bar with the other foe type.
@@ -898,6 +898,129 @@ int main() {
             assert(pgr_gbl_league::team_is_pinned(prefs));
             assert(std::strcmp(pgr_gbl_league::team_pin_reason(prefs), "party name pinned") == 0);
         }
+        pgr_gbl::reset_for_test();
+    }
+
+    // --- GBL already-selected league guard + Smart PvP prediction JSON ----------------
+    {
+        pgr_gbl::reset_for_test();
+        using pgr_gbl_league::LeagueInfo;
+        using pgr_gbl_league::LeagueTab;
+        auto make_league = [](const char *label, int64_t id, int cap) {
+            LeagueInfo l;
+            l.label = label;
+            l.league_id = id;
+            l.cp_cap = cap;
+            l.cp_cap_known = true;
+            pgr_gbl_league::finalize(l);
+            return l;
+        };
+        // Leading selection marker (*) and normalized labels match zero-id cup panels.
+        assert(pgr_gbl_league::normalize_league_label("*Great League: Mega Edition") ==
+               "great league: mega edition");
+        assert(pgr_gbl_league::league_label_matches("*Great League: Mega Edition",
+                                                     "Great League: Mega Edition(1500,mega)"));
+        LeagueInfo panels[4] = {
+            make_league("Great League", 1, 1500),
+            make_league("Ultra League", 2, 2500),
+            make_league("*Great League: Mega Edition", 0, 1500),
+            make_league("Master League", 3, 0),
+        };
+        // Selected cup panel is the active LeagueDiscovery target and is accepted.
+        panels[2].selected = true;
+        int active = pgr_gbl_league::active_league_panel_index(
+            panels, 4, LeagueTab::CUP, false, 0, false, LeagueInfo{});
+        assert(active == 2);
+        // Cached zero-id active league also matches its label.
+        panels[2].selected = false;
+        const LeagueInfo cached = make_league("Great League: Mega Edition(1500,mega)", 0, 1500);
+        active = pgr_gbl_league::active_league_panel_index(
+            panels, 4, LeagueTab::GREAT, false, 0, true, cached);
+        assert(active == 2);
+        // Locked/future panels are never accepted as the selected active league.
+        panels[1].selected = true;
+        panels[1].locked = true;
+        active = pgr_gbl_league::active_league_panel_index(
+            panels, 4, LeagueTab::ULTRA, false, 0, false, LeagueInfo{});
+        assert(active == -1);
+        pgr_gbl::reset_for_test();
+
+        // Prediction JSON: ids, buff tags, fast-move/turn projections and 1/2-move indicator.
+        pgr_gbl::set_action_callback(&on_action, nullptr);
+        fake_host_stopping = false;
+        telemetry_valid = true;
+        telemetry = PgrGblTelemetry{};
+        telemetry.version = 1;
+        telemetry.size = sizeof(PgrGblTelemetry);
+        telemetry.valid = 1;
+        telemetry.combat_active = 1;
+        telemetry.hp = 120;
+        telemetry.max_hp = 150;
+        telemetry.energy = 20;
+        telemetry.shields = 1;
+        telemetry.active_dex = 131;
+        telemetry.active_type[0] = 11;
+        telemetry.active_type[1] = 15;
+        telemetry.active_fast_type = 14;
+        telemetry.active_fast_power = 8;
+        telemetry.active_fast_energy = 8;
+        telemetry.active_fast_id = 221;
+        telemetry.active_charge_type[0] = 11;
+        telemetry.active_charge_power[0] = 90;
+        telemetry.active_charge_energy[0] = 50;
+        telemetry.active_charge_id[0] = 57;
+        telemetry.active_charge_type[1] = 15;
+        telemetry.active_charge_power[1] = 100;
+        telemetry.active_charge_energy[1] = 60;
+        telemetry.active_charge_id[1] = 58;
+        telemetry.foe_dex = 131;
+        telemetry.foe_type[0] = 11;
+        telemetry.foe_type[1] = 15;
+        telemetry.foe_hp = 100;
+        telemetry.foe_max_hp = 140;
+        telemetry.foe_energy = 10;
+        telemetry.foe_shields = 1;
+        telemetry.foe_fast_type = 14;
+        telemetry.foe_fast_power = 8;
+        telemetry.foe_fast_energy = 8;
+        telemetry.foe_fast_id = 221;
+        telemetry.foe_charge_type[0] = 11;
+        telemetry.foe_charge_power[0] = 90;
+        telemetry.foe_charge_energy[0] = 50;
+        telemetry.foe_charge_id[0] = 57;
+        telemetry.foe_charge_type[1] = 15;
+        telemetry.foe_charge_power[1] = 100;
+        telemetry.foe_charge_energy[1] = 60;
+        telemetry.foe_charge_id[1] = 58;
+        telemetry.charge_choice = -1;
+        telemetry.shield_choice = -1;
+        pgr_gbl::set_mode(pgr_gbl::Mode::AUTO_WIN, 402);
+        pgr_gbl::tick(1, nullptr);
+        const std::string pred = pgr_gbl::matchup_json();
+        assert(pred.find("\"foeFastCount\":") != std::string::npos);
+        assert(pred.find("\"overfarmHeadroom\":") != std::string::npos);
+        assert(pred.find("\"catchState\":") != std::string::npos);
+        assert(pred.find("\"catchFastToCharge\":") != std::string::npos);
+        assert(pred.find("\"shieldPolicy\":\"kPvp\"") != std::string::npos);
+        assert(pred.find("\"prediction\":{") != std::string::npos);
+        const size_t fpos = pred.find("\"foe\":");
+        assert(fpos != std::string::npos);
+        const std::string foe_json = pred.substr(fpos);
+        assert(foe_json.find("\"id\":57") != std::string::npos);
+        assert(foe_json.find("\"fastMoves\":5") != std::string::npos);
+        assert(foe_json.find("\"turnsToCharge\":5") != std::string::npos);
+        assert(foe_json.find("\"buffMask\":0") != std::string::npos);
+        assert(foe_json.find("\"buffTags\":\"\"") != std::string::npos);
+        assert(foe_json.find("\"moveCount\":2") != std::string::npos);
+        assert(foe_json.find("\"moveCountCertain\":1") != std::string::npos);
+        const size_t apos = pred.find("\"active\":");
+        assert(apos != std::string::npos && apos < fpos);
+        const std::string act_json = pred.substr(apos, fpos - apos);
+        // Active: 50 energy - 20 = 30 -> 4 fast moves (8 energy each) * 1 turn.
+        assert(act_json.find("\"fastMoves\":4") != std::string::npos);
+        assert(act_json.find("\"moveCount\":2") != std::string::npos);
+        pgr_gbl::set_mode(pgr_gbl::Mode::OFF, 0);
+        telemetry_valid = false;
         pgr_gbl::reset_for_test();
     }
 

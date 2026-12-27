@@ -61,7 +61,7 @@ public final class AutomationPanel {
             AutoMax.running(), () -> AutoMaxDialog.show(activity));
         task(ui, group, holder, recolor, "gym.png", false, "task_auto_gym*", "Battles gyms in an area and places defenders",
             AutoGym.running(), () -> AutoGymDialog.show(activity));
-        task(ui, group, holder, recolor, "team-leader.png", false, "Team Leader VNext Training",
+        task(ui, group, holder, recolor, "team-leader.png", false, "Team Leader Training",
             "Battles Blanche, Candela or Spark to the end with auto-battle and counts legitimate wins toward the medal target",
             TeamLeaderTrain.running() || TeamLeaderTrain.paused(), () -> TeamLeaderTrainDialog.show(activity),
             ctx -> {

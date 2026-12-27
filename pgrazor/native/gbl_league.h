@@ -51,6 +51,7 @@ inline int standard_tier(const std::string &lower_label) {
 struct LeagueInfo {
     std::string label;
     int64_t league_id = 0;
+    bool selected = false;           // panel/tab shows the active selection highlight or marker
     int cp_cap = 0;                  // 0 = no CP cap (Master-style)
     bool mega_allowed = false;       // Mega Evolutions legal in this league (Mega editions)
     uint32_t allowed_mask = 0;       // 0 = all types allowed
@@ -285,6 +286,102 @@ inline int pick_league_for_tab(const LeagueInfo *leagues, int count, LeagueTab t
 // Whether a discovered league panel can currently be selected.
 inline bool league_is_open(const LeagueInfo &info) {
     return !info.locked && !info.future && info.interactable;
+}
+
+// Normalized league label for matching: trims whitespace and leading selection markers
+// ("*Great League: Mega Edition" -> "great league: mega edition").
+inline std::string normalize_league_label(const std::string &raw) {
+    size_t begin = 0, end = raw.size();
+    while (end > begin && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    while (begin < end) {
+        const unsigned char c = static_cast<unsigned char>(raw[begin]);
+        if (std::isspace(c) || c == '*' || c == '>' || c == '-') {
+            ++begin;
+            continue;
+        }
+        // Skip UTF-8 bullets / check marks used as selection markers.
+        if (c == 0xE2 && begin + 2 < end && static_cast<unsigned char>(raw[begin + 1]) == 0x80 &&
+            (static_cast<unsigned char>(raw[begin + 2]) == 0xA2 ||
+             static_cast<unsigned char>(raw[begin + 2]) == 0xA0 ||
+             static_cast<unsigned char>(raw[begin + 2]) == 0x94 ||
+             static_cast<unsigned char>(raw[begin + 2]) == 0xA6)) {
+            begin += 3;
+            continue;
+        }
+        break;
+    }
+    std::string out;
+    out.reserve(end - begin);
+    bool space = false;
+    for (size_t i = begin; i < end; ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (std::isspace(c)) {
+            space = true;
+            continue;
+        }
+        if (space && !out.empty()) out += ' ';
+        space = false;
+        out += char(std::tolower(c));
+    }
+    return out;
+}
+
+// Compares two league labels, ignoring selection markers, case, spacing and a trailing
+// parenthesized rule summary added by rules_text().
+inline bool league_label_matches(const std::string &a, const std::string &b) {
+    auto base = [](std::string s) {
+        const size_t paren = s.find('(');
+        if (paren != std::string::npos) s.resize(paren);
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        return s;
+    };
+    const std::string na = base(normalize_league_label(a));
+    const std::string nb = base(normalize_league_label(b));
+    return !na.empty() && na == nb;
+}
+
+// Index of a league panel that is already active/selected for the requested tab. Matches
+// the selected highlight, the last discovered league (by id, or by label for zero-id cup
+// panels such as "*Great League: Mega Edition"), and the current widget league id. Returns
+// -1 when no open panel is already selected.
+inline int active_league_panel_index(const LeagueInfo *leagues, int count, LeagueTab tab,
+                                     bool have_current, int64_t current_id,
+                                     bool have_cached, const LeagueInfo &cached) {
+    if (!leagues || count <= 0) return -1;
+    auto tab_ok = [&](const LeagueInfo &l) { return tab == LeagueTab::AUTO || matches_tab(l, tab); };
+    auto selectable = [](const LeagueInfo &l) { return !l.locked && !l.future; };
+    int selected_index = -1;
+    for (int i = 0; i < count; ++i) {
+        if (!leagues[i].selected || !selectable(leagues[i]) || !tab_ok(leagues[i])) continue;
+        if (have_cached && !cached.label.empty() &&
+            league_label_matches(leagues[i].label, cached.label))
+            return i;
+        if (selected_index < 0) selected_index = i;
+    }
+    if (have_cached) {
+        if (cached.league_id > 0) {
+            for (int i = 0; i < count; ++i) {
+                if (league_is_open(leagues[i]) && tab_ok(leagues[i]) &&
+                    leagues[i].league_id == cached.league_id)
+                    return i;
+            }
+        }
+        if (!cached.label.empty()) {
+            for (int i = 0; i < count; ++i) {
+                if (!league_is_open(leagues[i]) || !tab_ok(leagues[i])) continue;
+                if (leagues[i].league_id > 0 && cached.league_id > 0) continue;
+                if (league_label_matches(leagues[i].label, cached.label)) return i;
+            }
+        }
+    }
+    if (have_current && current_id > 0) {
+        for (int i = 0; i < count; ++i) {
+            if (league_is_open(leagues[i]) && tab_ok(leagues[i]) &&
+                leagues[i].league_id == current_id)
+                return i;
+        }
+    }
+    return selected_index;
 }
 
 inline int find_league_index_by_id(const LeagueInfo *leagues, int count, int64_t league_id) {

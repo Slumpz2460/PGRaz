@@ -1,4 +1,4 @@
-"""Pure Java Team Leader VNext Training policy checks (state, throttle, backoff, enum handling)."""
+"""Pure Java Team Leader Training policy checks (state, throttle, backoff, enum handling)."""
 from pathlib import Path
 import subprocess
 import sys

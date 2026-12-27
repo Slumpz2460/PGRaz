@@ -23,7 +23,7 @@ def release_version(root):
     return 'v' + version.removeprefix('v')
 
 def team_leader_asset():
-    """Bundled Team Leader VNext Training icon at assets/team-leader.png."""
+    """Bundled Team Leader Training icon at assets/team-leader.png."""
     source = ROOT / 'assets/team-leader.png'
     root = (ROOT / 'assets').resolve()
     if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(root):

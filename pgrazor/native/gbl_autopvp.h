@@ -115,6 +115,10 @@ struct Telemetry {
     int active_fast_turns = 0;     // CombatMoveSettingsProto.DurationTurns (+0x28)
     int overfarm_cap = 0;          // configurable overfarm energy cap; 0 = default
     int move2_purified_exclusive = 0;
+    // Move ids and buff/debuff masks for the matchup card prediction block.
+    int active_fast_id = 0, foe_fast_id = 0;
+    int active_charge_id[2] = {0, 0}, foe_charge_id[2] = {0, 0};
+    int active_charge_buff[2] = {0, 0}, foe_charge_buff[2] = {0, 0};
 };
 
 Telemetry last_telemetry();

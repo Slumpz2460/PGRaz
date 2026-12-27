@@ -16,3 +16,11 @@ bool pgr_dailies_training_battle();
 int pgr_team_leader_auto_battle(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
 // Closes the result screen after a completed Team Leader battle. Returns 1 when handled.
 int pgr_team_leader_close_result(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
+// Safe UI navigation fallback for Team Leader Training when RPC entry methods are missing
+// (null_method_info) or not captured: opens the Battle hub, selects the requested leader
+// (Blanche/Candela/Spark by template id 9/10/11 or by name/label) and enters the battle.
+// Returns 0 = navigating, 1 = battle screen visible, 2 = results visible, <0 = error.
+int pgr_team_leader_ui_entry(uint64_t now_ms, const PgrSharedMetadataOutput *metadata,
+                             const char *npc_template_id);
+void pgr_team_leader_ui_entry_reset();
+const char *pgr_team_leader_ui_entry_error();

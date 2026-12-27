@@ -851,7 +851,30 @@ static void test_match_ledger_and_trace_wiring() {
     reset_for_test();
 }
 
+void test_move_buff_mask() {
+    using namespace pgr_sbg;
+    CHECK(move_buff_mask_from_deltas(0, 0, 0, 0) == 0);
+    CHECK(move_buff_mask_from_deltas(1, 0, 0, 0) == kMoveBuffAtkUp);
+    CHECK(move_buff_mask_from_deltas(0, 0, -1, 0) == kMoveBuffAtkDown);
+    CHECK(move_buff_mask_from_deltas(0, -1, 0, 0) == kMoveBuffDefDown);
+    CHECK(move_buff_mask_from_deltas(0, 0, 0, 1) == kMoveBuffDefUp);
+    CHECK(move_buff_mask_from_deltas(0, 0, -2, 1) == (kMoveBuffAtkDown | kMoveBuffDefUp));
+    CHECK(pgr_sbg::off::CombatMoveSettingsProto::kModifier == 0x38);
+    CHECK(pgr_sbg::off::PokemonProtoFields::kMove2 == 0x2C);
+    CHECK(pgr_sbg::off::PokemonProtoFields::kMove3 == 0x30);
+    CHECK(pgr_sbg::off::BattlePartyState::kCombatLeagueTemplateId == 0x50);
+    CHECK(pgr_sbg::off::Confirmed04412::kNpcCombatStarterTypeDefIndex == 6357);
+    CHECK(pgr_sbg::off::Confirmed04412::kStartNpcCombatSlot == 6288);
+    CHECK(pgr_sbg::off::Confirmed04412::kNpcCombatStateTypeDefIndex == 6297);
+    CHECK(pgr_sbg::off::Confirmed04412::kNpcCombatResolveStateTypeDefIndex == 6062);
+    CHECK(pgr_sbg::off::Confirmed04412::kCombatMoveSettingsProtoTypeDefIndex == 16223);
+    CHECK(pgr_sbg::off::Confirmed04412::kCombatMoveBuffsProtoTypeDefIndex == 16220);
+    CHECK(pgr_sbg::off::Confirmed04412::kHoloPokemonMoveTypeDefIndex == 17137);
+    CHECK(pgr_sbg::off::Confirmed04412::kCombatLeagueProtoTypeDefIndex == 18718);
+}
+
 int main() {
+    test_move_buff_mask();
     test_snapshot_and_seqlock();
     test_staleness_watchdog();
     test_side_tagging_and_isolation();

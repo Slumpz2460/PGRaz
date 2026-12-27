@@ -748,6 +748,7 @@ void reset_foe_move_predictor(FoeMovePredictor &p) noexcept {
         p.candidate_turns[i] = 0;
         p.prior_weights[i] = 500;
         p.buff_activation_chance[i] = 0;
+        p.candidate_buff_mask[i] = 0;
     }
     p.last_bait_weight = 500;
     p.last_nuke_weight = 500;
@@ -776,6 +777,7 @@ bool set_foe_move_candidate(FoeMovePredictor &p, int slot, int32_t move_id, int3
     p.candidate_power[target] = power > 0 ? power : 0;
     p.candidate_turns[target] = duration_turns > 0 ? duration_turns : 0;
     p.buff_activation_chance[target] = 0;
+    p.candidate_buff_mask[target] = 0;
     if (prior_weight > 0) {
         p.prior_weights[target] = prior_weight;
     } else {
@@ -1530,6 +1532,7 @@ void fill_side_from_telemetry(CombatSnapshot &snap, uint8_t side, const pgr_gbl:
         s.attack_boosts_to_broadcast = t.attack_boosts;
         s.attack_boost_watermark = t.boost_watermark;
         s.party_id = t.party_id;
+        s.fast.id = t.active_fast_id;
         s.fast.type = t.active_fast_type;
         s.fast.power = t.active_fast_power;
         s.fast.energy_delta = t.active_fast_energy;
@@ -1539,10 +1542,13 @@ void fill_side_from_telemetry(CombatSnapshot &snap, uint8_t side, const pgr_gbl:
                                     : (t.active_fast_ms > 0 ? (t.active_fast_ms + 250) / 500 : 0);
         s.fast.known = t.active_fast_type != 0 ? 1 : 0;
         for (int i = 0; i < 2; ++i) {
+            s.charged[i].id = t.active_charge_id[i];
             s.charged[i].type = t.active_charge_type[i];
             s.charged[i].power = t.active_charge_power[i];
             s.charged[i].energy_delta = t.active_charge_energy[i];
             s.charged[i].duration_ms = t.active_charge_ms[i];
+            s.charged[i].buff_mask = t.active_charge_buff[i];
+            s.charged[i].buff_known = t.active_charge_buff[i] != 0 ? 1 : 0;
             s.charged[i].charged = 1;
             s.charged[i].known = t.active_charge_type[i] != 0 ? 1 : 0;
         }
@@ -1570,6 +1576,7 @@ void fill_side_from_telemetry(CombatSnapshot &snap, uint8_t side, const pgr_gbl:
         // of copying player stats across the side boundary.
         s.attack_stat = t.foe_attack > 0 ? double(t.foe_attack) : 0.0;
         s.defense_stat = 0.0;
+        s.fast.id = t.foe_fast_id;
         s.fast.type = t.foe_fast_type;
         s.fast.power = t.foe_fast_power;
         s.fast.energy_delta = t.foe_fast_energy;
@@ -1577,10 +1584,13 @@ void fill_side_from_telemetry(CombatSnapshot &snap, uint8_t side, const pgr_gbl:
         s.fast.duration_turns = t.foe_fast_ms > 0 ? (t.foe_fast_ms + 250) / 500 : 0;
         s.fast.known = t.foe_fast_type != 0 ? 1 : 0;
         for (int i = 0; i < 2; ++i) {
+            s.charged[i].id = t.foe_charge_id[i];
             s.charged[i].type = t.foe_charge_type[i];
             s.charged[i].power = t.foe_charge_power[i];
             s.charged[i].energy_delta = t.foe_charge_energy[i];
             s.charged[i].duration_ms = t.foe_charge_ms[i];
+            s.charged[i].buff_mask = t.foe_charge_buff[i];
+            s.charged[i].buff_known = t.foe_charge_buff[i] != 0 ? 1 : 0;
             s.charged[i].charged = 1;
             s.charged[i].known = t.foe_charge_type[i] != 0 ? 1 : 0;
         }

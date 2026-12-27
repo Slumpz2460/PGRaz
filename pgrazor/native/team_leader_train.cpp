@@ -29,6 +29,11 @@ extern "C" void __android_log_print(int prio, const char *tag, const char *fmt, 
 struct PgrSharedMetadataOutput;
 int pgr_team_leader_auto_battle(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
 int pgr_team_leader_close_result(uint64_t now_ms, const PgrSharedMetadataOutput *metadata);
+// Safe UI navigation fallback (dailies.cpp) used when the RPC entry methods are missing.
+int pgr_team_leader_ui_entry(uint64_t now_ms, const PgrSharedMetadataOutput *metadata,
+                             const char *npc_template_id) __attribute__((weak));
+void pgr_team_leader_ui_entry_reset() __attribute__((weak));
+const char *pgr_team_leader_ui_entry_error() __attribute__((weak));
 
 namespace {
 
@@ -813,6 +818,11 @@ struct OwnerState {
   uint32_t cap_open_hits = 0;
   uint32_t cap_complete_hits = 0;
   uint32_t cap_biz_hits = 0;
+  // UI fallback (null_method_info): navigate the Battle hub and leader selection instead of
+  // pausing; the GBL-style auto-battle battle loop still resolves the win legitimately.
+  bool ui_fallback = false;
+  int ui_error_code = 0;
+  char ui_reason[kErrorCap]{};
 };
 
 OwnerState g_state;
@@ -916,6 +926,10 @@ void teardown_round(OwnerState &s) noexcept {
   s.fallback_complete = false;
   s.battle_started_ms = 0;
   s.result_seen_ms = 0;
+  s.ui_fallback = false;
+  s.ui_error_code = 0;
+  s.ui_reason[0] = '\0';
+  if (pgr_team_leader_ui_entry_reset) pgr_team_leader_ui_entry_reset();
   s.active = false;
   s.stage = 0;
 }
@@ -1656,6 +1670,83 @@ void poll_battle(OwnerState &s) noexcept {
   }
 }
 
+// Starts the UI navigation fallback: logs the original RPC guard reason explicitly and
+// switches to stage 6 until the game shows the battle or results screen.
+void enter_ui_fallback(OwnerState &s, int local_error, const char *reason, const char *caller,
+                       const char *key) noexcept {
+  s.ui_fallback = true;
+  s.ui_error_code = local_error;
+  copy_text(s.ui_reason, sizeof(s.ui_reason), reason ? reason : "ui_entry_fallback");
+  s.stage = 6;
+  s.battle_started_ms = clock_ms();
+  s.result_seen_ms = 0;
+  if (pgr_team_leader_ui_entry_reset) pgr_team_leader_ui_entry_reset();
+  if (__android_log_print) {
+    __android_log_print(4, kTag,
+                        "op=NpcTrainUiFallback NpcTemplateId=%s stage=start reason=%s local_error=%d "
+                        "caller=%s key=%s build=%s dispatch=%s",
+                        s.npc, reason ? reason : "", local_error, caller ? caller : "tick",
+                        key && key[0] ? key : "ui:ICombatHubSpawner",
+                        pgr_team_leader::kGameBuildLabel, dispatch_label(s));
+  }
+}
+
+// Stage 6: safe UI/entry navigation (Battle hub -> leader -> party -> battle). When the
+// battle or results screen is visible, hand over to the GBL-style stage 5 auto-battle loop.
+void poll_ui_entry(OwnerState &s) noexcept {
+  const uint64_t now = clock_ms();
+  if (!s.md || !pgr_team_leader_ui_entry) {
+    publish_guard_failure(s, -1, s.ui_error_code ? s.ui_error_code : kLocalNullMethodInfo,
+                          s.ui_reason[0] ? s.ui_reason : "ui_entry_unavailable", "ui_entry",
+                          "ui:ICombatHubSpawner");
+    return;
+  }
+  const int state = pgr_team_leader_ui_entry(now, s.md, s.npc);
+  if (state == 0) {
+    if (s.started_ms && now - s.started_ms > 180000ULL) {
+      const char *detail = pgr_team_leader_ui_entry_error ? pgr_team_leader_ui_entry_error() : "";
+      if (__android_log_print)
+        __android_log_print(4, kTag,
+                            "op=NpcTrainUiFallback NpcTemplateId=%s stage=timeout local_error=%d "
+                            "error=ui_entry_timeout detail=%s build=%s",
+                            s.npc, kLocalResult, detail ? detail : "",
+                            pgr_team_leader::kGameBuildLabel);
+      publish_guard_failure(s, -1, kLocalResult, "ui_entry_timeout", "ui_entry",
+                            "ui:CombatVNextGuiController");
+    }
+    return;
+  }
+  if (state < 0) {
+    const char *detail = pgr_team_leader_ui_entry_error ? pgr_team_leader_ui_entry_error() : "";
+    const char *why = state == -2 ? "ui_entry_timeout"
+                      : state == -3 ? "ui_leader_unavailable"
+                      : state == -4 ? "ui_party_rejected"
+                      : state == -5 ? "ui_no_open_league"
+                      : state == -6 ? "ui_hub_unavailable"
+                      : "ui_entry_failed";
+    if (__android_log_print)
+      __android_log_print(4, kTag,
+                          "op=NpcTrainUiFallback NpcTemplateId=%s stage=error reason=%s local_error=%d "
+                          "state=%d detail=%s build=%s",
+                          s.npc, why, kLocalResult, state, detail ? detail : "",
+                          pgr_team_leader::kGameBuildLabel);
+    publish_guard_failure(s, -1, kLocalResult, why, "ui_entry", "ui:ICombatHubSpawner");
+    return;
+  }
+  // 1 = battle screen visible, 2 = results screen visible: the GBL-style battle loop takes over.
+  if (__android_log_print)
+    __android_log_print(4, kTag,
+                        "op=NpcTrainUiFallback NpcTemplateId=%s stage=battle_started state=%d "
+                        "elapsed_ms=%llu build=%s",
+                        s.npc, state, static_cast<unsigned long long>(now - s.started_ms),
+                        pgr_team_leader::kGameBuildLabel);
+  s.stage = 5;
+  s.battle_started_ms = now;
+  s.result_seen_ms = 0;
+  s.fallback_complete = false;
+  poll_battle(s);
+}
+
 }  // namespace
 
 void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *metadata) noexcept {
@@ -1694,6 +1785,10 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
     copy_text(s.npc, sizeof(s.npc), request.npc);
     s.fallback_complete = false;
     s.legacy_open_used = false;
+    s.ui_fallback = false;
+    s.ui_error_code = 0;
+    s.ui_reason[0] = '\0';
+    if (pgr_team_leader_ui_entry_reset) pgr_team_leader_ui_entry_reset();
     s.active = true;
     s.stage = 1;
     s.md = metadata;
@@ -1718,6 +1813,14 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
   s.md = metadata;
   adopt_capture(s);
   if (!resolve_services(s)) {
+    if (pgr_team_leader_ui_entry) {
+      if (s.stage != 6)
+        enter_ui_fallback(s, kLocalNoServiceInstance,
+                          pgr_team_leader::local_error_reason(kLocalNoServiceInstance), "tick",
+                          "service:ICombatChallengeRpcService");
+      poll_ui_entry(s);
+      return;
+    }
     publish_guard_failure(s, -1, kLocalNoServiceInstance,
                           pgr_team_leader::local_error_reason(kLocalNoServiceInstance));
     return;
@@ -1727,7 +1830,21 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
   const char *guard_caller = "tick";
   const char *guard_key = "";
   if (!precheck_round(s, &guard_error, &guard_reason, &guard_caller, &guard_key)) {
+    // null_method_info (and missing capture fields) no longer pauses: navigate the Battle
+    // hub UI, pick the leader and enter the battle with the GBL/Rocket-style battle loop.
+    if (pgr_team_leader_ui_entry &&
+        (guard_error == kLocalNullMethodInfo || guard_error == kLocalEmptyOpponentId ||
+         guard_error == kLocalEmptyRoster)) {
+      if (s.stage != 6)
+        enter_ui_fallback(s, guard_error, guard_reason, guard_caller, guard_key);
+      poll_ui_entry(s);
+      return;
+    }
     publish_guard_failure(s, -1, guard_error, guard_reason, guard_caller, guard_key);
+    return;
+  }
+  if (s.stage == 6) {
+    poll_ui_entry(s);
     return;
   }
   if (s.stage == 1) advance_start(s);

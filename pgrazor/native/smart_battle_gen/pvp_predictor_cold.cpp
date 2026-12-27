@@ -173,9 +173,23 @@ bool read_combat_move_settings_cold(const void *settings_proto,
     std::memcpy(&buffs, bytes + off::CombatMoveSettingsProto::kBuffs, sizeof(buffs));
     if (buffs) {
         out.has_buffs = 1;
+        const uint8_t *bb = static_cast<const uint8_t *>(buffs);
         std::memcpy(&out.buff_activation_chance,
-                    static_cast<const uint8_t *>(buffs) + off::CombatMoveBuffsProto::kBuffActivationChance,
+                    bb + off::CombatMoveBuffsProto::kBuffActivationChance,
                     sizeof(out.buff_activation_chance));
+        int32_t self_atk = 0, self_def = 0, target_atk = 0, target_def = 0;
+        std::memcpy(&self_atk, bb + off::CombatMoveBuffsProto::kAttackerAttackStatChange,
+                    sizeof(self_atk));
+        std::memcpy(&self_def, bb + off::CombatMoveBuffsProto::kAttackerDefenseStatChange,
+                    sizeof(self_def));
+        std::memcpy(&target_atk, bb + off::CombatMoveBuffsProto::kTargetAttackStatChange,
+                    sizeof(target_atk));
+        std::memcpy(&target_def, bb + off::CombatMoveBuffsProto::kTargetDefenseStatChange,
+                    sizeof(target_def));
+        out.buff_mask = move_buff_mask_from_deltas(self_atk, self_def, target_atk, target_def);
+        const void *modifier = nullptr;
+        std::memcpy(&modifier, bytes + off::CombatMoveSettingsProto::kModifier, sizeof(modifier));
+        if (modifier) out.buff_mask |= kMoveBuffStat;
     }
     return out.unique_id > 0;
 }
@@ -193,6 +207,7 @@ bool apply_move_settings_to_predictor_cold(FoeMovePredictor &predictor, int slot
     for (int i = 0; i < kFoePredictorCandidates; ++i) {
         if (predictor.candidate_move_ids[i] != view.unique_id) continue;
         predictor.buff_activation_chance[i] = view.buff_activation_chance;
+        predictor.candidate_buff_mask[i] = view.buff_mask;
         if (purified_exclusive) predictor.move2_purified_exclusive = 1;
         return true;
     }

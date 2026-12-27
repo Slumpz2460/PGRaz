@@ -33,6 +33,23 @@ FORMAT = re.compile(r'%(?:(\d+)\$)?([-#+ 0,(<]*)(\d*)(?:\.(\d+))?([a-zA-Z%])')
 NEW_KEYS = ('qm_section_movement', 'qm_section_catching', 'qm_section_automation',
             'qm_section_events_gifting', 'qm_section_overlay_hud', 'qm_section_system',
             'qm_return_to_tabs', 'qm_entry_hud')
+GBL_KEYS = ('gbl_overlay_title', 'gbl_auto_battle', 'gbl_shield_policy', 'gbl_pause',
+            'gbl_tanking', 'gbl_matchup_card', 'gbl_collapse_overlay', 'gbl_expand_overlay',
+            'gbl_hide_overlay', 'gbl_show_details', 'gbl_hide_details', 'gbl_tab_prefix',
+            'gbl_overlay_desc', 'league_cup_picker', 'gbl_card_foe', 'gbl_card_you',
+            'gbl_card_fast', 'gbl_card_pred', 'gbl_card_hint', 'gbl_card_charge_ready',
+            'gbl_card_catch_swap', 'gbl_card_building', 'gbl_matchup_desc',
+            'gbl_matchup_unavailable', 'team_leader_training_title', 'team_leader_enable',
+            'team_leader_target', 'team_leader_leader', 'team_leader_progress')
+# Literal, neutral terms that must be translated in every non-English locale (no drift).
+LOCKED_TERMS = ('league_cup_picker', 'team_leader_training_title', 'gbl_auto_battle',
+                'gbl_matchup_card', 'gbl_card_foe', 'gbl_card_you')
+# Anti-drift lock on core neutral UI verbs: English must stay literal and stable.
+LOCKED_ENGLISH = {'start': 'Start', 'stop': 'Stop', 'reset': 'Reset',
+                  'cancel': 'Cancel', 'retry': 'Retry', 'close': 'Close'}
+# Slang/idiom markers that must never enter a locale table for locked terms.
+FORBIDDEN_MARKERS = ('gonna', 'wanna', 'ain\'t', 'yeah', 'dude', 'bro', 'kinda',
+                     'sorta', 'lol', 'omg', 'no cap', 'sus ')
 
 
 def java_unescape(value):
@@ -78,11 +95,43 @@ class I18nSourceTests(unittest.TestCase):
             for key, value in catalog[tag].items():
                 self.assertTrue(value.strip(), tag + '.' + key + ' is empty')
         for tag in SUPPORTED:
-            for key in NEW_KEYS:
+            for key in NEW_KEYS + GBL_KEYS:
                 self.assertIn(key, catalog[tag], tag + ' lacks new key ' + key)
         # Non-English tables differ from English for the quick-menu section labels.
         for tag in ('de', 'ru', 'ja', 'ar', 'pt-BR', 'zh'):
             self.assertNotEqual(catalog[tag]['qm_return_to_tabs'], catalog['en']['qm_return_to_tabs'], tag)
+
+    def test_gbl_and_team_leader_terms_are_locked_in_all_locales(self):
+        catalog = tables()
+        for key, expected in LOCKED_ENGLISH.items():
+            self.assertEqual(catalog['en'].get(key), expected, 'English drift on ' + key)
+        for tag in SUPPORTED:
+            if tag == 'en':
+                continue
+            for key in LOCKED_TERMS:
+                value = catalog[tag][key]
+                self.assertNotEqual(value, catalog['en'][key],
+                                    tag + '.' + key + ' is untranslated')
+                lower = value.lower()
+                for marker in FORBIDDEN_MARKERS:
+                    self.assertNotIn(marker, lower, tag + '.' + key + ' contains slang ' + marker)
+
+    def test_gbl_and_team_leader_wiring(self):
+        overlay = (SRC / 'GblOverlay.java').read_text(encoding='utf-8')
+        for key in GBL_KEYS:
+            if key.startswith(('gbl_', 'league_cup')):
+                self.assertIn('"' + key + '"', overlay + (SRC / 'GblActionBridge.java').read_text(encoding='utf-8'),
+                              'GBL UI missing localized key ' + key)
+        bridge = (SRC / 'GblActionBridge.java').read_text(encoding='utf-8')
+        self.assertIn('AUTO (rotation)', bridge)
+        dialog = (SRC / 'TeamLeaderTrainDialog.java').read_text(encoding='utf-8')
+        for key in ('team_leader_training_title', 'team_leader_enable', 'team_leader_target',
+                    'team_leader_leader'):
+            self.assertIn('I18n.t("' + key + '")', dialog)
+        for path in (SRC / 'TeamLeaderTrainDialog.java', SRC / 'TeamLeaderTrain.java',
+                     SRC / 'TeamLeaderTrainPolicy.java', SRC / 'SettingsPanel.java',
+                     SRC / 'GblActionBridge.java', SRC / 'GblOverlay.java'):
+            self.assertNotIn('Team Leader VNext Training', path.read_text(encoding='utf-8'), path.name)
 
     def test_format_placeholders_match_english(self):
         catalog = tables()

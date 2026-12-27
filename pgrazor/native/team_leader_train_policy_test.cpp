@@ -1,4 +1,4 @@
-// Host compile/run check for Team Leader VNext Training RPC constants and Result enum policy.
+// Host compile/run check for Team Leader Training RPC constants and Result enum policy.
 #include "team_leader_train_policy.h"
 #include "smart_battle_gen/offsets_pvp_predictor.hpp"
 

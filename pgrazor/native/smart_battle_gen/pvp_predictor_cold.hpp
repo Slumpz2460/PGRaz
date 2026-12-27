@@ -131,6 +131,7 @@ struct CombatMoveSettingsView {
     int32_t duration_turns;
     int32_t energy_delta;
     int32_t buff_activation_chance;
+    int32_t buff_mask;
     uint8_t has_buffs;
     uint8_t move2_purified_exclusive;
     uint8_t reserved[2];

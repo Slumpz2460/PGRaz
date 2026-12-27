@@ -46,6 +46,23 @@ jobs:
         run: python -B tools/verify_scope_lock.py
       - name: Verify map-icons asset preservation and UI shell contracts
         run: python -B -m unittest discover -s pgrazor/test -p test_ui_assets_guard.py
+      - name: Verify I18n anti-drift and placeholders across all 24 languages
+        run: python -B -m unittest discover -s pgrazor/test -p test_i18n_java.py
+      - name: Verify rename, protected paths and localization catalog
+        run: |
+          $rg = Get-Command rg -ErrorAction SilentlyContinue
+          if (!$rg) { throw 'ripgrep (rg) is required for the rename sanity check' }
+          $hits = & rg -n "Team Leader VNext Training" pgrazor/src pgrazor/native tools pgrazor/*.py
+          if ($LASTEXITCODE -eq 0) { throw 'Leftover Team Leader VNext Training UI string found' }
+          if ($LASTEXITCODE -gt 1) { throw 'rg rename sanity check failed' }
+          $dirty = & git status --porcelain -- PGRaz_check
+          if ($dirty) { throw 'Working tree edits under PGRaz_check/' }
+          & git rev-parse --verify origin/main 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $base = & git merge-base origin/main HEAD
+            $changed = & git diff --name-only $base HEAD -- PGRaz_check
+            if ($changed) { throw 'Committed edits under PGRaz_check/' }
+          }
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools

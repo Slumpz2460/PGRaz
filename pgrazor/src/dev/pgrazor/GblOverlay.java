@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
@@ -57,6 +58,8 @@ final class GblOverlay extends LinearLayout {
     private static final int OUTER_MARGIN_DP = 8;
     private static final int MIN_USABLE_WIDTH_DP = 120;
     private static final int VALUE_MAX_WIDTH_DP = 76;
+    private static final int MATCHUP_CARD_HEIGHT_DP = 132;
+    private static final long MATCHUP_GRACE_MS = 1600;
 
     /** HoloPokemonType 1..18 (explicit enum/index mapping) with type colors and icon assets. */
     private enum PogoType {
@@ -139,7 +142,7 @@ final class GblOverlay extends LinearLayout {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setClipChildren(true);
         header.setClipToPadding(true);
-        title = SettingsUi.text(activity, "GBL W/L", (int) Theme.TYPE_MICRO, Theme.accent());
+        title = SettingsUi.text(activity, I18n.t("gbl_overlay_title"), (int) Theme.TYPE_MICRO, Theme.accent());
         title.setTypeface(Theme.medium());
         title.setLetterSpacing(0.04f);
         title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -148,7 +151,7 @@ final class GblOverlay extends LinearLayout {
         collapseToggle = SettingsUi.text(activity, "-", (int) Theme.TYPE_SECTION, Theme.muted());
         collapseToggle.setGravity(Gravity.CENTER);
         collapseToggle.setSingleLine(true);
-        collapseToggle.setContentDescription("Collapse GBL overlay");
+        collapseToggle.setContentDescription(I18n.t("gbl_collapse_overlay"));
         collapseToggle.setBackground(SettingsUi.pressable(activity));
         collapseToggle.setClickable(true);
         collapseToggle.setFocusable(true);
@@ -157,7 +160,7 @@ final class GblOverlay extends LinearLayout {
         close = SettingsUi.text(activity, "×", (int) Theme.TYPE_SECTION, Theme.muted());
         close.setGravity(Gravity.CENTER);
         close.setSingleLine(true);
-        close.setContentDescription("Hide GBL overlay");
+        close.setContentDescription(I18n.t("gbl_hide_overlay"));
         close.setBackground(SettingsUi.pressable(activity));
         close.setClickable(true);
         close.setFocusable(true);
@@ -187,7 +190,7 @@ final class GblOverlay extends LinearLayout {
         detailsToggle = SettingsUi.text(activity, "⋯", (int) Theme.TYPE_META, Theme.muted());
         detailsToggle.setGravity(Gravity.CENTER);
         detailsToggle.setSingleLine(true);
-        detailsToggle.setContentDescription("Show GBL details");
+        detailsToggle.setContentDescription(I18n.t("gbl_show_details"));
         detailsToggle.setBackground(SettingsUi.pressable(activity));
         detailsToggle.setClickable(true);
         detailsToggle.setFocusable(true);
@@ -201,27 +204,27 @@ final class GblOverlay extends LinearLayout {
         leagues.setPadding(0, 0, 0, SettingsUi.dp(activity, 2));
         bodyContainer.addView(leagues, new LayoutParams(-1, -2));
 
-        autoRow = toggleRow(bodyContainer, "Auto-battle", () -> {
+        autoRow = toggleRow(bodyContainer, I18n.t("gbl_auto_battle"), () -> {
             GblActionBridge.setAutoBattle(!GblActionBridge.running());
             refreshState();
         });
         autoValue = (TextView) autoRow.getChildAt(1);
-        shieldRow = toggleRow(bodyContainer, "Shield policy", () -> {
+        shieldRow = toggleRow(bodyContainer, I18n.t("gbl_shield_policy"), () -> {
             GblActionBridge.setShieldPolicy(!GblActionBridge.shieldPolicy());
             refreshState();
         });
         shieldValue = (TextView) shieldRow.getChildAt(1);
-        pauseRow = toggleRow(bodyContainer, "Pause", () -> {
+        pauseRow = toggleRow(bodyContainer, I18n.t("gbl_pause"), () -> {
             GblActionBridge.setPaused(!GblActionBridge.paused());
             refreshState();
         });
         pauseValue = (TextView) pauseRow.getChildAt(1);
-        tankRow = toggleRow(bodyContainer, "Tanking", () -> {
+        tankRow = toggleRow(bodyContainer, I18n.t("gbl_tanking"), () -> {
             GblActionBridge.setTanking(!GblActionBridge.tanking());
             refreshState();
         });
         tankValue = (TextView) tankRow.getChildAt(1);
-        matchupRow = toggleRow(bodyContainer, "Matchup card", () -> {
+        matchupRow = toggleRow(bodyContainer, I18n.t("gbl_matchup_card"), () -> {
             GblActionBridge.setMatchupCardEnabled(!GblActionBridge.matchupCardEnabled());
             refreshState();
         });
@@ -229,7 +232,7 @@ final class GblOverlay extends LinearLayout {
 
         matchupCard = new MatchupCardView(activity);
         matchupCard.setVisibility(View.GONE);
-        bodyContainer.addView(matchupCard, new LayoutParams(-1, SettingsUi.dp(activity, 92)));
+        bodyContainer.addView(matchupCard, new LayoutParams(-1, SettingsUi.dp(activity, MATCHUP_CARD_HEIGHT_DP)));
         addView(bodyContainer, new LayoutParams(-1, -2));
 
         collapsedChip = SettingsUi.text(activity, "W 0  ·  L 0", (int) Theme.TYPE_MICRO, Theme.ink());
@@ -237,7 +240,7 @@ final class GblOverlay extends LinearLayout {
         collapsedChip.setGravity(Gravity.CENTER);
         singleLine(collapsedChip);
         tabular(collapsedChip);
-        collapsedChip.setContentDescription("Expand GBL overlay");
+        collapsedChip.setContentDescription(I18n.t("gbl_expand_overlay"));
         collapsedChip.setClickable(true);
         collapsedChip.setFocusable(true);
         collapsedChip.setPadding(SettingsUi.dp(activity, 8), SettingsUi.dp(activity, 3),
@@ -321,9 +324,9 @@ final class GblOverlay extends LinearLayout {
         if (leagues.getVisibility() != detailsVisibility) leagues.setVisibility(detailsVisibility);
         if (tankRow.getVisibility() != detailsVisibility) tankRow.setVisibility(detailsVisibility);
         if (matchupRow.getVisibility() != detailsVisibility) matchupRow.setVisibility(detailsVisibility);
-        if (!showDetails && matchupCard.getVisibility() != View.GONE) matchupCard.setVisibility(View.GONE);
+        if (!showDetails) setMatchupCardVisible(false);
         detailsToggle.setText(detailsExpanded ? "▾" : "⋯");
-        detailsToggle.setContentDescription(detailsExpanded ? "Hide GBL details" : "Show GBL details");
+        detailsToggle.setContentDescription(I18n.t(detailsExpanded ? "gbl_hide_details" : "gbl_show_details"));
     }
 
     /** Applies the collapsed/expanded layout, tight root width and themed chrome. */
@@ -374,7 +377,7 @@ final class GblOverlay extends LinearLayout {
             bodyContainer.setVisibility(expandedVisibility);
         collapsedChip.setVisibility(collapsed ? View.VISIBLE : View.GONE);
         collapseToggle.setText(collapsed ? "v" : "-");
-        collapseToggle.setContentDescription(collapsed ? "Expand GBL overlay" : "Collapse GBL overlay");
+        collapseToggle.setContentDescription(I18n.t(collapsed ? "gbl_expand_overlay" : "gbl_collapse_overlay"));
         if (hostLayer != null) {
             ensureAttached();
             int wantWidth = collapsed ? -2 : SettingsUi.dp(activity, EXPANDED_WIDTH_DP);
@@ -408,7 +411,8 @@ final class GblOverlay extends LinearLayout {
             String leagueText = GblActionBridge.leagueSummary();
             String tabText = GblActionBridge.leagueTabLabel();
             if (!tabText.isEmpty()) {
-                leagueText = "Tab: " + tabText + (leagueText.isEmpty() ? "" : " · " + leagueText);
+                leagueText = String.format(Locale.US, I18n.t("gbl_tab_prefix"), tabText)
+                    + (leagueText.isEmpty() ? "" : " · " + leagueText);
             }
             if (!leagueText.contentEquals(leagues.getText())) leagues.setText(leagueText);
         }
@@ -423,8 +427,8 @@ final class GblOverlay extends LinearLayout {
         setPill(tankValue, tank ? "ON" : "OFF", tank);
         setPill(pauseValue, paused ? "PAUSED" : "RUNNING", paused);
         setPill(matchupValue, card ? "ON" : "OFF", card);
-        title.setContentDescription("GBL overlay. Session wins " + winsLosses[0]
-            + ", losses " + winsLosses[1] + ".");
+        title.setContentDescription(String.format(Locale.US, I18n.t("gbl_overlay_desc"),
+            winsLosses[0], winsLosses[1]));
         refreshMatchupCard();
     }
 
@@ -455,13 +459,18 @@ final class GblOverlay extends LinearLayout {
             return;
         }
         ensureAttached();
-        // Auto-collapse once when entering a live battle gate; a manual expand during the
-        // same battle is never overridden until the battle ends.
+        // Auto-collapse once when entering a live battle gate only when the matchup card is
+        // disabled. With the card enabled the HUD stays expanded so combat taps never turn it
+        // into a grey chip/bar and the live matchup card remains visible.
         boolean battle = GblActionBridge.inBattle();
+        boolean card = GblActionBridge.matchupCardEnabled();
         if (battle && !battleWasActive) {
-            // Clear any stale persisted flag at battle start, then auto-collapse in memory.
             GblActionBridge.clearOverlayCollapsedState();
-            if (!manualExpandThisBattle && !collapsed) setCollapsedState(true, false);
+            if (card) {
+                if (collapsed) setCollapsedState(false, false);
+            } else if (!manualExpandThisBattle && !collapsed) {
+                setCollapsedState(true, false);
+            }
         }
         if (!battle && battleWasActive) {
             // Battle ended: clear the collapsed flag and restore the expanded card.
@@ -477,17 +486,32 @@ final class GblOverlay extends LinearLayout {
     private void refreshMatchupCard() {
         boolean showCard = !collapsed && detailsExpanded && GblActionBridge.matchupCardEnabled();
         if (!showCard) {
-            if (matchupCard.getVisibility() != View.GONE) matchupCard.setVisibility(View.GONE);
+            setMatchupCardVisible(false);
             return;
         }
         long now = System.currentTimeMillis();
         if (now - lastMatchupPollMs < 250 && matchupCard.hasData()) {
-            if (matchupCard.getVisibility() != View.VISIBLE) matchupCard.setVisibility(View.VISIBLE);
+            setMatchupCardVisible(true);
             return;
         }
         lastMatchupPollMs = now;
         boolean shown = matchupCard.update(GblActionBridge.cachedMatchupJson());
-        matchupCard.setVisibility(shown ? View.VISIBLE : View.GONE);
+        // Hide/zero-height only outside battle with no valid cached matchup. In battle or
+        // while a match is active the last valid card is held through transient gaps.
+        boolean hold = GblActionBridge.inBattle() || matchupCard.isMatchActive();
+        setMatchupCardVisible(shown || (hold && matchupCard.hasData()));
+    }
+
+    /** Shows the matchup card or collapses it to GONE with a 0dp height (no grey host bar). */
+    private void setMatchupCardVisible(boolean show) {
+        int vis = show ? View.VISIBLE : View.GONE;
+        if (matchupCard.getVisibility() != vis) matchupCard.setVisibility(vis);
+        ViewGroup.LayoutParams lp = matchupCard.getLayoutParams();
+        int height = show ? SettingsUi.dp(activity, MATCHUP_CARD_HEIGHT_DP) : 0;
+        if (lp != null && lp.height != height) {
+            lp.height = height;
+            matchupCard.setLayoutParams(lp);
+        }
     }
 
     Bitmap icon(String name) {
@@ -610,6 +634,11 @@ final class GblOverlay extends LinearLayout {
      * Compact translucent PokeBattle-style matchup card drawn from the read-only telemetry JSON.
      * It is non-clickable so combat taps pass through to the game.
      */
+    private static final class MoveInfo {
+        int type, power, energy, id, turns, fastMoves, turnsToCharge, buffMask;
+        String name = "", buffTags = "";
+    }
+
     private final class MatchupCardView extends View {
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -619,14 +648,26 @@ final class GblOverlay extends LinearLayout {
         private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF rect = new RectF();
         private final Rect src = new Rect();
-        private final TextPaint measurePaint = new TextPaint();
+        private final RectF cardRect = new RectF();
+        private final Path cardPath = new Path();
         private boolean valid;
+        private long lastValidMs;
+        private boolean matchActive;
         private String activeName = "", foeName = "";
         private int activeType0, activeType1, foeType0, foeType1;
         private int activeHp, activeMaxHp, foeHp, foeMaxHp;
-        private final int[][] activeMoves = new int[3][3];
-        private final int[][] foeMoves = new int[3][3];
-        private int moveCount, headroom, catchState;
+        private int activeEnergy, foeEnergy;
+        private final MoveInfo activeFast = new MoveInfo();
+        private final MoveInfo[] activeCharged = {new MoveInfo(), new MoveInfo()};
+        private final MoveInfo[] foeCharged = {new MoveInfo(), new MoveInfo()};
+        private final MoveInfo[] activePredicted = {new MoveInfo(), new MoveInfo()};
+        private final MoveInfo[] foePredicted = {new MoveInfo(), new MoveInfo()};
+        private int activePredictedCount, foePredictedCount;
+        private int activeMoveCount, foeMoveCount;
+        private boolean activeMoveCountCertain, foeMoveCountCertain;
+        private final MoveInfo foeFast = new MoveInfo();
+        private int fastCount, headroom, catchState, catchFastToCharge, shieldChoice;
+        private String shieldPolicy = "";
         private String lastLoggedKey = "";
         private long lastLogMs;
 
@@ -636,21 +677,25 @@ final class GblOverlay extends LinearLayout {
             textPaint.setTextSize(SettingsUi.dp(context, 10));
             subPaint.setTypeface(Theme.mono());
             subPaint.setTextSize(SettingsUi.dp(context, 8.5f));
-            measurePaint.set(textPaint);
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeWidth(Math.max(1, SettingsUi.dp(context, 1)));
             barPaint.setStyle(Paint.Style.FILL);
             setClickable(false);
             setFocusable(false);
+            // No stray host background: the card draws its own rounded translucent surface.
+            setBackground(null);
         }
 
         boolean hasData() { return valid; }
+        boolean isMatchActive() { return matchActive; }
 
         boolean update(String json) {
-            boolean ok = false;
+            long now = System.currentTimeMillis();
             try {
                 JSONObject o = new JSONObject(json == null ? "{}" : json);
-                ok = o.optInt("valid", 0) != 0 && o.optInt("inBattle", 0) != 0;
+                boolean inBattleNow = o.optInt("inBattle", 0) != 0;
+                matchActive = inBattleNow || o.optInt("matchActive", 0) != 0;
+                boolean ok = o.optInt("valid", 0) != 0 && inBattleNow;
                 JSONObject a = o.optJSONObject("active");
                 JSONObject f = o.optJSONObject("foe");
                 if (ok && a != null && f != null) {
@@ -662,31 +707,57 @@ final class GblOverlay extends LinearLayout {
                     foeType0 = ft[0]; foeType1 = ft[1];
                     activeHp = a.optInt("hp", 0); activeMaxHp = a.optInt("maxHp", 0);
                     foeHp = f.optInt("hp", 0); foeMaxHp = f.optInt("maxHp", 0);
-                    readMoves(a, activeMoves);
-                    readMoves(f, foeMoves);
-                    moveCount = o.optInt("moveCount", 0);
-                    headroom = o.optInt("headroom", 0);
+                    activeEnergy = a.optInt("energy", 0);
+                    foeEnergy = f.optInt("energy", 0);
+                    activeMoveCount = a.optInt("moveCount", 0);
+                    activeMoveCountCertain = a.optInt("moveCountCertain", 0) != 0;
+                    foeMoveCount = f.optInt("moveCount", 0);
+                    foeMoveCountCertain = f.optInt("moveCountCertain", 0) != 0;
+                    readMoves(a, activeFast, activeCharged);
+                    activePredictedCount = readPredicted(a, activePredicted, activeCharged);
+                    readMoves(f, foeFast, foeCharged);
+                    foePredictedCount = readPredicted(f, foePredicted, foeCharged);
+                    fastCount = o.optInt("foeFastCount", o.optInt("moveCount", 0));
+                    headroom = o.optInt("overfarmHeadroom", o.optInt("headroom", 0));
                     catchState = o.optInt("catchState", 0);
+                    catchFastToCharge = o.optInt("catchFastToCharge", o.optInt("fastToCharge", -1));
+                    shieldPolicy = o.optString("shieldPolicy", "");
+                    shieldChoice = o.optInt("shieldChoice", -1);
+                    valid = true;
+                    lastValidMs = now;
+                    setContentDescription(String.format(Locale.US, I18n.t("gbl_matchup_desc"),
+                        activeName, foeName));
+                    String key = activeName + "|" + foeName + "|" + fastCount + "|" + catchState
+                        + "|" + foeMoveCount + "|" + foeMoveCountCertain;
+                    if (!key.equals(lastLoggedKey) && now - lastLogMs >= 1000) {
+                        lastLoggedKey = key;
+                        lastLogMs = now;
+                        android.util.Log.i("PGRazorGBL", "op=MatchupCard active=" + activeName
+                            + " foe=" + foeName + " moves=" + fastCount + " catchState=" + catchState
+                            + " foeMoves=" + foeMoveCount + " fastToCharge=" + catchFastToCharge);
+                    }
+                    invalidate();
+                    return true;
                 }
+                // Transient gap (switch/charge/KO frame) or cache refresh: hold the last valid
+                // card during the grace window or while the match is still active, and never
+                // wipe valid telemetry on a HUD tap.
+                if (valid) {
+                    if (now - lastValidMs <= MATCHUP_GRACE_MS || matchActive) return true;
+                    valid = false;
+                    setContentDescription(I18n.t("gbl_matchup_unavailable"));
+                    invalidate();
+                }
+                return false;
             } catch (Throwable ignored) {
-                ok = false;
+                if (valid && (matchActive || now - lastValidMs <= MATCHUP_GRACE_MS)) return true;
             }
-            valid = ok;
             if (valid) {
-                setContentDescription("Matchup card. " + activeName + " against " + foeName + ".");
-                String key = activeName + "|" + foeName + "|" + moveCount + "|" + catchState;
-                long now = System.currentTimeMillis();
-                if (!key.equals(lastLoggedKey) && now - lastLogMs >= 1000) {
-                    lastLoggedKey = key;
-                    lastLogMs = now;
-                    android.util.Log.i("PGRazorGBL", "op=MatchupCard active=" + activeName
-                        + " foe=" + foeName + " moves=" + moveCount + " catchState=" + catchState);
-                }
+                valid = false;
+                setContentDescription(I18n.t("gbl_matchup_unavailable"));
                 invalidate();
-            } else {
-                setContentDescription("Matchup card unavailable");
             }
-            return valid;
+            return false;
         }
 
         private int[] typesOf(JSONArray array) {
@@ -697,22 +768,60 @@ final class GblOverlay extends LinearLayout {
             return out;
         }
 
-        private void readMoves(JSONObject side, int[][] out) {
-            for (int i = 0; i < 3; ++i) out[i] = new int[]{0, 0, 0};
-            JSONObject fast = side.optJSONObject("fast");
-            if (fast != null) out[0] = new int[]{fast.optInt("type", 0), fast.optInt("power", 0), fast.optInt("energy", 0)};
+        private MoveInfo parseMove(JSONObject m) {
+            MoveInfo out = new MoveInfo();
+            if (m == null) return out;
+            out.type = m.optInt("type", 0);
+            out.power = m.optInt("power", 0);
+            out.energy = m.optInt("energy", 0);
+            out.id = m.optInt("id", 0);
+            out.name = m.optString("name", "");
+            out.turns = m.optInt("turns", 1);
+            out.fastMoves = m.optInt("fastMoves", -1);
+            out.turnsToCharge = m.optInt("turnsToCharge", -1);
+            out.buffMask = m.optInt("buffMask", 0);
+            out.buffTags = m.optString("buffTags", "");
+            if (out.name.isEmpty() && out.id > 0) out.name = "#" + out.id;
+            return out;
+        }
+
+        private void copyMove(MoveInfo dst, MoveInfo src) {
+            dst.type = src.type;
+            dst.power = src.power;
+            dst.energy = src.energy;
+            dst.id = src.id;
+            dst.name = src.name;
+            dst.turns = src.turns;
+            dst.fastMoves = src.fastMoves;
+            dst.turnsToCharge = src.turnsToCharge;
+            dst.buffMask = src.buffMask;
+            dst.buffTags = src.buffTags;
+        }
+
+        private void readMoves(JSONObject side, MoveInfo fastOut, MoveInfo[] chargedOut) {
+            copyMove(fastOut, parseMove(side.optJSONObject("fast")));
             JSONArray charged = side.optJSONArray("charged");
-            if (charged != null) {
-                for (int i = 0; i < 2 && i < charged.length(); ++i) {
-                    JSONObject m = charged.optJSONObject(i);
-                    if (m == null) continue;
-                    out[i + 1] = new int[]{m.optInt("type", 0), m.optInt("power", 0), m.optInt("energy", 0)};
-                }
+            for (int i = 0; i < 2; ++i) {
+                JSONObject m = charged != null && i < charged.length() ? charged.optJSONObject(i) : null;
+                copyMove(chargedOut[i], parseMove(m));
             }
         }
 
+        private int readPredicted(JSONObject side, MoveInfo[] predictedOut, MoveInfo[] fallback) {
+            JSONArray arr = side.optJSONArray("predicted");
+            int count = 0;
+            for (int i = 0; i < 2; ++i) {
+                JSONObject m = arr != null && i < arr.length() ? arr.optJSONObject(i) : null;
+                MoveInfo info = parseMove(m);
+                if (arr == null && fallback != null) copyMove(info, fallback[i]);
+                copyMove(predictedOut[i], info);
+                if (info.type > 0 || info.id > 0 || !info.name.isEmpty()) ++count;
+            }
+            return count;
+        }
+
         private int preferredHeight() {
-            return SettingsUi.dp(activity, 92);
+            return SettingsUi.dp(activity, MATCHUP_CARD_HEIGHT_DP);
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -729,24 +838,30 @@ final class GblOverlay extends LinearLayout {
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            if (!valid) return;
-            canvas.save();
-            canvas.clipRect(0, 0, getWidth(), getHeight());
+            if (!valid || getWidth() <= 0 || getHeight() <= 0) return;
+            float w = getWidth(), h = getHeight();
+            float radius = SettingsUi.dp(activity, 10);
+            // Clip drawing to the rounded card bounds so no text or background bleeds out
+            // through the corners or into the host overlay container.
+            cardRect.set(0, 0, w, h);
+            cardPath.reset();
+            cardPath.addRoundRect(cardRect, radius, radius, Path.Direction.CW);
+            int save = canvas.save();
+            canvas.clipPath(cardPath);
+            canvas.clipRect(0, 0, w, h);
             try {
-                drawCard(canvas);
+                drawCard(canvas, w, h, radius);
             } finally {
-                canvas.restore();
+                canvas.restoreToCount(save);
             }
         }
 
-        private void drawCard(Canvas canvas) {
-            float w = Math.max(1f, getWidth()), h = Math.max(1f, getHeight());
-            float pad = SettingsUi.dp(activity, 7);
-            float radius = SettingsUi.dp(activity, 10);
+        private void drawCard(Canvas canvas, float w, float h, float radius) {
+            float pad = SettingsUi.dp(activity, 6);
             // Translucent rounded background in the PokeBattle card style.
             int surface = Theme.surface();
             fillPaint.setColor((surface & 0x00ffffff) | 0xB8000000);
-            rect.set(0, 0, w, h);
+            rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
             canvas.drawRoundRect(rect, radius, radius, fillPaint);
             strokePaint.setColor(Theme.border());
             canvas.drawRoundRect(rect, radius, radius, strokePaint);
@@ -754,25 +869,91 @@ final class GblOverlay extends LinearLayout {
             textPaint.setColor(Theme.ink());
             subPaint.setColor(Theme.muted());
             float y = pad;
-            float line = SettingsUi.dp(activity, 7);
-            float sideStep = SettingsUi.dp(activity, 26);
-            y = drawSide(canvas, "FOE", foeName, foeType0, foeType1, foeHp, foeMaxHp, y, w, pad);
-            if (y + line <= h - pad) drawMoveSegments(canvas, foeMoves, y, pad, w - pad, line);
-            y += line + SettingsUi.dp(activity, 5);
-            if (y + sideStep <= h) {
-                y = drawSide(canvas, "YOU", activeName, activeType0, activeType1, activeHp, activeMaxHp, y, w, pad);
-                if (y + line <= h - pad) drawMoveSegments(canvas, activeMoves, y, pad, w - pad, line);
-                y += line + SettingsUi.dp(activity, 3);
+            float segH = SettingsUi.dp(activity, 6);
+            y = drawSide(canvas, I18n.t("gbl_card_foe"), foeName, foeType0, foeType1,
+                foeHp, foeMaxHp, y, w, pad);
+            y = drawPrediction(canvas, foeFast, foeEnergy, foePredicted, foePredictedCount,
+                foeMoveCount, foeMoveCountCertain, y, w, pad);
+            if (y + segH <= h - pad) {
+                drawMoveSegments(canvas, foeFast, foeCharged, y, pad, w - pad, segH);
+                y += segH;
             }
+            y += SettingsUi.dp(activity, 4);
+            y = drawSide(canvas, I18n.t("gbl_card_you"), activeName, activeType0, activeType1,
+                activeHp, activeMaxHp, y, w, pad);
+            y = drawPrediction(canvas, activeFast, activeEnergy, activePredicted, activePredictedCount,
+                activeMoveCount, activeMoveCountCertain, y, w, pad);
+            if (y + segH <= h - pad) {
+                drawMoveSegments(canvas, activeFast, activeCharged, y, pad, w - pad, segH);
+                y += segH;
+            }
+            y += SettingsUi.dp(activity, 2);
 
-            String hint = "mv " + moveCount + "  +" + headroom;
-            if (catchState == 3) hint += "  foe charge ready";
-            else if (catchState == 2) hint += "  catch swap next fast";
-            else if (catchState == 1) hint += "  foe charging";
-            float baseline = y + SettingsUi.dp(activity, 7);
+            String hint = String.format(Locale.US, I18n.t("gbl_card_hint"), fastCount, headroom);
+            if (catchState == 3) hint += " " + I18n.t("gbl_card_charge_ready");
+            else if (catchState == 2) hint += " " + I18n.t("gbl_card_catch_swap");
+            else if (catchState == 1) hint += " " + I18n.t("gbl_card_building");
+            if (catchState == 2 && catchFastToCharge >= 0) hint += " " + catchFastToCharge;
+            float baseline = y + SettingsUi.dp(activity, 8);
             if (baseline > h - SettingsUi.dp(activity, 2)) return;
-            CharSequence clipped = TextUtils.ellipsize(hint, subPaint, Math.max(0, w - 2 * pad), TextUtils.TruncateAt.END);
-            canvas.drawText(clipped, 0, clipped.length(), pad, baseline, subPaint);
+            drawClippedLine(canvas, hint, pad, baseline, Math.max(0f, w - 2 * pad), subPaint);
+        }
+
+        private String moveLabel(MoveInfo m) {
+            if (m == null) return "?";
+            if (!m.name.isEmpty()) return m.name;
+            PogoType type = PogoType.of(m.type);
+            if (type.known()) return type.key.toUpperCase(Locale.US);
+            return m.id > 0 ? "#" + m.id : "?";
+        }
+
+        private String moveIndicator(int count, boolean certain) {
+            if (count >= 2) return "2";
+            if (count == 1) return certain ? "1" : "1/2?";
+            return "?";
+        }
+
+        /** Fast move name + energy/turn and predicted charged moves above the type bar. */
+        private float drawPrediction(Canvas canvas, MoveInfo fast, int energyNow, MoveInfo[] predicted,
+                                     int predictedCount, int moveCount, boolean moveCountCertain,
+                                     float y, float w, float pad) {
+            float lineH = SettingsUi.dp(activity, 10);
+            float maxW = Math.max(0f, w - 2 * pad);
+            boolean haveFast = fast != null && (fast.type > 0 || fast.id > 0 || !fast.name.isEmpty());
+            if (haveFast) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(I18n.t("gbl_card_fast")).append(' ').append(moveLabel(fast));
+                if (fast.energy > 0) {
+                    int turns = Math.max(1, fast.turns);
+                    sb.append(" +").append(fast.energy).append("E/").append(turns).append('t');
+                }
+                drawClippedLine(canvas, sb.toString(), pad, y + SettingsUi.dp(activity, 8), maxW, subPaint);
+                y += lineH;
+            }
+            if (predictedCount > 0 || moveCount > 0) {
+                StringBuilder pb = new StringBuilder();
+                pb.append(I18n.t("gbl_card_pred")).append(' ')
+                    .append(moveIndicator(moveCount, moveCountCertain));
+                for (int i = 0; i < predictedCount && i < 2; ++i) {
+                    MoveInfo m = predicted[i];
+                    if (m == null) continue;
+                    pb.append(" · ").append(moveLabel(m)).append(' ').append(m.energy).append('E');
+                    if (m.fastMoves >= 0) pb.append(' ').append(m.fastMoves).append('f');
+                    if (m.turnsToCharge >= 0) pb.append('/').append(m.turnsToCharge).append('t');
+                    if (m.buffTags != null && !m.buffTags.isEmpty()) pb.append(' ').append(m.buffTags);
+                }
+                drawClippedLine(canvas, pb.toString(), pad, y + SettingsUi.dp(activity, 8), maxW, subPaint);
+                y += lineH;
+            }
+            return y;
+        }
+
+        private void drawClippedLine(Canvas canvas, String text, float left, float baseline,
+                                     float maxWidth, TextPaint paint) {
+            if (text == null || text.isEmpty() || maxWidth <= 0f) return;
+            // Measure with the exact Paint used to draw the line.
+            CharSequence shown = TextUtils.ellipsize(text, paint, maxWidth, TextUtils.TruncateAt.END);
+            canvas.drawText(shown, 0, shown.length(), left, baseline, paint);
         }
 
         private float drawSide(Canvas canvas, String tag, String name, int type0, int type1,
@@ -780,7 +961,7 @@ final class GblOverlay extends LinearLayout {
             float baseline = y + SettingsUi.dp(activity, 9);
             float x = pad;
             String label = tag + " ";
-            canvas.drawText(label, x, baseline, subPaint);
+            drawClippedLine(canvas, label, x, baseline, w - 2 * pad, subPaint);
             x += subPaint.measureText(label);
             float right = w - pad;
             String hpText = maxHp > 0 ? hp + "/" + maxHp : "?";
@@ -805,7 +986,7 @@ final class GblOverlay extends LinearLayout {
             PogoType type = PogoType.of(typeId);
             if (!type.known()) return x;
             float size = SettingsUi.dp(activity, 11);
-            if (x + size > getWidth() - SettingsUi.dp(activity, 7)) return x;
+            if (x + size > getWidth() - SettingsUi.dp(activity, 6)) return x;
             Bitmap badge = icon(type.badgeAsset());
             if (badge != null) {
                 src.set(0, 0, badge.getWidth(), badge.getHeight());
@@ -831,13 +1012,16 @@ final class GblOverlay extends LinearLayout {
             canvas.drawRoundRect(rect, radius, radius, fillPaint);
         }
 
-        private void drawMoveSegments(Canvas canvas, int[][] moves, float top, float left, float right, float height) {
+        private void drawMoveSegments(Canvas canvas, MoveInfo fast, MoveInfo[] charged, float top,
+                                      float left, float right, float height) {
             int count = 3;
             float gap = SettingsUi.dp(activity, 3);
             float width = (right - left - gap * (count - 1)) / count;
             if (width <= 0f) return;
             for (int i = 0; i < count; ++i) {
-                PogoType type = PogoType.of(moves[i][0]);
+                int typeId = i == 0 ? (fast == null ? 0 : fast.type)
+                    : (charged != null && charged[i - 1] != null ? charged[i - 1].type : 0);
+                PogoType type = PogoType.of(typeId);
                 float l = left + i * (width + gap);
                 rect.set(l, top, l + width, top + height);
                 Bitmap segment = icon("bar_seg_" + (i + 1) + ".png");

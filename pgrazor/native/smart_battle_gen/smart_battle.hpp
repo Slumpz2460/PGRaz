@@ -28,6 +28,26 @@ constexpr int kActorSideCount = 3;
 constexpr uint64_t kSnapshotMaxAgeMs = 1500;
 constexpr int kMaxBenchSlots = 5;
 
+// Buff/debuff tags decoded from move stat-change fields. The overlay renders these as
+// ATK-/ATK+/DEF-/DEF+/STAT tokens when modifiers are present.
+enum MoveBuffBits : int32_t {
+    kMoveBuffAtkDown = 1,
+    kMoveBuffAtkUp = 2,
+    kMoveBuffDefDown = 4,
+    kMoveBuffDefUp = 8,
+    kMoveBuffStat = 16,
+};
+
+inline int32_t move_buff_mask_from_deltas(int32_t self_atk, int32_t self_def,
+                                          int32_t target_atk, int32_t target_def) noexcept {
+    int32_t mask = 0;
+    if (self_atk > 0 || target_atk > 0) mask |= kMoveBuffAtkUp;
+    if (self_atk < 0 || target_atk < 0) mask |= kMoveBuffAtkDown;
+    if (self_def > 0 || target_def > 0) mask |= kMoveBuffDefUp;
+    if (self_def < 0 || target_def < 0) mask |= kMoveBuffDefDown;
+    return mask;
+}
+
 struct MoveView {
     int32_t id;
     int32_t type;
@@ -38,6 +58,9 @@ struct MoveView {
     uint8_t charged;
     uint8_t known;
     uint8_t reserved[2];
+    int32_t buff_mask;       // MoveBuffBits tags; 0 when the move has no stat change
+    uint8_t buff_known;
+    uint8_t reserved2[3];
 };
 
 // One actor side of the battle. Player and opponent data live in separate entries;
@@ -251,6 +274,7 @@ struct FoeMovePredictor {
     int32_t candidate_turns[kFoePredictorCandidates];
     int32_t prior_weights[kFoePredictorCandidates];
     int32_t buff_activation_chance[kFoePredictorCandidates];
+    int32_t candidate_buff_mask[kFoePredictorCandidates];
     uint32_t seen_mask;
     uint32_t ruled_out_mask;
     int32_t last_observed_energy;

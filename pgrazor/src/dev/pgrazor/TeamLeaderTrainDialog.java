@@ -24,7 +24,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Team Leader VNext Training entry dialog, opened from the Battles group of the existing
+ * Team Leader Training entry dialog, opened from the Battles group of the existing
  * Automation tab. Uses programmatic views only (no res/values changes): START/END gravity,
  * clipped rows and ellipsized labels. Loads assets/team-leader.png through the AssetManager
  * for the Automation row icon.
@@ -57,13 +57,13 @@ public final class TeamLeaderTrainDialog {
         enableRow.setOrientation(LinearLayout.HORIZONTAL);
         enableRow.setGravity(Gravity.CENTER_VERTICAL);
         enableRow.setMinimumHeight(Theme.dp(ui, 48));
-        TextView enableLabel = label(ui, "Enable Team Leader VNext Training");
+        TextView enableLabel = label(ui, I18n.t("team_leader_enable"));
         enableLabel.setSingleLine(false);
         enableLabel.setMaxLines(2);
         enableLabel.setEllipsize(null);
         enableRow.addView(enableLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         final Switch enable = new Switch(ui);
-        enable.setContentDescription("Enable Team Leader VNext Training");
+        enable.setContentDescription(I18n.t("team_leader_enable"));
         enable.setChecked(TeamLeaderTrain.enabled());
         enable.setOnCheckedChangeListener((button, on) -> {
             if (updating[0]) return;
@@ -81,7 +81,7 @@ public final class TeamLeaderTrainDialog {
 
         final EditText targetInput = numberInput(ui);
         targetInput.setText(String.valueOf(TeamLeaderTrain.target()));
-        body.addView(fieldRow(ui, label(ui, "Medal wins target"), targetInput));
+        body.addView(fieldRow(ui, label(ui, I18n.t("team_leader_target")), targetInput));
 
         LinearLayout presets = new LinearLayout(ui);
         presets.setOrientation(LinearLayout.HORIZONTAL);
@@ -106,7 +106,7 @@ public final class TeamLeaderTrainDialog {
         }
         body.addView(presets);
 
-        TextView leaderLabel = label(ui, "Leader");
+        TextView leaderLabel = label(ui, I18n.t("team_leader_leader"));
         body.addView(leaderLabel);
         final RadioGroup leaders = new RadioGroup(ui);
         leaders.setOrientation(RadioGroup.HORIZONTAL);
@@ -211,7 +211,7 @@ public final class TeamLeaderTrainDialog {
         scroll.setFillViewport(true);
         scroll.setClipChildren(true);
         scroll.addView(body);
-        AlertDialog dialog = Theme.builder(ui).setTitle("Team Leader VNext Training").setView(scroll)
+        AlertDialog dialog = Theme.builder(ui).setTitle(I18n.t("team_leader_training_title")).setView(scroll)
                 .setPositiveButton(I18n.t("close"), null).create();
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable refresh = new Runnable() {

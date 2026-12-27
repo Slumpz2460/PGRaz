@@ -90,6 +90,8 @@ public final class GblActionBridge {
     private static String teamName = "";
     private static boolean autoTeam = true;
     private static String prefsAccount = "";
+    // Kept as the English fallback label for the localized picker title below.
+    private static final String LEAGUE_PICKER_TITLE = "League / cup";
     private static final String[] LEAGUE_TABS = {
         "AUTO (rotation)", "GREAT (GBL)", "ULTRA (UBL)", "MASTER (MBL)", "CUP / EVENT"
     };
@@ -405,10 +407,14 @@ public final class GblActionBridge {
         }
         String text = matchupJson();
         synchronized (CACHE_LOCK) {
-            cachedMatchupJson = text;
+            if (text != null && !text.isEmpty()) {
+                cachedMatchupJson = text;
+            } else if (cachedMatchupJson.isEmpty()) {
+                cachedMatchupJson = "";
+            }
             cachedMatchupAtMs = now;
+            return cachedMatchupJson;
         }
-        return text;
     }
 
     /** True while the native engine reports a live battle gate (used for auto-collapse). */
@@ -1023,7 +1029,10 @@ public final class GblActionBridge {
         shield.setOnCheckedChangeListener((v, checked) -> refreshControls.run());
         leaguePick.setOnClickListener(v -> {
             if (running()) return;
-            SheetPicker.show(activity, "League / cup", LEAGUE_TABS, clamp(leagueTab, 0, LEAGUE_TABS.length - 1), index -> {
+            String pickerTitle = I18n.t("league_cup_picker");
+            if (pickerTitle == null || pickerTitle.isEmpty()
+                || pickerTitle.equals("league_cup_picker")) pickerTitle = LEAGUE_PICKER_TITLE;
+            SheetPicker.show(activity, pickerTitle, LEAGUE_TABS, clamp(leagueTab, 0, LEAGUE_TABS.length - 1), index -> {
                 if (!running()) setLeagueTab(index);
                 refreshControls.run();
             });

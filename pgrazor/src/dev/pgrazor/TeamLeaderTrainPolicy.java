@@ -1,7 +1,7 @@
 package dev.pgrazor;
 
 /**
- * Platform-free rules for Team Leader VNext Training.
+ * Platform-free rules for Team Leader Training.
  *
  * <p>Holds the Ace Trainer medal presets (Platinum is 2,000 wins), the leader ids
  * (Blanche = 9, Candela = 10, Spark = 11), the exact StartTeamLeaderBattleOutProto /

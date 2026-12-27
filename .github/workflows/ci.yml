@@ -35,6 +35,8 @@ jobs:
         run: python -B tools/verify_scope_lock.py
       - name: Verify map-icons asset preservation and UI shell contracts
         run: python -B -m unittest discover -s pgrazor/test -p test_ui_assets_guard.py
+      - name: Verify I18n anti-drift and placeholders across all 24 languages
+        run: python -B -m unittest discover -s pgrazor/test -p test_i18n_java.py
       - name: Prepare pinned DEX test dependencies
         run: python -c "import sys; sys.path.insert(0, 'pgrazor'); import dex_bridges; dex_bridges.dependencies(download=True)"
       - run: python -B tools/check.py
@@ -61,6 +63,24 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify rename, protected paths and localization catalog
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ripgrep; fi
+          if rg -n "Team Leader VNext Training" pgrazor/src pgrazor/native tools pgrazor/*.py; then
+            echo "Leftover Team Leader VNext Training UI string found"; exit 1
+          fi
+          if [ -n "$(git status --porcelain -- PGRaz_check)" ]; then
+            echo "Working tree edits under PGRaz_check/"; exit 1
+          fi
+          if git rev-parse --verify origin/main >/dev/null 2>&1; then
+            base=$(git merge-base origin/main HEAD)
+            if [ -n "$(git diff --name-only "$base" HEAD -- PGRaz_check)" ]; then
+              echo "Committed edits under PGRaz_check/"; exit 1
+            fi
+          fi
+          python -B -m unittest discover -s pgrazor/test -p test_i18n_java.py
       - name: Compile and run host native policy/GBL/Smart Battle tests
         shell: bash
         run: |

@@ -15,6 +15,7 @@
 #include "smart_battle_gen/smart_battle.hpp"
 #include "smart_battle_gen/pvp_team_picker_cold.hpp"
 #include "pvp_rank.h"
+#include "pokemon_dump.h"
 
 #include <algorithm>
 #include <atomic>
@@ -124,6 +125,9 @@ constexpr uint64_t kLeagueHubPausedBackoffMs = 30000;
 constexpr int kPartySlotCount = 5;
 // Short gate after a scene-changing click while Unity loads the black screen.
 constexpr uint64_t kSceneTransitionCooldownMs = 900;
+// Grace hold for transient battle-state gaps (switch/charge/KO frames) before telemetry
+// is treated as invalid, so the MatchupCard never flickers or wipes valid data.
+constexpr uint64_t kTelemetryHoldMs = 1500;
 // Configurable overfarm energy cap aligned to fast-move EnergyDelta (+0x2C).
 constexpr int kOverfarmCapEnergy = 80;
 // Pre-queue gate backoff bounds before SubmitCombatChallengePokemon (0xABD4320).
@@ -357,6 +361,7 @@ ActionCallback g_callback = nullptr;
 void *g_callback_user = nullptr;
 MatchState g_match{};
 Telemetry g_last_telemetry{};
+std::atomic<uint64_t> g_last_valid_telemetry_ms{0};
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_in_callback{false};
 // Latched after a match ends until no combat signal remains or a new EnterState fires,
@@ -553,25 +558,31 @@ Telemetry telemetry_from_dobby_snapshot(const pgr_sbg::CombatSnapshot &snap) noe
     t.foe_type[1] = foe->type[1] > 0 ? foe->type[1] : 0;
     t.active_attack = me->attack_stat > 0.0 ? me->attack_stat : 170.0;
     t.active_defense = me->defense_stat > 0.0 ? me->defense_stat : 170.0;
+    t.active_fast_id = me->fast.id;
     t.active_fast_type = me->fast.known ? me->fast.type : 0;
     t.active_fast_power = me->fast.power;
     t.active_fast_energy = me->fast.energy_delta;
     t.active_fast_ms = me->fast.duration_ms;
     for (int i = 0; i < 2; ++i) {
+        t.active_charge_id[i] = me->charged[i].id;
         t.active_charge_type[i] = me->charged[i].known ? me->charged[i].type : 0;
         t.active_charge_power[i] = me->charged[i].power;
         t.active_charge_energy[i] = me->charged[i].energy_delta;
         t.active_charge_ms[i] = me->charged[i].duration_ms;
+        t.active_charge_buff[i] = me->charged[i].buff_known ? me->charged[i].buff_mask : 0;
     }
+    t.foe_fast_id = foe->fast.id;
     t.foe_fast_type = foe->fast.known ? foe->fast.type : 0;
     t.foe_fast_power = foe->fast.power;
     t.foe_fast_energy = foe->fast.energy_delta;
     t.foe_fast_ms = foe->fast.duration_ms;
     for (int i = 0; i < 2; ++i) {
+        t.foe_charge_id[i] = foe->charged[i].id;
         t.foe_charge_type[i] = foe->charged[i].known ? foe->charged[i].type : 0;
         t.foe_charge_power[i] = foe->charged[i].power;
         t.foe_charge_energy[i] = foe->charged[i].energy_delta;
         t.foe_charge_ms[i] = foe->charged[i].duration_ms;
+        t.foe_charge_buff[i] = foe->charged[i].buff_known ? foe->charged[i].buff_mask : 0;
     }
     t.guaranteed_faint = (me->active_fainted || me->current_health <= 0) ? 1 : 0;
     t.current_turn = snap.current_turn;
@@ -830,6 +841,7 @@ void fault_disarm(const char *where, const char *detail) noexcept {
             g_token = 0;
             clear_match_locked();
             g_last_telemetry = Telemetry{};
+            g_last_valid_telemetry_ms.store(0, std::memory_order_release);
             g_busy.store(false, std::memory_order_release);
             g_in_callback.store(false, std::memory_order_release);
             clear_ui_stage_locked();
@@ -1868,6 +1880,8 @@ std::string ui_panel_text(void *panel) {
     return {};
 }
 
+bool ui_object_active(void *o);
+
 bool ui_panel_future(void *panel) {
     if (!panel) return true;
     void *field = ui_find_field(ui_klass(panel), "FutureLeague");
@@ -1875,6 +1889,53 @@ bool ui_panel_future(void *panel) {
     int64_t value = 0;
     if (!ui_field_number(panel, field, value)) return false;
     return value != 0;
+}
+
+// True when a league panel is drawn as the active/selected card (highlight flag, selected
+// child object, or IsSelected getter). Read-only; used to accept an already selected league
+// instead of clicking it again and exhausting the click budget.
+bool ui_panel_selected(void *panel) {
+    if (!panel) return false;
+    try {
+        void *k = ui_klass(panel);
+        const char *fields[] = {"selected", "isSelected", "Selected", "IsSelected", "m_Selected",
+                                "_selected", "isActive", "active"};
+        for (const char *name : fields) {
+            void *field = ui_find_field(k, name);
+            if (!field) continue;
+            int64_t value = 0;
+            if (ui_field_number(panel, field, value)) return value != 0;
+            try {
+                void *obj = ui_read<void *>(panel, field);
+                if (obj && ui_object_active(obj)) return true;
+            } catch (const UiFailure &) {
+            }
+        }
+        const char *methods[] = {"get_IsSelected", "IsSelected", "get_Selected"};
+        for (const char *name : methods) {
+            void *m = ui_method_or_null(k, name, 0);
+            if (!m) continue;
+            try {
+                if (ui_unbox<bool>(ui_invoke(m, panel))) return true;
+            } catch (const UiFailure &) {
+            } catch (...) {
+            }
+        }
+        const char *visuals[] = {"selectionHighlight", "selectedHighlight", "selectionBorder",
+                                 "selectedBorder", "checkmark", "Checkmark", "selectedIcon",
+                                 "SelectedIcon", "activeIndicator"};
+        for (const char *name : visuals) {
+            void *field = ui_find_field(k, name);
+            if (!field) continue;
+            try {
+                void *obj = ui_read<void *>(panel, field);
+                if (obj && ui_object_active(obj)) return true;
+            } catch (const UiFailure &) {
+            }
+        }
+    } catch (...) {
+    }
+    return false;
 }
 
 bool ui_party_present() {
@@ -2397,11 +2458,15 @@ std::string ui_setup_league(uint64_t now) {
     pgr_gbl_league::LeagueTab tab = pgr_gbl_league::LeagueTab::AUTO;
     bool pinned_team = false;
     const char *pin_reason = "auto";
+    pgr_gbl_league::LeagueInfo cached_active;
+    bool have_cached_active = false;
     {
         std::lock_guard<std::mutex> lock(g_ui_mu);
         tab = g_league_tab;
         pinned_team = pgr_gbl_league::team_is_pinned(g_team_prefs);
         pin_reason = pgr_gbl_league::team_pin_reason(g_team_prefs);
+        have_cached_active = g_active_league_valid;
+        if (have_cached_active) cached_active = g_active_league;
     }
     if (panels) {
         const size_t n = ui_array_length(panels.get());
@@ -2420,6 +2485,7 @@ std::string ui_setup_league(uint64_t now) {
                 }
             }
             info.future = ui_panel_future(panel);
+            info.selected = ui_panel_selected(panel);
             if (void *lock_icon = ui_find_field(ui_klass(panel), "leagueLockIcon")) {
                 try {
                     void *icon = ui_read<void *>(panel, lock_icon);
@@ -2470,6 +2536,44 @@ std::string ui_setup_league(uint64_t now) {
         if (pick.fallback) {
             fallback_index = pick.index;
             selected = -1;  // try to reveal the chosen league before rotating
+        }
+        // Already active/selected guard: if the requested league/tab is already selected in
+        // the game (by selected highlight, current widget id, or a matching label for zero-id
+        // cup panels such as "*Great League: Mega Edition"), accept it and advance instead of
+        // clicking the same card until the click budget pauses with "click retries exhausted".
+        const int picked_index = selected >= 0 ? selected : fallback_index;
+        const int active_panel = pgr_gbl_league::active_league_panel_index(
+            leagues, count, tab, have_current, current, have_cached_active, cached_active);
+        const bool accept_active =
+            active_panel >= 0 &&
+            (tab != pgr_gbl_league::LeagueTab::AUTO || picked_index < 0 ||
+             active_panel == picked_index || !have_current ||
+             (leagues[active_panel].selected && picked_index >= 0 &&
+              pgr_gbl_league::league_label_matches(leagues[active_panel].label,
+                                                   leagues[picked_index].label)));
+        if (accept_active) {
+            {
+                std::lock_guard<std::mutex> lock(g_ui_mu);
+                g_active_league = leagues[active_panel];
+                g_active_league_valid = true;
+                g_league_selected_latched = true;
+                g_ui_league_clicks = 0;
+                g_ui_league_clicked = 0;
+                g_league_scroll_attempts = 0;
+                g_league_scroll_ms = 0;
+                g_league_no_panels_streak = 0;
+                g_league_no_panels_ms = 0;
+                g_league_pause_reason.clear();
+            }
+            if (__android_log_print)
+                __android_log_print(4, "PGRazorGBL",
+                                    "op=LeagueDiscovery status=already_selected tab=%s selected=%d "
+                                    "label=%s id=%lld picked=%d clicks=0",
+                                    pgr_gbl_league::league_tab_name(tab), active_panel,
+                                    leagues[active_panel].label.c_str(),
+                                    static_cast<long long>(leagues[active_panel].league_id),
+                                    picked_index);
+            return "league_selected";
         }
         if (count > 0) {
             ui_publish_leagues(leagues, count, selected >= 0 ? selected : fallback_index, tab);
@@ -5047,6 +5151,7 @@ void set_mode_impl(Mode mode, uint64_t session_token) {
             // matchup log or league/party entry latches may survive from the last battle.
             clear_match_locked();
             g_last_telemetry = Telemetry{};
+            g_last_valid_telemetry_ms.store(0, std::memory_order_release);
             g_busy.store(false, std::memory_order_release);
             clear_ui_stage_locked();
             reset_league_entry_latches_locked();
@@ -5225,6 +5330,7 @@ void reset_for_test() {
         g_scheduled_win = true;
         g_shield_policy = true;
         g_last_telemetry = Telemetry{};
+            g_last_valid_telemetry_ms.store(0, std::memory_order_release);
         clear_match_locked();
         clear_ui_stage_locked();
         clear_guard_state_locked();
@@ -5327,6 +5433,12 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         telemetry.foe_fast_ms = raw.foe_fast_ms;
         telemetry.active_dex = raw.active_dex;
         telemetry.foe_dex = raw.foe_dex;
+        telemetry.active_fast_id = raw.active_fast_id;
+        telemetry.foe_fast_id = raw.foe_fast_id;
+        for (int i = 0; i < 2; ++i) {
+            telemetry.active_charge_id[i] = raw.active_charge_id[i];
+            telemetry.foe_charge_id[i] = raw.foe_charge_id[i];
+        }
         for (int i = 0; i < 2; ++i) {
             telemetry.foe_charge_type[i] = raw.foe_charge_type[i];
             telemetry.foe_charge_power[i] = raw.foe_charge_power[i];
@@ -5616,9 +5728,14 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
         // across transition frames (invalid live sample) while a match is still active.
         if (telemetry.valid) {
             g_last_telemetry = telemetry;
+            g_last_valid_telemetry_ms.store(now, std::memory_order_release);
         } else if (m.active && g_last_telemetry.valid &&
                    (combat || ui_scene_transition_active(now) ||
-                    g_gesture_disabled.load(std::memory_order_acquire))) {
+                    g_gesture_disabled.load(std::memory_order_acquire) ||
+                    (g_last_valid_telemetry_ms.load(std::memory_order_acquire) && now > 0 &&
+                     now >= g_last_valid_telemetry_ms.load(std::memory_order_acquire) &&
+                     now - g_last_valid_telemetry_ms.load(std::memory_order_acquire) <=
+                         kTelemetryHoldMs))) {
             Telemetry cached = g_last_telemetry;
             cached.combat_active = 1;
             g_last_telemetry = cached;
@@ -6542,6 +6659,9 @@ void tick(uint64_t tid, const PgrSharedMetadataOutput *metadata) noexcept {
 
 }  // namespace pgr_gbl
 
+// Prediction helpers below use the GBL UI/metadata internals defined in pgr_gbl.
+using namespace pgr_gbl;
+
 const char *pgr_gbl::league_summary() {
     std::lock_guard<std::mutex> lock(g_ui_mu);
     static thread_local std::string copy;
@@ -6579,28 +6699,178 @@ std::string species_label_for_dex(int dex) {
     return "Dex " + std::to_string(dex);
 }
 
-std::string move_json(int type, int power, int energy) {
-    return "{\"type\":" + std::to_string(type) + ",\"power\":" + std::to_string(power) +
-           ",\"energy\":" + std::to_string(energy) + "}";
+// Cold move-name cache: resolves HoloPokemonMove enum literals once ("COUNTER", "HYDRO_CANNON"),
+// with an empty name when metadata is unavailable (host tests). Never throws.
+std::mutex g_move_name_mu;
+std::map<int, std::string> g_move_names;
+bool g_move_names_tried = false;
+
+std::string cold_move_name(int id) {
+    if (id <= 0) return {};
+    {
+        std::lock_guard<std::mutex> lock(g_move_name_mu);
+        auto it = g_move_names.find(id);
+        if (it != g_move_names.end()) return it->second;
+        if (g_move_names_tried) return {};
+    }
+    std::map<int, std::string> found;
+    try {
+        ui_ensure_boot();
+        void *enum_k = ui_cls_or_null("Holoholo.Rpc", "HoloPokemonMove");
+        if (!enum_k) enum_k = ui_cls_or_null("Holoholo.Rpc", "PokemonMove");
+        if (!enum_k && g_boot.meta.class_get_field_from_name && g_boot.meta.field_get_type &&
+            g_boot.meta.class_from_type) {
+            void *proto = ui_cls_or_null("Holoholo.Rpc", "PokemonProto");
+            void *field = proto
+                ? ui_fn<void *(*)(void *, const char *)>(g_boot.meta.class_get_field_from_name)(
+                      proto, "move1_")
+                : nullptr;
+            if (field) {
+                void *type = ui_fn<void *(*)(void *)>(g_boot.meta.field_get_type)(field);
+                enum_k = type
+                    ? ui_fn<void *(*)(void *)>(g_boot.meta.class_from_type)(type)
+                    : nullptr;
+            }
+        }
+        auto next_field = reinterpret_cast<void *(*)(void *, void **)>(
+            dlsym(g_boot.handle, "il2cpp_class_get_fields"));
+        auto name_of = reinterpret_cast<const char *(*)(void *)>(
+            dlsym(g_boot.handle, "il2cpp_field_get_name"));
+        auto flags_of = reinterpret_cast<int (*)(void *)>(
+            dlsym(g_boot.handle, "il2cpp_field_get_flags"));
+        auto static_get = reinterpret_cast<void (*)(void *, void *)>(
+            dlsym(g_boot.handle, "il2cpp_field_static_get_value"));
+        if (enum_k && next_field && name_of && static_get) {
+            void *iter = nullptr;
+            while (void *f = next_field(enum_k, &iter)) {
+                if (flags_of && (flags_of(f) & 0x8050) != 0x8050) continue;
+                int value = 0;
+                static_get(f, &value);
+                std::string name = pgr_format_pokemon_move_name(name_of(f));
+                if (!name.empty()) found.emplace(value, std::move(name));
+            }
+        }
+    } catch (...) {
+        found.clear();
+    }
+    std::lock_guard<std::mutex> lock(g_move_name_mu);
+    g_move_names = std::move(found);
+    g_move_names_tried = true;
+    auto it = g_move_names.find(id);
+    return it != g_move_names.end() ? it->second : std::string();
 }
 
-std::string side_matchup_json(int dex, const int types[2], int hp, int max_hp, int energy,
-                              int fast_type, int fast_power, int fast_energy,
-                              const int charge_type[2], const int charge_power[2],
-                              const int charge_energy[2]) {
-    std::string out = "{\"name\":\"" + matchup_json_escape(species_label_for_dex(dex)) + "\"";
-    out += ",\"dex\":" + std::to_string(dex);
-    out += ",\"types\":[" + std::to_string(types[0]) + "," + std::to_string(types[1]) + "]";
-    out += ",\"hp\":" + std::to_string(hp) + ",\"maxHp\":" + std::to_string(max_hp) +
-           ",\"energy\":" + std::to_string(energy);
-    out += ",\"fast\":" + move_json(fast_type, fast_power, fast_energy);
+std::string move_buff_tags(int mask) {
+    std::string out;
+    auto add = [&](const char *tag) {
+        if (!out.empty()) out += ' ';
+        out += tag;
+    };
+    if (mask & pgr_sbg::kMoveBuffAtkDown) add("ATK-");
+    if (mask & pgr_sbg::kMoveBuffAtkUp) add("ATK+");
+    if (mask & pgr_sbg::kMoveBuffDefDown) add("DEF-");
+    if (mask & pgr_sbg::kMoveBuffDefUp) add("DEF+");
+    if (mask & pgr_sbg::kMoveBuffStat) add("STAT");
+    return out;
+}
+
+struct MoveDisplay {
+    int type = 0, power = 0, energy = 0;
+    int id = 0, turns = 1;
+    int fast_moves = -1, turns_to_charge = -1;
+    int buff_mask = 0;
+    std::string name;
+};
+
+struct SideDisplay {
+    int dex = 0, types[2] = {0, 0}, hp = 0, max_hp = 0, energy = 0;
+    MoveDisplay fast;
+    MoveDisplay charged[2];
+    MoveDisplay predicted[2];
+    int predicted_count = 0;
+    int move_count = 0;
+    bool move_count_certain = false;
+};
+
+// Fills fast-move / turn projection for one charged move: fast moves needed from current
+// energy, and total turns (fast moves * fast move turns). -1 when inputs are unknown.
+void fill_move_projection(MoveDisplay &m, int current_energy, int fast_energy, int fast_turns) {
+    m.fast_moves = -1;
+    m.turns_to_charge = -1;
+    if (m.energy <= 0 || fast_energy <= 0) return;
+    const int current = std::max(0, current_energy);
+    const int need = std::max(0, m.energy - current);
+    m.fast_moves = (need + fast_energy - 1) / fast_energy;
+    m.turns_to_charge = m.fast_moves * std::max(1, fast_turns);
+}
+
+std::string move_json(const MoveDisplay &m) {
+    std::string out = "{\"type\":" + std::to_string(m.type) +
+                      ",\"power\":" + std::to_string(m.power) +
+                      ",\"energy\":" + std::to_string(m.energy);
+    out += ",\"id\":" + std::to_string(m.id);
+    out += ",\"name\":\"" + matchup_json_escape(m.name) + "\"";
+    out += ",\"turns\":" + std::to_string(m.turns);
+    out += ",\"fastMoves\":" + std::to_string(m.fast_moves);
+    out += ",\"turnsToCharge\":" + std::to_string(m.turns_to_charge);
+    out += ",\"buffMask\":" + std::to_string(m.buff_mask);
+    out += ",\"buffTags\":\"" + move_buff_tags(m.buff_mask) + "\"}";
+    return out;
+}
+
+std::string side_matchup_json(const SideDisplay &s) {
+    std::string out = "{\"name\":\"" + matchup_json_escape(species_label_for_dex(s.dex)) + "\"";
+    out += ",\"dex\":" + std::to_string(s.dex);
+    out += ",\"types\":[" + std::to_string(s.types[0]) + "," + std::to_string(s.types[1]) + "]";
+    out += ",\"hp\":" + std::to_string(s.hp) + ",\"maxHp\":" + std::to_string(s.max_hp) +
+           ",\"energy\":" + std::to_string(s.energy);
+    out += ",\"fast\":" + move_json(s.fast);
     out += ",\"charged\":[";
     for (int i = 0; i < 2; ++i) {
         if (i) out += ",";
-        out += move_json(charge_type[i], charge_power[i], charge_energy[i]);
+        out += move_json(s.charged[i]);
     }
-    out += "]}";
+    out += "],\"predicted\":[";
+    for (int i = 0; i < s.predicted_count && i < 2; ++i) {
+        if (i) out += ",";
+        out += move_json(s.predicted[i]);
+    }
+    out += "]";
+    out += ",\"moveCount\":" + std::to_string(s.move_count);
+    out += ",\"moveCountCertain\":" + std::to_string(s.move_count_certain ? 1 : 0);
+    out += "}";
     return out;
+}
+
+// Charged-move count indicator: 2 when two distinct moves are known, 1 when only one is
+// known and the second is ruled out/absent, otherwise 1 with certain=false (rendered "1/2?").
+void set_move_count(SideDisplay &s, bool first, bool second, bool purified_exclusive, bool own_side,
+                    int candidates, int seen, int ruled_out) {
+    if (first && second) {
+        s.move_count = 2;
+        s.move_count_certain = true;
+        return;
+    }
+    if (!first && !second) {
+        s.move_count = 0;
+        s.move_count_certain = false;
+        return;
+    }
+    s.move_count = 1;
+    if (purified_exclusive || own_side) {
+        s.move_count_certain = true;
+        return;
+    }
+    if (candidates > 0) {
+        if (seen >= 2) {
+            s.move_count = 2;
+            s.move_count_certain = true;
+        } else {
+            s.move_count_certain = (seen + ruled_out >= candidates);
+        }
+    } else {
+        s.move_count_certain = false;
+    }
 }
 }  // namespace
 
@@ -6657,6 +6927,8 @@ const char *pgr_gbl::matchup_json() {
                 break;
             }
         }
+        // Real charged slots (before display-only fallback fills) for the move-count indicator.
+        const int real_charge_type[2] = {display_charge_type[0], display_charge_type[1]};
         if (display_charge_type[0] <= 0 && display_charge_type[1] <= 0) {
             display_charge_type[0] = t.foe_type[0];
             display_charge_type[1] = t.foe_type[1] > 0 ? t.foe_type[1] : t.foe_type[0];
@@ -6668,22 +6940,195 @@ const char *pgr_gbl::matchup_json() {
             else if (t.foe_type[1] > 0 && t.foe_type[1] != other) fill = t.foe_type[1];
             display_charge_type[missing] = fill;
         }
+
+        // Smart PvP predictor POD (read-only): predicted foe charged pool with buff masks.
+        pgr_sbg::FoeMovePredictor fp{};
+        bool have_fp = false;
+        if (pgraz_sbg_foe_predictor_read &&
+            pgraz_sbg_foe_predictor_read(&fp, int(sizeof(fp))) && fp.valid) {
+            have_fp = true;
+        }
+        int cand_count = 0, seen_count = 0, ruled_count = 0;
+        for (int c = 0; c < pgr_sbg::kFoePredictorCandidates; ++c) {
+            if (fp.candidate_move_ids[c] <= 0) continue;
+            ++cand_count;
+            if (fp.seen_mask & (1u << c)) ++seen_count;
+            if (fp.ruled_out_mask & (1u << c)) ++ruled_count;
+        }
+
+        // Active side: detected fast move + known charged moves, with fast-move / turn
+        // projections from the live energy and fast-move EnergyDelta.
+        const int active_fast_turns =
+            pgr_tactics::fast_move_turns_aligned(t.active_fast_turns, t.active_fast_ms);
+        SideDisplay act;
+        act.dex = t.active_dex;
+        act.types[0] = t.active_type[0];
+        act.types[1] = t.active_type[1];
+        act.hp = t.hp;
+        act.max_hp = t.max_hp;
+        act.energy = t.energy;
+        act.fast.type = t.active_fast_type;
+        act.fast.power = t.active_fast_power;
+        act.fast.energy = t.active_fast_energy;
+        act.fast.id = t.active_fast_id;
+        act.fast.turns = active_fast_turns;
+        act.fast.name = cold_move_name(t.active_fast_id);
+        for (int i = 0; i < 2; ++i) {
+            MoveDisplay &m = act.charged[i];
+            m.type = t.active_charge_type[i];
+            m.power = t.active_charge_power[i];
+            m.energy = t.active_charge_energy[i];
+            m.id = t.active_charge_id[i];
+            m.turns = pgr_tactics::fast_move_turns_aligned(0, t.active_charge_ms[i]);
+            m.buff_mask = t.active_charge_buff[i];
+            m.name = cold_move_name(m.id);
+            fill_move_projection(m, t.energy, t.active_fast_energy, active_fast_turns);
+            if (m.type > 0 || m.id > 0) act.predicted[act.predicted_count++] = m;
+        }
+        {
+            const int k0 = (t.active_charge_id[0] > 0) ? t.active_charge_id[0]
+                : (t.active_charge_type[0] > 0 ? 1000 + t.active_charge_type[0] : 0);
+            const int k1 = (t.active_charge_id[1] > 0) ? t.active_charge_id[1]
+                : (t.active_charge_type[1] > 0 ? 1000 + t.active_charge_type[1] : 0);
+            const bool two = k0 != 0 && k1 != 0 && k0 != k1;
+            set_move_count(act, k0 != 0 || k1 != 0, two, t.move2_purified_exclusive != 0, true, 0,
+                           0, 0);
+        }
+
+        // Foe side: display slots plus Smart PvP predictions (seen candidates first, then
+        // candidates not ruled out; buff tags come from the candidate buff mask).
+        const int foe_fast_turns = pgr_tactics::fast_move_turns_aligned(0, t.foe_fast_ms);
+        SideDisplay foe;
+        foe.dex = t.foe_dex;
+        foe.types[0] = t.foe_type[0];
+        foe.types[1] = t.foe_type[1];
+        foe.hp = t.foe_hp;
+        foe.max_hp = t.foe_max_hp;
+        foe.energy = t.foe_energy;
+        foe.fast.type = display_fast_type;
+        foe.fast.power = display_fast_power;
+        foe.fast.energy = display_fast_energy;
+        foe.fast.id = t.foe_fast_id;
+        foe.fast.turns = foe_fast_turns;
+        foe.fast.name = cold_move_name(t.foe_fast_id);
+        int foe_id[2] = {t.foe_charge_id[0], t.foe_charge_id[1]};
+        int foe_buff[2] = {t.foe_charge_buff[0], t.foe_charge_buff[1]};
+        bool cand_used[pgr_sbg::kFoePredictorCandidates] = {};
+        if (have_fp) {
+            for (int i = 0; i < 2; ++i) {
+                if (foe_id[i] <= 0) {
+                    for (int c = 0; c < pgr_sbg::kFoePredictorCandidates; ++c) {
+                        if (cand_used[c] || fp.candidate_move_ids[c] <= 0) continue;
+                        if (fp.candidate_costs[c] == display_charge_energy[i]) {
+                            foe_id[i] = fp.candidate_move_ids[c];
+                            foe_buff[i] = fp.candidate_buff_mask[c];
+                            cand_used[c] = true;
+                            break;
+                        }
+                    }
+                } else {
+                    for (int c = 0; c < pgr_sbg::kFoePredictorCandidates; ++c) {
+                        if (fp.candidate_move_ids[c] == foe_id[i]) {
+                            if (foe_buff[i] == 0) foe_buff[i] = fp.candidate_buff_mask[c];
+                            cand_used[c] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < 2; ++i) {
+            MoveDisplay &m = foe.charged[i];
+            m.type = display_charge_type[i];
+            m.power = display_charge_power[i];
+            m.energy = display_charge_energy[i];
+            m.id = foe_id[i];
+            m.turns = pgr_tactics::fast_move_turns_aligned(0, t.foe_charge_ms[i]);
+            m.buff_mask = foe_buff[i];
+            m.name = cold_move_name(m.id);
+            if (real_charge_type[i] > 0 || m.id > 0)
+                fill_move_projection(m, t.foe_energy, display_fast_energy, foe_fast_turns);
+        }
+        auto add_pred = [&](const MoveDisplay &src) {
+            if (foe.predicted_count >= 2) return;
+            if (src.id <= 0 && src.type <= 0) return;
+            for (int k = 0; k < foe.predicted_count; ++k) {
+                if (src.id > 0 && foe.predicted[k].id == src.id && src.type == foe.predicted[k].type)
+                    return;
+                if (src.id <= 0 && foe.predicted[k].id <= 0 && src.type == foe.predicted[k].type)
+                    return;
+            }
+            foe.predicted[foe.predicted_count++] = src;
+        };
+        for (int i = 0; i < 2; ++i) {
+            if (foe_id[i] > 0) add_pred(foe.charged[i]);
+        }
+        if (have_fp) {
+            for (int pass = 0; pass < 2; ++pass) {
+                for (int c = 0; c < pgr_sbg::kFoePredictorCandidates; ++c) {
+                    if (fp.candidate_move_ids[c] <= 0) continue;
+                    if (fp.ruled_out_mask & (1u << c)) continue;
+                    const bool seen = (fp.seen_mask & (1u << c)) != 0;
+                    if ((pass == 0) != seen) continue;
+                    MoveDisplay m;
+                    m.id = fp.candidate_move_ids[c];
+                    m.energy = fp.candidate_costs[c];
+                    m.power = fp.candidate_power[c];
+                    m.turns = fp.candidate_turns[c] > 0 ? fp.candidate_turns[c] : 1;
+                    m.buff_mask = fp.candidate_buff_mask[c];
+                    m.name = cold_move_name(m.id);
+                    for (int i = 0; i < 2; ++i) {
+                        if (foe.charged[i].id == m.id) m.type = foe.charged[i].type;
+                    }
+                    fill_move_projection(m, t.foe_energy, display_fast_energy, foe_fast_turns);
+                    add_pred(m);
+                }
+            }
+        }
+        if (foe.predicted_count == 0) {
+            for (int i = 0; i < 2; ++i) {
+                if (real_charge_type[i] > 0 || foe.charged[i].id > 0) add_pred(foe.charged[i]);
+            }
+        }
+        {
+            const int k0 = (foe_id[0] > 0) ? foe_id[0]
+                : (real_charge_type[0] > 0 ? 1000 + real_charge_type[0] : 0);
+            const int k1 = (foe_id[1] > 0) ? foe_id[1]
+                : (real_charge_type[1] > 0 ? 1000 + real_charge_type[1] : 0);
+            int distinct = 0;
+            int keys[2] = {0, 0};
+            if (k0) keys[distinct++] = k0;
+            if (k1 && (distinct == 0 || k1 != keys[0])) keys[distinct++] = k1;
+            const int shown_seen = have_fp ? seen_count : 0;
+            set_move_count(foe, distinct >= 1 || shown_seen >= 1, distinct >= 2 || shown_seen >= 2,
+                           t.move2_purified_exclusive != 0, false, have_fp ? cand_count : 0,
+                           shown_seen, have_fp ? ruled_count : 0);
+        }
+
         std::string out = "{";
         out += "\"valid\":" + std::to_string(t.valid ? 1 : 0);
         out += ",\"inBattle\":" + std::to_string(in_battle ? 1 : 0);
         out += ",\"matchActive\":" + std::to_string(active ? 1 : 0);
-        out += ",\"active\":" + side_matchup_json(
-            t.active_dex, t.active_type, t.hp, t.max_hp, t.energy,
-            t.active_fast_type, t.active_fast_power, t.active_fast_energy,
-            t.active_charge_type, t.active_charge_power, t.active_charge_energy);
-        out += ",\"foe\":" + side_matchup_json(
-            t.foe_dex, t.foe_type, t.foe_hp, t.foe_max_hp, t.foe_energy,
-            display_fast_type, display_fast_power, display_fast_energy,
-            display_charge_type, display_charge_power, display_charge_energy);
+        out += ",\"active\":" + side_matchup_json(act);
+        out += ",\"foe\":" + side_matchup_json(foe);
         out += ",\"moveCount\":" + std::to_string(t.foe_fast_count);
         out += ",\"headroom\":" + std::to_string(t.overfarm_headroom);
         out += ",\"catchState\":" + std::to_string(t.catch_state);
         out += ",\"fastToCharge\":" + std::to_string(t.catch_fast_to_charge);
+        out += ",\"foeFastCount\":" + std::to_string(t.foe_fast_count);
+        out += ",\"overfarmHeadroom\":" + std::to_string(t.overfarm_headroom);
+        out += ",\"catchFastToCharge\":" + std::to_string(t.catch_fast_to_charge);
+        out += ",\"shieldPolicy\":\"kPvp\",\"shieldChoice\":" + std::to_string(t.shield_choice);
+        out += ",\"prediction\":{";
+        out += "\"foeFastCount\":" + std::to_string(t.foe_fast_count);
+        out += ",\"overfarmHeadroom\":" + std::to_string(t.overfarm_headroom);
+        out += ",\"catchState\":" + std::to_string(t.catch_state);
+        out += ",\"catchFastToCharge\":" + std::to_string(t.catch_fast_to_charge);
+        out += ",\"shieldPolicy\":\"kPvp\",\"shieldChoice\":" + std::to_string(t.shield_choice);
+        out += ",\"foeMoveCount\":" + std::to_string(foe.move_count);
+        out += ",\"foeMoveCountCertain\":" + std::to_string(foe.move_count_certain ? 1 : 0);
+        out += ",\"activeMoveCount\":" + std::to_string(act.move_count);
+        out += "}";
         const char *hint = "";
         if (t.catch_state == 3) hint = "foe charge ready";
         else if (t.catch_state == 2) hint = "catch swap: next fast move charges";

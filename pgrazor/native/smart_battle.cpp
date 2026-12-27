@@ -807,7 +807,7 @@ struct LegacyFields {
  void *pokemon=nullptr,*player=nullptr;size_t health=0,energy=0,opponent=0,proto=0,current_attack=0;
 };
 LegacyFields lf;
-struct SideInfo {pgr_tactics::Side side;int dex=0;void *pokemon=nullptr;void *state=nullptr;int charged[2]={};const Species *species=nullptr;bool legacy=false;};
+struct SideInfo {pgr_tactics::Side side;int dex=0;int fast_id=0;void *pokemon=nullptr;void *state=nullptr;int charged[2]={};const Species *species=nullptr;bool legacy=false;};
 // A BattlePokemonVNext as a Side: its live HP, energy and shields, and its stats and fast attack from
 // its Pokemon record (or, without one, its species' typical stats).
 bool side_of(void *pokemon,SideInfo &out){
@@ -835,7 +835,7 @@ bool side_of(void *pokemon,SideInfo &out){
  out.species=sp;
  s.type[0]=sp->type[0];s.type[1]=sp->type[1];s.attack=(sp->attack+15)*0.7;s.defense=(sp->defense+15)*0.7;s.known=true;
  if(display&&at<int32_t>(display,display_align)==1){s.attack*=1.2;s.defense/=1.2;}  // Shadow (Rocket)
- int fast=0;battle_moves(bp,fast,out.charged);if(fast)s.fast=move_of(fast);
+ int fast=0;battle_moves(bp,fast,out.charged);if(fast){s.fast=move_of(fast);out.fast_id=fast;}
  return true;
 }
 // The charged attack the Pokemon is about to use or is using: the newest charged move in its queued
@@ -986,7 +986,7 @@ bool side_from_state(void *st,SideInfo &out){
    out.species=sp;s.type[0]=sp->type[0];s.type[1]=sp->type[1];s.attack=(sp->attack+15)*0.7;s.defense=(sp->defense+15)*0.7;s.known=true;
    if(display&&at<int32_t>(display,display_align)==1){s.attack*=1.2;s.defense/=1.2;}
   }
-  int fast=0;battle_moves(bp,fast,out.charged);if(fast)s.fast=move_of(fast);
+  int fast=0;battle_moves(bp,fast,out.charged);if(fast){s.fast=move_of(fast);out.fast_id=fast;}
  }
  return s.hp>0||s.max_hp>0||s.known;
 }
@@ -1195,6 +1195,8 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
  if(!out||out->version!=1||out->size!=sizeof(PgrGblTelemetry))return -1;
  out->valid=0;out->combat_active=0;out->charge_choice=-2;out->shield_choice=-1;
  out->active_dex=0;out->foe_dex=0;
+ out->active_fast_id=0;out->foe_fast_id=0;
+ for(int i=0;i<2;++i){out->active_charge_id[i]=0;out->foe_charge_id[i]=0;}
  out->foe_fast_type=0;out->foe_fast_power=0;out->foe_fast_energy=0;out->foe_fast_ms=0;
  for(int i=0;i<2;++i){out->foe_charge_type[i]=0;out->foe_charge_power[i]=0;out->foe_charge_energy[i]=0;out->foe_charge_ms[i]=0;}
  out->switch_timer_ms=0;out->guaranteed_faint=0;
@@ -1215,6 +1217,8 @@ int pgr_smart_battle_telemetry(PgrGblTelemetry *out){
   if(foe_id)side_from_state(state_for(list,foe_id),foe);
   if(!foe.side.known){Foe ff;if(vnext_foe(state,ff,foe_id)){foe.side.type[0]=ff.type[0];foe.side.type[1]=ff.type[1];foe.side.attack=ff.attack;foe.side.defense=ff.defense;foe.side.known=true;}}
   if(!foe.side.known)return 0;
+  out->active_fast_id=me.fast_id;out->foe_fast_id=foe.fast_id;
+  for(int i=0;i<2;++i){out->active_charge_id[i]=me.charged[i];out->foe_charge_id[i]=foe.charged[i];}
   out->valid=1;out->combat_active=1;
   out->active_dex=me.dex;out->foe_dex=foe.dex;
   out->hp=me.side.hp;out->max_hp=me.side.max_hp;out->energy=me.side.energy;out->shields=me.side.shields;
