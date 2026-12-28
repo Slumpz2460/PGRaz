@@ -44,7 +44,7 @@ public final class CatchWebhookTest {
 
     // ------------------------------------------------------------------ badges
 
-    private static JSONObject rawCatch() {
+    private static JSONObject rawCatch() throws Exception {
         JSONObject raw = new JSONObject();
         raw.put("dex", 25);
         raw.put("form", 0);
