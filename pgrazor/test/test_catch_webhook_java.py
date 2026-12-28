@@ -108,6 +108,36 @@ class CatchWebhookSourceTests(unittest.TestCase):
         self.assertIn("SettingsUi.fieldBackground(activity)", field)
         self.assertIn("SettingsUi.TAG_PLAIN_FIELD", field)
 
+    def test_send_test_webhook_keeps_cache_and_requeries_status(self):
+        panel = self.source("SettingsPanel.java")
+        start = panel.index('webhookTestButton = button("Send Test Webhook")')
+        end = panel.index('LinearLayout filters = group(page, "Event filters")')
+        block = panel[start:end]
+        for forbidden in ("clearSpriteCache", "clearBackgroundCache", "clearCache", ".delete(",
+                          "setSpritePackUrl", "setSpritePackSha256", "setBackgroundPackUrl", "setBackgroundPackSha256",
+                          "setEnabled(false)"):
+            self.assertNotIn(forbidden, block, "Send Test Webhook must not touch caches or pack prefs: " + forbidden)
+        self.assertIn("refreshWebhooks()", block, "Send Test Webhook callback must re-query pack status")
+        refresh = panel[panel.index("private void refreshWebhooks()"):panel.index("private void buildAccountsPage()")]
+        self.assertIn("DiscordWebhook.spriteStatus()", refresh)
+        self.assertIn("DiscordWebhook.backgroundStatus()", refresh)
+
+    def test_pack_cache_verifies_sha_and_logs_atomic_replace(self):
+        cache = self.source("PackCache.java")
+        self.assertIn("boolean valid(File file, String expectedSha256)", cache)
+        self.assertIn("sha256Verified", cache)
+        self.assertIn("ATOMIC_MOVE", cache)
+        self.assertIn("pack-cache", cache)
+        self.assertIn("SHA-256 mismatch", cache)
+        self.assertIn("using local override", cache)
+        self.assertIn("ignoring local override with SHA-256 mismatch", cache)
+        self.assertIn("using cached pack", cache)
+        resolver = self.source("CatchSpriteResolver.java")
+        self.assertIn("pack.status(sha256)", resolver)
+        background = self.source("CatchBackgroundResolver.java")
+        self.assertIn("pack.status(sha256)", background)
+        self.assertIn("pack.valid(pack.overrideFile(), sha256)", background)
+
     def test_catch_record_hook_and_webhook_guards(self):
         control = self.source("Control.java")
         self.assertIn("DiscordWebhook.onCatchRecord(detail)", control)

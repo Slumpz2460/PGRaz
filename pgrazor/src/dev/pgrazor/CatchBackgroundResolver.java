@@ -53,12 +53,12 @@ final class CatchBackgroundResolver {
         return pack.sync(url, sha256, downloader);
     }
 
-    String status() { return pack.status(); }
+    String status() { return pack.status(sha256); }
     void clearCache() { pack.clearCache(); }
 
     private File availablePack() {
-        if (pack.valid(pack.cachedFile())) return pack.cachedFile();
-        if (pack.valid(pack.overrideFile())) return pack.overrideFile();
+        if (pack.valid(pack.cachedFile(), sha256)) return pack.cachedFile();
+        if (pack.valid(pack.overrideFile(), sha256)) return pack.overrideFile();
         return null;
     }
 

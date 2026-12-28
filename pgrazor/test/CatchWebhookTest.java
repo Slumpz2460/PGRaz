@@ -38,6 +38,7 @@ public final class CatchWebhookTest {
         backgroundCatalog();
         payloads();
         spritePackFlow();
+        cacheAndOverrideShaChecks();
         backgroundPackFlow();
         System.out.println("PASS catch webhook normalizer, sprite/background packs and payloads");
     }
@@ -316,7 +317,7 @@ public final class CatchWebhookTest {
         write(override, fixture);
         eq(resolver.status(), "Local Override", "override status");
         PackCache.Downloader failing = url -> { throw new IOException("network disabled"); };
-        CatchSpriteResolver overrideResolver = new CatchSpriteResolver(cacheDir, override, "https://example.invalid/pack.zip", "", failing);
+        CatchSpriteResolver overrideResolver = new CatchSpriteResolver(cacheDir, override, "https://example.invalid/pack.zip", sha256(fixture), failing);
         eq(overrideResolver.resolve(25, null, null, false, false).file, "25_base__aaaaaaaa.png", "override resolve");
         override.delete();
 
@@ -347,6 +348,49 @@ public final class CatchWebhookTest {
         // Shiny request falls back to base when the pack has no shiny variant.
         eq(bareResolver.resolve(25, null, null, false, true).file, "25_base__aaaaaaaa.png", "shiny falls back to base");
         eq(CatchSpriteResolver.DEFAULT_SHA256, "9cbb5ce1c922d570682244fab49060171b8f67aea706b6ea0b7399dd8eecba35", "default sprite SHA-256");
+        deleteTree(temp);
+    }
+
+    // ------------------------------------------------------- SHA verification flow
+
+    private static void cacheAndOverrideShaChecks() throws Exception {
+        File temp = Files.createTempDirectory("pgrazor-sha-test-").toFile();
+        File cacheDir = new File(temp, "cache");
+        File override = new File(temp, "override.zip");
+        final byte[] fixture = zip(spriteFixture("pgraz_sprites_pack/", false));
+        final String goodSha = sha256(fixture);
+        final String badSha = "0000000000000000000000000000000000000000000000000000000000000000";
+        PackCache.Downloader offline = url -> { throw new IOException("network disabled"); };
+
+        // A local override with a matching SHA-256 is accepted without a download.
+        write(override, fixture);
+        CatchSpriteResolver matchingOverride = new CatchSpriteResolver(cacheDir, override,
+                "https://example.invalid/pack.zip", goodSha, offline);
+        eq(matchingOverride.status(), "Local Override", "verified override status");
+        eq(matchingOverride.resolve(25, null, null, false, false).file, "25_base__aaaaaaaa.png", "verified override sprite");
+
+        // A local override with a mismatched SHA-256 is ignored, not used or cached.
+        CatchSpriteResolver mismatchedOverride = new CatchSpriteResolver(cacheDir, override,
+                "https://example.invalid/pack.zip", badSha, offline);
+        eq(mismatchedOverride.status(), "Missing", "mismatched override status");
+        boolean overrideRejected = false;
+        try { mismatchedOverride.resolve(25, null, null, false, false); }
+        catch (IOException expected) { overrideRejected = true; }
+        check(overrideRejected, "mismatched override must not resolve");
+        check(!new File(cacheDir, "pgraz_sprites_pack.zip").exists(), "rejected override must not fill the cache");
+        override.delete();
+
+        // A cached pack with a mismatched SHA-256 is not reported as Cached.
+        write(new File(cacheDir, "pgraz_sprites_pack.zip"), fixture);
+        CatchSpriteResolver matchingCache = new CatchSpriteResolver(cacheDir, new File(temp, "none.zip"),
+                "https://example.invalid/pack.zip", goodSha, offline);
+        eq(matchingCache.status(), "Cached", "verified cache status");
+        eq(matchingCache.resolve(25, null, null, false, false).file, "25_base__aaaaaaaa.png", "verified cache sprite");
+        CatchSpriteResolver mismatchedCache = new CatchSpriteResolver(cacheDir, new File(temp, "none.zip"),
+                "https://example.invalid/pack.zip", badSha, offline);
+        eq(mismatchedCache.status(), "Missing", "mismatched cache status");
+        matchingCache.clearCache();
+        check(!new File(cacheDir, "pgraz_sprites_pack.zip").exists(), "clear cache removes the pack");
         deleteTree(temp);
     }
 

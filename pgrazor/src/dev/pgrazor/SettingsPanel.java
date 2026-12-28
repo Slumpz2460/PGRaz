@@ -1314,15 +1314,19 @@ final class SettingsPanel {
         });
         webhookTestButton = button("Send Test Webhook");
         main.addView(webhookTestButton);
+        webhookTestStatus = caption(main, "");
         webhookTestButton.setOnClickListener(v -> {
             DiscordWebhook.setWebhookUrl(webhookUrlField.getText().toString());
             webhookTestStatus.setText("Sending test…");
             DiscordWebhook.sendTest(DiscordWebhook.EXECUTOR, (ok, message) -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                activity.runOnUiThread(() -> webhookTestStatus.setText((ok ? "PASS · " : "FAIL · ") + message));
+                activity.runOnUiThread(() -> {
+                    set(webhookTestStatus, (ok ? "PASS · " : "FAIL · ") + message);
+                    // Re-query the resolver/cache getter so the pack status always shows the current state.
+                    refreshWebhooks();
+                });
             });
         });
-        webhookTestStatus = caption(main, "");
 
         LinearLayout filters = group(page, "Event filters");
         webhookFilterShundo = checkRow(filters, CatchEventNormalizer.BADGE_SHUNDO);

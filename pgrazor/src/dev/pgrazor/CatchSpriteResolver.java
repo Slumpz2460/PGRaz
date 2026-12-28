@@ -70,7 +70,7 @@ final class CatchSpriteResolver {
 
     File resolvePack() throws IOException { return pack.resolve(url, sha256, downloader); }
     File sync() throws IOException { return pack.sync(url, sha256, downloader); }
-    String status() { return pack.status(); }
+    String status() { return pack.status(sha256); }
     void clearCache() { pack.clearCache(); }
     File cachedFile() { return pack.cachedFile(); }
     File overrideFile() { return pack.overrideFile(); }
