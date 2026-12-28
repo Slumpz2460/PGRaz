@@ -54,6 +54,20 @@ int main() {
   check(backoff_ms(5) == 16000 && backoff_ms(20) == 30000, "backoff cap");
   check(kPresetPlatinum == 2000 && kPresetBronze == 10 && kPresetSilver == 100 && kPresetGold == 1000,
         "medal presets");
+  check(std::strcmp(medal_tier(10), "Bronze") == 0 && std::strcmp(medal_tier(100), "Silver") == 0 &&
+        std::strcmp(medal_tier(1000), "Gold") == 0 && std::strcmp(medal_tier(2000), "Platinum") == 0 &&
+        std::strcmp(medal_tier(999999), "Platinum") == 0 && std::strcmp(medal_tier(0), "Bronze") == 0,
+        "medal tier names match Java for clamped targets");
+  check(progress_percent(0, 2000) == 0 && progress_percent(1000, 2000) == 50 &&
+        progress_percent(2000, 2000) == 100 && progress_percent(5000, 2000) == 100 &&
+        progress_percent(-5, 100) == 0 && progress_percent(1, 3) == 33 && progress_percent(2, 3) == 67,
+        "progress percent clamps and rounds like Java");
+  check(clamp_cooldown_ms(-1) == 0 && clamp_cooldown_ms(999999) == 600000 &&
+        clamp_jitter_ms(-1) == 0 && clamp_jitter_ms(99999) == 60000,
+        "cooldown/jitter clamps");
+  check(cooldown_with_jitter_ms(500, 0, 10) == 500 && cooldown_with_jitter_ms(500, 50, 10) == 510 &&
+        cooldown_with_jitter_ms(500, 50, -10) == 541,
+        "cooldown jitter parity with Java");
   check(normalize_leader(10) == 10 && normalize_leader(11) == 11 && normalize_leader(77) == 9, "leader normalize");
   check(std::strcmp(default_template_id(9), "9") == 0 && std::strcmp(default_template_id(10), "10") == 0 &&
         std::strcmp(default_template_id(11), "11") == 0, "leader template ids");

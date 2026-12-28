@@ -3,6 +3,7 @@
 // try_read_snapshot() only. pvp_rank and HoloPokemonMoveExt enrichment live here and
 // must never be called from the noexcept hooks or the seqlock publish path.
 #include "smart_battle.hpp"
+#include "../gbl_predict.h"
 
 #include <cstdint>
 
@@ -145,7 +146,28 @@ bool read_combat_move_settings_cold(const void *settings_proto,
 // get_Move2IsPurifiedExclusive (0xB34A838) observation. Cold path only.
 bool apply_move_settings_to_predictor_cold(FoeMovePredictor &predictor, int slot,
                                            const void *settings_proto,
-                                           bool purified_exclusive) noexcept;
+                                           bool purified_exclusive,
+                                           const char *move_name = nullptr,
+                                           int32_t foe_dex = 0, int32_t foe_type1 = 0,
+                                           int32_t foe_type2 = 0,
+                                           pgr_gbl_predict::PriorLookup *session = nullptr) noexcept;
+
+// ----- Static PvP priors + move_buffs.json (cold only) --------------------------
+// Static table lookup: dex:<id>[t1/t2] -> dex:<id> -> "*", 0/0 inherits the
+// session's last valid typing, probabilities are floored/normalized (1e-4).
+// Weights are scaled to 1..10000 for FoeMovePredictor::prior_weights.
+int32_t prior_weight_for_move_cold(int32_t foe_dex, int32_t foe_type1, int32_t foe_type2,
+                                   const char *move_name,
+                                   pgr_gbl_predict::PriorLookup *session = nullptr) noexcept;
+// MoveBuffBits tags from move_buffs.json (107 moves); 0 when the move has no buff row.
+int32_t static_buff_mask_cold(const char *move_name) noexcept;
+// Bounded tie-break bonus (x1000) from moves_meta dpe/cost and buff pressure.
+int32_t prior_tie_break_x1000_cold(const char *move_name, bool observed) noexcept;
+// Seeds prior_weights and fallback buff masks for existing predictor candidates.
+// move_names[i] is the candidate in slot order; missing/empty names are skipped.
+int32_t seed_foe_prior_cold(FoeMovePredictor &predictor, int32_t foe_dex, int32_t foe_type1,
+                            int32_t foe_type2, const char *const *move_names,
+                            pgr_gbl_predict::PriorLookup *session = nullptr) noexcept;
 
 // ----- Cold evaluation ---------------------------------------------------------
 struct ColdEvaluation {

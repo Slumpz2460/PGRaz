@@ -1,6 +1,7 @@
 // Focused tests for Batch GBL schedule, persistence and busy-yield behavior.
 #include "batch_gbl.h"
 #include "gbl_autopvp.h"
+#include "team_leader_train_policy.h"
 
 #include <cassert>
 #include <cstdio>
@@ -99,6 +100,12 @@ int main() {
     assert(custom_plan.valid && custom_plan.wins == 2 && custom_plan.losses == 3);
     const GblSetPlan default_plan = gbl_schedule(6, 5);
     assert(default_plan.wins == 0 && default_plan.losses == 5);
+    GblScheduleConfig schedule_defaults;
+    assert(schedule_defaults.day6_set5_wins == 0 && schedule_defaults.day6_set5_losses == 5);
+    assert(gbl_schedule(6, 4, custom).wins == 3 && gbl_schedule(1, 1, custom).wins == 0);
+    // Medal-count targets stay 10/100/1000/2000 so batch progress cannot silently rescale.
+    assert(pgr_team_leader::kPresetBronze == 10 && pgr_team_leader::kPresetSilver == 100 &&
+           pgr_team_leader::kPresetGold == 1000 && pgr_team_leader::kPresetPlatinum == 2000);
 
     // Persistence: atomic write-temp-and-rename with all required fields.
     char dir_template[] = "/tmp/pgrazor-gbl-test-XXXXXX";

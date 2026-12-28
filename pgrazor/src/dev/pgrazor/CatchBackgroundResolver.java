@@ -54,6 +54,8 @@ final class CatchBackgroundResolver {
     }
 
     String status() { return pack.status(sha256); }
+    String status(boolean forceReverify) { return pack.status(sha256, forceReverify); }
+    void forgetVerification() { pack.forgetVerification(); }
     void clearCache() { pack.clearCache(); }
 
     private File availablePack() {

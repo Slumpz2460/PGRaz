@@ -255,6 +255,10 @@ int main() {
     bench[1].attack = 180; bench[1].defense = 150; bench[1].fast = move(GRASS, 10, 8, 1.0, false);
     bench[1].known = true;
     Policy policy;
+    check(kChargeSwitchLockMs == 2000 && kSwitchCooldownMs == 45000,
+          "named charge lock and switch cooldown constants");
+    check(policy.switch_lock_ms == kChargeSwitchLockMs && policy.cooldown_ms == kSwitchCooldownMs,
+          "Policy defaults use the named GBL lock constants");
     Decision d = decide(ctx, bench, 2, policy);
     check(d.swap_index == 0 && d.party_index == 1, "water bench swaps into fire foe");
     check(d.swap_score > d.active_score, "swap score logged above active score");

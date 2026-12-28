@@ -117,6 +117,23 @@ constexpr uint64_t kBankedSwapTtlMs = 10000;
 // active Pokemon has not changed, then stop and keep the banked swap for the next legal window.
 constexpr uint64_t kSwapCommitVerifyMs = 2000;
 constexpr int kSwapCommitMaxAttempts = 3;
+static_assert(kChargeSwitchLockMs == pgr_gbl_switch::kChargeSwitchLockMs,
+              "charge switch lock must match gbl_switch Policy");
+static_assert(kSwitchCooldownMs == pgr_gbl_switch::kSwitchCooldownMs,
+              "switch cooldown must match gbl_switch Policy");
+
+// Shared charged-press timing predicates (dailies.cpp parity). A charged press
+// arms charge_ms; the 1500 ms re-check waits for energy to be spent, and the
+// 5000 ms fast-tap pause only suppresses fast taps (never charged/shield actions).
+inline bool charge_recheck_due_ms(uint64_t charge_ms, uint64_t now) noexcept {
+    return charge_ms != 0 && now >= charge_ms && now - charge_ms >= kChargeRecheckMs;
+}
+inline bool charge_recheck_wait_ms(uint64_t charge_ms, uint64_t now) noexcept {
+    return charge_ms != 0 && now >= charge_ms && now - charge_ms < kChargeRecheckMs;
+}
+inline bool fast_tap_paused_ms(uint64_t charge_ms, uint64_t now) noexcept {
+    return charge_ms != 0 && now >= charge_ms && now - charge_ms < kFastTapPauseMs;
+}
 // League hub back recovery: bounded exponential backoff, latch reset/re-query, then a long pause.
 constexpr int kLeagueHubRecoverAfter = 3;
 constexpr int kLeagueHubMaxRecoveries = 2;
@@ -995,10 +1012,8 @@ Action choose_action(const Telemetry &t, bool want_win, bool shield_policy,
         }
         return Action::NONE;
     }
-    const bool charge_check_wait = m.charge_ms && now >= m.charge_ms &&
-                                   now - m.charge_ms < kChargeRecheckMs;
-    const bool fast_tap_pause = m.charge_ms && now >= m.charge_ms &&
-                                now - m.charge_ms < kFastTapPauseMs;
+    const bool charge_check_wait = charge_recheck_wait_ms(m.charge_ms, now);
+    const bool fast_tap_pause = fast_tap_paused_ms(m.charge_ms, now);
     if (t.valid || shield_prompt) {
         // Protect Shield prompt: kPvp policy decides use/keep, the toggle must be ON.
         // A live prompt can be answered even when VNext telemetry is temporarily n/a.
@@ -5640,8 +5655,8 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
     bool charge_check_due = false;
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        charge_check_due = g_match.active && g_match.charge_check && g_match.charge_ms && now >= g_match.charge_ms &&
-                           now - g_match.charge_ms >= kChargeRecheckMs;
+        charge_check_due = g_match.active && g_match.charge_check &&
+                           charge_recheck_due_ms(g_match.charge_ms, now);
     }
     if (charge_check_due) {
         bool still = false;
@@ -5654,7 +5669,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 // Retry immediately when the press was not accepted (energy still charged) or
                 // when the pressed display could not be verified. Only a verified accepted
                 // press keeps the fast-tap pause for the minigame.
-                if (!evaluated || still) m.charge_ms = now > kFastTapPauseMs ? now - kFastTapPauseMs : 0;
+                if (!evaluated || still) m.charge_ms = 0;  // clear the fast-tap pause and retry now
                 if (__android_log_print && !m.post_match_silence) {
                     const char *detail = evaluated ? (still ? "still_charged_retry" : "energy_spent")
                                                    : "display_unavailable";
@@ -5870,7 +5885,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                                     telemetry.foe_fast_type, telemetry.foe_fast_power,
                                     telemetry.foe_fast_energy, telemetry.foe_charge_type,
                                     telemetry.foe_charge_power, telemetry.foe_charge_energy,
-                                    telemetry.valid);
+                                    telemetry.valid, telemetry.foe_type[0], telemetry.foe_type[1]);
             const bool want_win_ev = active_mode == Mode::AUTO_WIN ||
                                      (active_mode == Mode::SCHEDULED && scheduled_win);
             const pgr_gbl_predict::ShieldEvInput si = make_shield_ev_input(
@@ -6261,8 +6276,7 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                 // Strict cooldown gate: never queue a voluntary swap while switchTimerMs > 0,
                 // the local cooldown/lock is active, or a voluntary swap is unavailable.
                 // Only forced-KO or an active post-charge deadline window bypasses it.
-                const bool fast_tap_paused = m.charge_ms && now >= m.charge_ms &&
-                                             now - m.charge_ms < kFastTapPauseMs;
+                const bool fast_tap_paused = fast_tap_paused_ms(m.charge_ms, now);
                 const bool action_replaceable = action == Action::TAP_FAST || action == Action::NONE;
                 const bool can_execute = !diag_only && !input_blocked && !fast_tap_paused &&
                     now >= m.swap_fail_until && action_replaceable;
@@ -6523,7 +6537,9 @@ void tick_impl(uint64_t tid, const PgrSharedMetadataOutput *metadata) {
                         const uint64_t retry_backoff = kChargeAttemptCooldownMs > kTapCooldownMs
                                                            ? kChargeAttemptCooldownMs - kTapCooldownMs : 0;
                         m.last_charge = now > retry_backoff ? now - retry_backoff : 0;
+                        m.charge_ms = 0;
                         m.charge_check = false;
+                        m.post_charge_window_until = 0;
                         clear_pressed_charge();
                     }
                 } else if (action == Action::SHIELD_YES || action == Action::SHIELD_NO) {
@@ -6982,6 +6998,8 @@ const char *pgr_gbl::matchup_json() {
             m.turns = pgr_tactics::fast_move_turns_aligned(0, t.active_charge_ms[i]);
             m.buff_mask = t.active_charge_buff[i];
             m.name = cold_move_name(m.id);
+            if (m.buff_mask == 0 && !m.name.empty())
+                m.buff_mask = pgr_gbl_predict::move_buff_bits(m.name.c_str());
             fill_move_projection(m, t.energy, t.active_fast_energy, active_fast_turns);
             if (m.type > 0 || m.id > 0) act.predicted[act.predicted_count++] = m;
         }
@@ -7046,6 +7064,8 @@ const char *pgr_gbl::matchup_json() {
             m.turns = pgr_tactics::fast_move_turns_aligned(0, t.foe_charge_ms[i]);
             m.buff_mask = foe_buff[i];
             m.name = cold_move_name(m.id);
+            if (m.buff_mask == 0 && !m.name.empty())
+                m.buff_mask = pgr_gbl_predict::move_buff_bits(m.name.c_str());
             if (real_charge_type[i] > 0 || m.id > 0)
                 fill_move_projection(m, t.foe_energy, display_fast_energy, foe_fast_turns);
         }
@@ -7077,6 +7097,8 @@ const char *pgr_gbl::matchup_json() {
                     m.turns = fp.candidate_turns[c] > 0 ? fp.candidate_turns[c] : 1;
                     m.buff_mask = fp.candidate_buff_mask[c];
                     m.name = cold_move_name(m.id);
+                    if (m.buff_mask == 0 && !m.name.empty())
+                        m.buff_mask = pgr_gbl_predict::move_buff_bits(m.name.c_str());
                     for (int i = 0; i < 2; ++i) {
                         if (foe.charged[i].id == m.id) m.type = foe.charged[i].type;
                     }

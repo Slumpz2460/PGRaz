@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "gbl_pvp_priors_data.h"
 
 namespace pgr_gbl_predict {
 
@@ -89,6 +90,287 @@ inline double damage_estimate(double power, double attack, double defense, int m
                       effectiveness(move_type, defender_types)) + 1.0;
 }
 
+// ---------------------------------------------------------------------------
+// Static PvPoke priors + move_buffs.json (107 buff/debuff moves).
+// The generated table is header-only so gbl_autopvp.cpp host tests stay linkable
+// with no additional strong or weak symbols. Lookup keys follow the bundle:
+//   dex:<id>[t1/t2] -> dex:<id> -> "*" generic, with 0/0 typing inheriting the
+//   session's last valid typing, and every probability floored at 1e-4.
+// ---------------------------------------------------------------------------
+constexpr double kPriorFloor = 1e-4;
+constexpr int kPriorMaxMoves = 256;
+
+inline char prior_upper(char c) noexcept {
+    return (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : c;
+}
+
+inline int prior_compare_ci(const char *a, const char *b) noexcept {
+    if (!a) a = "";
+    if (!b) b = "";
+    while (*a && *b) {
+        const char ca = prior_upper(*a++);
+        const char cb = prior_upper(*b++);
+        if (ca != cb) return ca < cb ? -1 : 1;
+    }
+    if (*a) return 1;
+    if (*b) return -1;
+    return 0;
+}
+
+inline void prior_append_int(char *buf, int &len, int value) noexcept {
+    if (value < 0) {
+        if (len < 31) buf[len++] = '-';
+        value = -value;
+    }
+    char digits[12];
+    int n = 0;
+    do {
+        digits[n++] = char('0' + value % 10);
+        value /= 10;
+    } while (value > 0 && n < 11);
+    while (n > 0 && len < 31) buf[len++] = digits[--n];
+}
+
+struct PriorMoveProb {
+    const char *move = nullptr;
+    double probability = 0.0;
+};
+
+struct PriorLookup {
+    int last_valid_types[2] = {0, 0};
+
+    static bool valid_typing(int t1, int t2) noexcept {
+        return t1 >= 1 && t1 <= kTypeCount && t2 >= 0 && t2 <= kTypeCount;
+    }
+
+    void note_typing(int t1, int t2) noexcept {
+        if (valid_typing(t1, t2)) {
+            last_valid_types[0] = t1;
+            last_valid_types[1] = t2;
+        }
+    }
+
+    void reset() noexcept {
+        last_valid_types[0] = 0;
+        last_valid_types[1] = 0;
+    }
+
+    static const pgr_gbl_prior_data::PriorSpeciesRow *find_key(const char *key) noexcept {
+        if (!key) return nullptr;
+        int lo = 0;
+        int hi = pgr_gbl_prior_data::kPriorSpeciesCount - 1;
+        while (lo <= hi) {
+            const int mid = lo + (hi - lo) / 2;
+            const int cmp = prior_compare_ci(pgr_gbl_prior_data::kPriorSpecies[mid].key, key);
+            if (cmp == 0) return &pgr_gbl_prior_data::kPriorSpecies[mid];
+            if (cmp < 0) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return nullptr;
+    }
+
+    static void typed_key(char *buf, int &len, int dex, int t1, int t2) noexcept {
+        const char prefix[] = "dex:";
+        for (int i = 0; i < 4 && len < 31; ++i) buf[len++] = prefix[i];
+        prior_append_int(buf, len, dex);
+        if (len < 31) buf[len++] = '[';
+        prior_append_int(buf, len, t1);
+        if (len < 31) buf[len++] = '/';
+        prior_append_int(buf, len, t2);
+        if (len < 31) buf[len++] = ']';
+        buf[len] = '\0';
+    }
+
+    static void base_key(char *buf, int &len, int dex) noexcept {
+        const char prefix[] = "dex:";
+        for (int i = 0; i < 4 && len < 31; ++i) buf[len++] = prefix[i];
+        prior_append_int(buf, len, dex);
+        buf[len] = '\0';
+    }
+
+    /** Resolve dex:<id>[t1/t2] -> dex:<id> -> "*"; 0/0 typing inherits the session typing. */
+    const char *resolve_key(int dex, int t1, int t2) const noexcept {
+        if (dex <= 0) return "*";
+        int use1 = t1;
+        int use2 = t2;
+        if (!valid_typing(use1, use2)) {
+            if (valid_typing(last_valid_types[0], last_valid_types[1])) {
+                use1 = last_valid_types[0];
+                use2 = last_valid_types[1];
+            } else {
+                use1 = 0;
+                use2 = 0;
+            }
+        }
+        char buf[32];
+        int len = 0;
+        if (valid_typing(use1, use2)) {
+            typed_key(buf, len, dex, use1, use2);
+            if (const pgr_gbl_prior_data::PriorSpeciesRow *row = find_key(buf)) return row->key;
+        }
+        len = 0;
+        base_key(buf, len, dex);
+        if (const pgr_gbl_prior_data::PriorSpeciesRow *row = find_key(buf)) return row->key;
+        return "*";
+    }
+
+    const pgr_gbl_prior_data::PriorSpeciesRow *row_for(int dex, int t1, int t2) const noexcept {
+        return find_key(resolve_key(dex, t1, t2));
+    }
+
+    double raw_probability(int dex, int t1, int t2, const char *move) const noexcept {
+        if (!move || !move[0]) return 0.0;
+        const pgr_gbl_prior_data::PriorSpeciesRow *row = row_for(dex, t1, t2);
+        if (!row) return 0.0;
+        for (int i = row->begin; i < row->end; ++i) {
+            const pgr_gbl_prior_data::PriorMoveEntry &entry = pgr_gbl_prior_data::kPriorEntries[i];
+            if (prior_compare_ci(entry.move, move) == 0) return entry.prior;
+        }
+        return 0.0;
+    }
+
+    // Applies the BayesianMoveScorer floor (1e-4) and renormalizes, matching the Python loader.
+    static int floored_values(const pgr_gbl_prior_data::PriorSpeciesRow *row, double *out,
+                              int capacity) noexcept {
+        if (!row || !out || capacity <= 0) return 0;
+        const int n = row->end - row->begin;
+        const int m = n > capacity ? capacity : n;
+        if (m <= 0) return 0;
+        double total = 0.0;
+        for (int i = 0; i < m; ++i) {
+            const double p = pgr_gbl_prior_data::kPriorEntries[row->begin + i].prior;
+            total += p > 0.0 ? p : 0.0;
+        }
+        if (!(total > 0.0)) return 0;
+        for (int i = 0; i < m; ++i) {
+            const double p = pgr_gbl_prior_data::kPriorEntries[row->begin + i].prior;
+            out[i] = p > 0.0 ? p / total : 0.0;
+        }
+        const double floor = kPriorFloor;
+        const double boost = floor / std::max(1e-12, 1.0 - double(m) * floor);
+        for (int iteration = 0; iteration < 8; ++iteration) {
+            double sum = 0.0;
+            for (int i = 0; i < m; ++i) sum += out[i] > 0.0 ? out[i] : 0.0;
+            if (!(sum > 0.0)) return 0;
+            for (int i = 0; i < m; ++i) out[i] = out[i] > 0.0 ? out[i] / sum : 0.0;
+            bool below = false;
+            for (int i = 0; i < m; ++i) {
+                if (out[i] < floor) {
+                    out[i] = boost;
+                    below = true;
+                }
+            }
+            if (!below) break;
+        }
+        double sum = 0.0;
+        for (int i = 0; i < m; ++i) sum += out[i] > 0.0 ? out[i] : 0.0;
+        if (sum > 0.0) {
+            for (int i = 0; i < m; ++i) out[i] = out[i] > 0.0 ? out[i] / sum : 0.0;
+        }
+        return m;
+    }
+
+    double probability(int dex, int t1, int t2, const char *move) const noexcept {
+        if (!move || !move[0]) return 0.0;
+        const pgr_gbl_prior_data::PriorSpeciesRow *row = row_for(dex, t1, t2);
+        if (!row) return 0.0;
+        if (row->end - row->begin > kPriorMaxMoves) return 0.0;
+        double values[kPriorMaxMoves];
+        const int m = floored_values(row, values, kPriorMaxMoves);
+        for (int i = 0; i < m; ++i) {
+            const pgr_gbl_prior_data::PriorMoveEntry &entry = pgr_gbl_prior_data::kPriorEntries[row->begin + i];
+            if (prior_compare_ci(entry.move, move) == 0) return values[i];
+        }
+        return 0.0;
+    }
+
+    int distribution(int dex, int t1, int t2, PriorMoveProb *out, int capacity) const noexcept {
+        const pgr_gbl_prior_data::PriorSpeciesRow *row = row_for(dex, t1, t2);
+        if (!row || row->end - row->begin > kPriorMaxMoves) return 0;
+        if (!out || capacity <= 0) return 0;
+        double values[kPriorMaxMoves];
+        const int m = floored_values(row, values, kPriorMaxMoves);
+        int written = 0;
+        for (int i = 0; i < m && written < capacity; ++i) {
+            out[written].move = pgr_gbl_prior_data::kPriorEntries[row->begin + i].move;
+            out[written].probability = values[i];
+            ++written;
+        }
+        return written;
+    }
+
+    int pool_size(int dex, int t1, int t2) const noexcept {
+        const pgr_gbl_prior_data::PriorSpeciesRow *row = row_for(dex, t1, t2);
+        return row ? row->end - row->begin : 0;
+    }
+};
+
+inline const pgr_gbl_prior_data::MoveBuffRow *move_buff(const char *move) noexcept {
+    if (!move || !move[0]) return nullptr;
+    int lo = 0;
+    int hi = pgr_gbl_prior_data::kMoveBuffCount - 1;
+    while (lo <= hi) {
+        const int mid = lo + (hi - lo) / 2;
+        const int cmp = prior_compare_ci(pgr_gbl_prior_data::kMoveBuffs[mid].move, move);
+        if (cmp == 0) return &pgr_gbl_prior_data::kMoveBuffs[mid];
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return nullptr;
+}
+
+inline const pgr_gbl_prior_data::MoveMetaRow *move_meta(const char *move) noexcept {
+    if (!move || !move[0]) return nullptr;
+    int lo = 0;
+    int hi = pgr_gbl_prior_data::kMoveMetaCount - 1;
+    while (lo <= hi) {
+        const int mid = lo + (hi - lo) / 2;
+        const int cmp = prior_compare_ci(pgr_gbl_prior_data::kMoveMeta[mid].move, move);
+        if (cmp == 0) return &pgr_gbl_prior_data::kMoveMeta[mid];
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return nullptr;
+}
+
+// MoveBuffBits values matching smart_battle.hpp: ATK-=1, ATK+=2, DEF-=4, DEF+=8.
+inline int move_buff_bits(const char *move) noexcept {
+    const pgr_gbl_prior_data::MoveBuffRow *info = move_buff(move);
+    if (!info) return 0;
+    const int self_atk = info->target == 0 ? info->atk_delta : 0;
+    const int self_def = info->target == 0 ? info->def_delta : 0;
+    const int target_atk = info->target == 1 ? info->atk_delta : 0;
+    const int target_def = info->target == 1 ? info->def_delta : 0;
+    int mask = 0;
+    if (self_atk > 0 || target_atk > 0) mask |= 2;
+    if (self_atk < 0 || target_atk < 0) mask |= 1;
+    if (self_def > 0 || target_def > 0) mask |= 8;
+    if (self_def < 0 || target_def < 0) mask |= 4;
+    return mask;
+}
+
+// Bounded tie-break bonus using dpe, energy cost and buff pressure; always 0 for observed slots.
+inline double prior_tie_break_bonus(const char *move_name, bool observed = false) noexcept {
+    if (observed || !move_name || !move_name[0]) return 0.0;
+    double bonus = 0.0;
+    if (const pgr_gbl_prior_data::MoveMetaRow *meta = move_meta(move_name)) {
+        double dpe = meta->dpe > 0.0 ? meta->dpe : 0.0;
+        if (dpe > 3.0) dpe = 3.0;
+        double cost = meta->energy_cost > 0.0 ? meta->energy_cost : 0.0;
+        if (cost > 80.0) cost = 80.0;
+        bonus += 0.02 * dpe + 0.0005 * cost;
+    }
+    if (const pgr_gbl_prior_data::MoveBuffRow *info = move_buff(move_name)) {
+        const double raw = info->expected_atk + info->expected_def;
+        double pressure = info->target == 1 ? -raw : raw;
+        if (pressure < -3.0) pressure = -3.0;
+        if (pressure > 3.0) pressure = 3.0;
+        bonus += 0.02 * pressure;
+    }
+    if (bonus < -0.25) bonus = -0.25;
+    if (bonus > 0.25) bonus = 0.25;
+    return bonus;
+}
 // ---------------------------------------------------------------------------
 // Bayesian move pool. prior stays immutable; posterior is the observed update.
 // Impossible high-cost candidates are zeroed and marked impossible.
@@ -812,6 +1094,7 @@ struct MatchPredictor {
     EnergyBounds foe_energy_bounds;
     BaitTracker bait;
     SpeciesEwma ewma;
+    PriorLookup priors;
     int last_dex = 0;
     int last_energy = -1;
     int observed_fast_type = 0;
@@ -827,6 +1110,7 @@ struct MatchPredictor {
         foe_energy_bounds.reset();
         bait.reset();
         ewma.reset();
+        priors.reset();
         last_dex = 0;
         last_energy = -1;
         observed_fast_type = 0;
@@ -838,8 +1122,10 @@ struct MatchPredictor {
 
     void observe_foe(int foe_dex, int foe_energy, int foe_fast_type, int foe_fast_power,
                      int foe_fast_energy, const int charge_type[2], const int charge_power[2],
-                     const int charge_energy[2], bool valid) noexcept {
+                     const int charge_energy[2], bool valid, int foe_type1 = 0,
+                     int foe_type2 = 0) noexcept {
         if (!valid) return;
+        if (foe_type1 > 0 || foe_type2 > 0) priors.note_typing(foe_type1, foe_type2);
         if (!initialized || foe_dex != last_dex) {
             foe_energy_bounds.reset();
             foe_fast_pool.reset(false, 1);
@@ -901,6 +1187,16 @@ struct MatchPredictor {
 
     double bait_ratio(int foe_dex) const noexcept { return bait.shrunk_ratio(foe_dex); }
     double species_prior(int foe_dex) const noexcept { return ewma.prior(foe_dex); }
+    void note_foe_types(int foe_type1, int foe_type2) noexcept { priors.note_typing(foe_type1, foe_type2); }
+    const char *prior_key(int foe_dex, int foe_type1 = 0, int foe_type2 = 0) const noexcept {
+        return priors.resolve_key(foe_dex, foe_type1, foe_type2);
+    }
+    double move_prior(int foe_dex, const char *move, int foe_type1 = 0, int foe_type2 = 0) const noexcept {
+        return priors.probability(foe_dex, foe_type1, foe_type2, move);
+    }
+    int move_prior_count(int foe_dex, int foe_type1 = 0, int foe_type2 = 0) const noexcept {
+        return priors.pool_size(foe_dex, foe_type1, foe_type2);
+    }
     PhaseInfo phase(uint64_t now_ms, uint64_t last_charge_ms, int active_fast_ms) const noexcept {
         return fast_move_phase(now_ms, last_charge_ms, active_fast_ms);
     }

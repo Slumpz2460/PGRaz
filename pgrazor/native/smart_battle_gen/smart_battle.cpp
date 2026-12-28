@@ -772,12 +772,17 @@ bool set_foe_move_candidate(FoeMovePredictor &p, int slot, int32_t move_id, int3
         }
     }
     if (target < 0) target = slot;
+    const bool move_changed = p.candidate_move_ids[target] != move_id;
     p.candidate_move_ids[target] = move_id;
     p.candidate_costs[target] = energy_cost > 0 ? energy_cost : 0;
     p.candidate_power[target] = power > 0 ? power : 0;
     p.candidate_turns[target] = duration_turns > 0 ? duration_turns : 0;
-    p.buff_activation_chance[target] = 0;
-    p.candidate_buff_mask[target] = 0;
+    // Refreshing the same move keeps its cold-seeded move_buffs mask/chance; only a
+    // changed candidate clears them so a stale move's buffs never leak across slots.
+    if (move_changed) {
+        p.buff_activation_chance[target] = 0;
+        p.candidate_buff_mask[target] = 0;
+    }
     if (prior_weight > 0) {
         p.prior_weights[target] = prior_weight;
     } else {

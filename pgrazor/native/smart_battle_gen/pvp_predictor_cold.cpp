@@ -4,6 +4,7 @@
 
 #include "../pvp_rank.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace pgr_sbg {
@@ -194,20 +195,86 @@ bool read_combat_move_settings_cold(const void *settings_proto,
     return out.unique_id > 0;
 }
 
+int32_t prior_weight_for_move_cold(int32_t foe_dex, int32_t foe_type1, int32_t foe_type2,
+                                   const char *move_name,
+                                   pgr_gbl_predict::PriorLookup *session) noexcept {
+    if (!move_name || !move_name[0] || foe_dex <= 0) return 0;
+    pgr_gbl_predict::PriorLookup local;
+    pgr_gbl_predict::PriorLookup *lookup = session ? session : &local;
+    if (lookup != &local && (foe_type1 > 0 || foe_type2 > 0)) {
+        lookup->note_typing(foe_type1, foe_type2);
+    }
+    const double probability = lookup->probability(foe_dex, foe_type1, foe_type2, move_name);
+    if (!(probability > 0.0)) return 0;
+    long long weight = static_cast<long long>(std::llround(probability * 10000.0));
+    if (weight < 1) weight = 1;
+    if (weight > 10000) weight = 10000;
+    return static_cast<int32_t>(weight);
+}
+
+int32_t static_buff_mask_cold(const char *move_name) noexcept {
+    return static_cast<int32_t>(pgr_gbl_predict::move_buff_bits(move_name));
+}
+
+int32_t prior_tie_break_x1000_cold(const char *move_name, bool observed) noexcept {
+    const double bonus = pgr_gbl_predict::prior_tie_break_bonus(move_name, observed);
+    return static_cast<int32_t>(std::llround(bonus * 1000.0));
+}
+
+int32_t seed_foe_prior_cold(FoeMovePredictor &predictor, int32_t foe_dex, int32_t foe_type1,
+                            int32_t foe_type2, const char *const *move_names,
+                            pgr_gbl_predict::PriorLookup *session) noexcept {
+    if (!move_names || foe_dex <= 0) return 0;
+    pgr_gbl_predict::PriorLookup local;
+    pgr_gbl_predict::PriorLookup *lookup = session ? session : &local;
+    if (lookup != &local && (foe_type1 > 0 || foe_type2 > 0)) {
+        lookup->note_typing(foe_type1, foe_type2);
+    }
+    const int count = predictor.candidate_count;
+    int seeded = 0;
+    for (int i = 0; i < count && i < kFoePredictorCandidates; ++i) {
+        const char *name = move_names[i];
+        if (!name || !name[0]) continue;
+        const double probability = lookup->probability(foe_dex, foe_type1, foe_type2, name);
+        if (probability > 0.0) {
+            long long weight = static_cast<long long>(std::llround(probability * 10000.0));
+            if (weight < 1) weight = 1;
+            if (weight > 10000) weight = 10000;
+            predictor.prior_weights[i] = static_cast<int32_t>(weight);
+            ++seeded;
+        }
+        if (predictor.candidate_buff_mask[i] == 0) {
+            predictor.candidate_buff_mask[i] = static_buff_mask_cold(name);
+        }
+    }
+    return seeded;
+}
+
 bool apply_move_settings_to_predictor_cold(FoeMovePredictor &predictor, int slot,
                                            const void *settings_proto,
-                                           bool purified_exclusive) noexcept {
+                                           bool purified_exclusive,
+                                           const char *move_name,
+                                           int32_t foe_dex, int32_t foe_type1,
+                                           int32_t foe_type2,
+                                           pgr_gbl_predict::PriorLookup *session) noexcept {
     CombatMoveSettingsView view{};
     if (!read_combat_move_settings_cold(settings_proto, view)) return false;
     const int32_t cost = view.energy_delta < 0 ? -view.energy_delta : view.energy_delta;
+    const int32_t prior_weight = (move_name && move_name[0] && foe_dex > 0)
+            ? prior_weight_for_move_cold(foe_dex, foe_type1, foe_type2, move_name, session)
+            : 0;
     if (!set_foe_move_candidate(predictor, slot, view.unique_id, cost, view.power,
-                                view.duration_turns, 0)) {
+                                view.duration_turns, prior_weight)) {
         return false;
     }
     for (int i = 0; i < kFoePredictorCandidates; ++i) {
         if (predictor.candidate_move_ids[i] != view.unique_id) continue;
         predictor.buff_activation_chance[i] = view.buff_activation_chance;
-        predictor.candidate_buff_mask[i] = view.buff_mask;
+        int32_t buff_mask = view.buff_mask;
+        if (buff_mask == 0 && move_name && move_name[0]) {
+            buff_mask = static_buff_mask_cold(move_name);
+        }
+        predictor.candidate_buff_mask[i] = buff_mask;
         if (purified_exclusive) predictor.move2_purified_exclusive = 1;
         return true;
     }

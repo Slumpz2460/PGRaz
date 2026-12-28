@@ -119,8 +119,40 @@ class CatchWebhookSourceTests(unittest.TestCase):
             self.assertNotIn(forbidden, block, "Send Test Webhook must not touch caches or pack prefs: " + forbidden)
         self.assertIn("refreshWebhooks()", block, "Send Test Webhook callback must re-query pack status")
         refresh = panel[panel.index("private void refreshWebhooks()"):panel.index("private void buildAccountsPage()")]
-        self.assertIn("DiscordWebhook.spriteStatus()", refresh)
-        self.assertIn("DiscordWebhook.backgroundStatus()", refresh)
+        # refreshWebhooks force-reverifies so a new/cached/override pack recovers from Missing.
+        self.assertIn("DiscordWebhook.spriteStatus(true)", refresh)
+        self.assertIn("DiscordWebhook.backgroundStatus(true)", refresh)
+
+    def test_send_test_webhook_uses_multipart_test_card(self):
+        webhook = self.source("DiscordWebhook.java")
+        start = webhook.index("static void sendTest(")
+        end = webhook.index("static void onCatchRecord(")
+        block = webhook[start:end]
+        self.assertIn("postMultipart(", block)
+        self.assertIn("CatchWebhookCardRenderer.renderTestCard()", block)
+        self.assertIn("testCardFallbackPng()", block)
+        self.assertIn("TEST_CARD_FILENAME", block)
+        self.assertNotIn("postJson(url, DiscordWebhookPayload.testPayloadJson())", block)
+        payload = self.source("DiscordWebhookPayload.java")
+        self.assertIn("attachment://test_card.png", payload)
+        self.assertIn("test_card.png", payload)
+        self.assertIn("testCardFallbackPng()", payload)
+        renderer = self.source("CatchWebhookCardRenderer.java")
+        self.assertIn("renderTestCard()", renderer)
+
+    def test_pack_cache_clear_evicts_both_sha_entries_and_force_reverify(self):
+        cache = self.source("PackCache.java")
+        clear = cache[cache.index("void clearCache()"):]
+        self.assertIn("SHA_CACHE.remove(cached.getAbsolutePath())", clear)
+        self.assertIn("SHA_CACHE.remove(override.getAbsolutePath())", clear)
+        self.assertIn("forgetVerification()", cache)
+        self.assertIn("String status(String expectedSha256, boolean forceReverify)", cache)
+        sprite = self.source("CatchSpriteResolver.java")
+        self.assertIn("status(boolean forceReverify)", sprite)
+        self.assertIn("forgetVerification()", sprite)
+        background = self.source("CatchBackgroundResolver.java")
+        self.assertIn("status(boolean forceReverify)", background)
+        self.assertIn("forgetVerification()", background)
 
     def test_pack_cache_verifies_sha_and_logs_atomic_replace(self):
         cache = self.source("PackCache.java")

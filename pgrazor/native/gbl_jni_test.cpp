@@ -164,10 +164,18 @@ int main() {
     assert(call_count == 2 && clear_count == 2 && !pending_exception);
     fail_method = false;
 
+    // Throwing callback while already attached clears the exception and does not detach.
+    throw_on_call = true;
+    detached = false;
+    dispatch_trampoline(pgr_gbl::Action::TAP_FAST, stub_token, nullptr);
+    assert(call_count == 3 && clear_count == 3 && !pending_exception);
+    assert(attach_count == 1 && detach_count == 1);
+    throw_on_call = false;
+
     // Stale token: dropped before touching JNI.
     stub_token = 78;
     dispatch_trampoline(pgr_gbl::Action::QUIT_MATCH, 77, nullptr);
-    assert(call_count == 2);
+    assert(call_count == 3);
 
     // Clearing the bridge deletes the old global ref; subsequent dispatch is a clean no-op.
     assert(native_set_gbl_bridge(&fake_env_obj, nullptr, nullptr) == 1);
@@ -175,7 +183,7 @@ int main() {
     detached = false;
     stub_token = 77;
     dispatch_trampoline(pgr_gbl::Action::CLAIM_REWARD, 77, nullptr);
-    assert(call_count == 2 && !pending_exception);
+    assert(call_count == 3 && !pending_exception);
 
     std::puts("PASS gbl_jni token, null bridge, exception clear and attach/detach lifecycle");
     return 0;

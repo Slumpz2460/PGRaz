@@ -1363,14 +1363,14 @@ final class SettingsPanel {
                 try { DiscordWebhook.syncSprites(); } catch (Exception error) { ok = false; detail = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); }
                 final boolean synced = ok; final String reason = detail;
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                activity.runOnUiThread(() -> webhookSpriteStatus.setText("Status: " + DiscordWebhook.spriteStatus() + (synced ? "" : " · " + reason)));
+                activity.runOnUiThread(() -> webhookSpriteStatus.setText("Status: " + DiscordWebhook.spriteStatus(true) + (synced ? "" : " · " + reason)));
             }, "pgrazor-sprite-sync").start();
         });
         webhookSpriteClear = button("Clear sprite cache");
         sprites.addView(webhookSpriteClear);
         webhookSpriteClear.setOnClickListener(v -> {
             DiscordWebhook.clearSpriteCache();
-            webhookSpriteStatus.setText("Status: " + DiscordWebhook.spriteStatus());
+            webhookSpriteStatus.setText("Status: " + DiscordWebhook.spriteStatus(true));
         });
 
         LinearLayout backgrounds = group(page, "Background pack (optional)");
@@ -1391,14 +1391,14 @@ final class SettingsPanel {
                 try { DiscordWebhook.syncBackgrounds(); } catch (Exception error) { ok = false; detail = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); }
                 final boolean synced = ok; final String reason = detail;
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                activity.runOnUiThread(() -> webhookBgStatus.setText("Status: " + DiscordWebhook.backgroundStatus() + (synced ? "" : " · " + reason)));
+                activity.runOnUiThread(() -> webhookBgStatus.setText("Status: " + DiscordWebhook.backgroundStatus(true) + (synced ? "" : " · " + reason)));
             }, "pgrazor-background-sync").start();
         });
         webhookBgClear = button("Clear background cache");
         backgrounds.addView(webhookBgClear);
         webhookBgClear.setOnClickListener(v -> {
             DiscordWebhook.clearBackgroundCache();
-            webhookBgStatus.setText("Status: " + DiscordWebhook.backgroundStatus());
+            webhookBgStatus.setText("Status: " + DiscordWebhook.backgroundStatus(true));
         });
     }
 
@@ -1410,8 +1410,10 @@ final class SettingsPanel {
     }
 
     private void refreshWebhooks() {
-        if (webhookSpriteStatus != null) set(webhookSpriteStatus, "Status: " + DiscordWebhook.spriteStatus());
-        if (webhookBgStatus != null) set(webhookBgStatus, "Status: " + DiscordWebhook.backgroundStatus());
+        // Force a fresh SHA-256 re-check so status recovers from Missing when the cached pack, the
+        // /sdcard/Download override or a user-selected local override appears or changes.
+        if (webhookSpriteStatus != null) set(webhookSpriteStatus, "Status: " + DiscordWebhook.spriteStatus(true));
+        if (webhookBgStatus != null) set(webhookBgStatus, "Status: " + DiscordWebhook.backgroundStatus(true));
     }
 
     private void buildAccountsPage() {

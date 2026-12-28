@@ -1603,6 +1603,37 @@ int main() {
         assert(!pred.initialized && pred.foe_energy_bounds.max_e == 0.0);
         assert(pred.species_prior(131) == 0.5 && pred.bait_ratio(131) == 1.0);
 
+        // Static PvP priors + move_buffs: dex typing -> base -> generic, 0/0 inherits the
+        // session typing, probabilities are floored/normalized at 1e-4 and buff bits map.
+        MatchPredictor prior_pred;
+        prior_pred.observe_foe(25, 0, 0, 0, 0, nullptr, nullptr, nullptr, true, 13, 0);
+        assert(std::strcmp(prior_pred.prior_key(25), "dex:25[13/0]") == 0);
+        assert(std::strcmp(prior_pred.prior_key(25, 0, 0), "dex:25[13/0]") == 0);
+        assert(std::strcmp(prior_pred.prior_key(99999), "*") == 0);
+        assert(prior_pred.move_prior(25, "THUNDERBOLT") > 0.19 &&
+               prior_pred.move_prior(25, "THUNDERBOLT") < 0.20);
+        assert(prior_pred.move_prior_count(25) == 5);
+        assert(prior_pred.move_prior(25, "NOT_A_REAL_MOVE") == 0.0);
+        PriorMoveProb prior_moves[kPriorMaxMoves];
+        PriorLookup lookup;
+        lookup.note_typing(13, 0);
+        const int prior_n = lookup.distribution(25, 0, 0, prior_moves, kPriorMaxMoves);
+        assert(prior_n == 5);
+        double prior_sum = 0.0;
+        for (int i = 0; i < prior_n; ++i) {
+            assert(prior_moves[i].probability >= kPriorFloor - 1e-12);
+            prior_sum += prior_moves[i].probability;
+        }
+        assert(std::fabs(prior_sum - 1.0) < 1e-9);
+        assert(move_buff("ACID_SPRAY") != nullptr && move_buff("ACID_SPRAY")->target == 1 &&
+               move_buff("ACID_SPRAY")->def_delta == -2);
+        assert(move_buff_bits("ACID_SPRAY") == pgr_sbg::kMoveBuffDefDown);
+        assert(move_buff_bits("POWER_UP_PUNCH") == pgr_sbg::kMoveBuffAtkUp);
+        assert(move_buff_bits("TACKLE") == 0);
+        assert(move_meta("AQUA_TAIL") != nullptr && move_meta("AQUA_TAIL")->energy_cost == 35.0);
+        assert(prior_tie_break_bonus("AQUA_TAIL") != 0.0 &&
+               prior_tie_break_bonus("AQUA_TAIL", true) == 0.0);
+
         // Cooldown gating: 45s voluntary cooldown blocks, post-charge and forced windows allow.
         using namespace pgr_gbl_switch;
         SwitchContext ctx;

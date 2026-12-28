@@ -158,6 +158,46 @@ inline int clamp_pause_threshold(int value) noexcept {
   return value;
 }
 
+inline int clamp_cooldown_ms(int value) noexcept {
+  if (value < kMinCooldownMs) return kMinCooldownMs;
+  if (value > kMaxCooldownMs) return kMaxCooldownMs;
+  return value;
+}
+
+inline int clamp_jitter_ms(int value) noexcept {
+  if (value < kMinJitterMs) return kMinJitterMs;
+  if (value > kMaxJitterMs) return kMaxJitterMs;
+  return value;
+}
+
+// Ace Trainer medal tier for a chosen medal win count (mirrors Java medalTier).
+// Presets stay Bronze=10, Silver=100, Gold=1000, Platinum=2000 wins.
+inline const char *medal_tier(int target) noexcept {
+  const int value = clamp_target(target);
+  if (value >= kPresetPlatinum) return "Platinum";
+  if (value >= kPresetGold) return "Gold";
+  if (value >= kPresetSilver) return "Silver";
+  return "Bronze";
+}
+
+// Progress toward the chosen medal win count, clamped to 0..100 (Java Math.round).
+inline int progress_percent(int completed, int target) noexcept {
+  const int goal = clamp_target(target);
+  int done = completed < 0 ? 0 : (completed > goal ? goal : completed);
+  return static_cast<int>((done * 100.0 / goal) + 0.5);
+}
+
+// Cooldown plus bounded jitter sample (caller supplies sample in [0, jitter]); mirrors Java.
+inline long long cooldown_with_jitter_ms(int cooldown_ms, int jitter_ms, int jitter_sample) noexcept {
+  const long long cooldown = clamp_cooldown_ms(cooldown_ms);
+  const int jitter = clamp_jitter_ms(jitter_ms);
+  if (jitter <= 0) return cooldown;
+  const long long span = static_cast<long long>(jitter) + 1;
+  long long sample = static_cast<long long>(jitter_sample) % span;
+  if (sample < 0) sample += span;
+  return cooldown + sample;
+}
+
 inline bool is_raw_template_id(const char *value) noexcept {
   return value && (std::strcmp(value, "9") == 0 || std::strcmp(value, "10") == 0 ||
                    std::strcmp(value, "11") == 0);

@@ -126,6 +126,18 @@ final class CatchWebhookCardRenderer {
         return out;
     }
 
+    /** Small self-contained card for the Send Test Webhook check (no pack needed). */
+    static Bitmap renderTestCard() {
+        JSONObject event = new JSONObject();
+        try {
+            event.put("species_name", "PGRazor webhook test");
+            event.put("dex", 25);
+            event.put("cp", 500);
+            event.put("badges", new org.json.JSONArray().put("TEST"));
+        } catch (org.json.JSONException ignored) {}
+        return render(event, null, null);
+    }
+
     /** Loads the cached/override background image and sprite, then draws the card. */
     static Bitmap renderEvent(JSONObject event, CatchSpriteResolver sprites, CatchBackgroundResolver backgrounds) {
         Bitmap background = null, sprite = null;

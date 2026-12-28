@@ -124,9 +124,13 @@ inline bool post_charge_window_open(const SwitchContext &ctx) {
     return pgr_gbl_predict::post_charge_window_active(ctx.now_ms, ctx.post_charge_window_until_ms);
 }
 
+// Canonical GBL switch/charge locks shared with gbl_autopvp.cpp (static_asserted there).
+constexpr uint64_t kChargeSwitchLockMs = 2000;  // lock after charge/shield dispatch
+constexpr uint64_t kSwitchCooldownMs = 45000;   // 45s GBL switch cooldown after a swap
+
 struct Policy {
-    uint64_t cooldown_ms = 45000;    // 45s GBL switch cooldown before a voluntary swap
-    uint64_t switch_lock_ms = 2000;  // lock after charge/shield dispatch (animation window)
+    uint64_t cooldown_ms = kSwitchCooldownMs;
+    uint64_t switch_lock_ms = kChargeSwitchLockMs;
     int min_hp_pct = 25;             // low-HP swap is allowed below this fraction
     double swap_margin = 1.25;       // bench must be clearly better while healthy
     int energy_carry_moves = 2;      // keep energy if a charged move is this many fast moves away

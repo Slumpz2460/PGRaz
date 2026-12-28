@@ -181,7 +181,29 @@ final class PackCache {
         return sha256Verified(file, expected);
     }
 
+    /** Drops remembered SHA-256 verifications for the cache, temp and local override paths. */
+    void forgetVerification() {
+        SHA_CACHE.remove(cached.getAbsolutePath());
+        SHA_CACHE.remove(new File(cacheDir, cached.getName() + ".tmp").getAbsolutePath());
+        if (override != null) SHA_CACHE.remove(override.getAbsolutePath());
+        log("re-verifying cached and local pack SHA-256");
+    }
+
+    /** Host-test visibility for the memoized verification entries. */
+    static boolean isVerificationCached(File file) {
+        return file != null && SHA_CACHE.containsKey(file.getAbsolutePath());
+    }
+
     String status(String expectedSha256) {
+        return status(expectedSha256, false);
+    }
+
+    /**
+     * Pack status. With forceReverify the memoized cached/override SHA-256 entries are evicted first,
+     * so a manual re-check always re-hashes the files and cannot stay stale on Missing/Cached.
+     */
+    String status(String expectedSha256, boolean forceReverify) {
+        if (forceReverify) forgetVerification();
         if (valid(cached, expectedSha256)) return STATUS_CACHED;
         if (valid(override, expectedSha256)) return STATUS_LOCAL;
         return STATUS_MISSING;
@@ -268,7 +290,11 @@ final class PackCache {
         if (cached.exists()) removed |= cached.delete();
         File temp = new File(cacheDir, cached.getName() + ".tmp");
         if (temp.exists()) { temp.delete(); removed = true; }
+        // Evict both the cached and the local override verification entries so the next status
+        // check re-hashes a fresh override at /sdcard/Download instead of trusting old signatures.
         SHA_CACHE.remove(cached.getAbsolutePath());
+        SHA_CACHE.remove(temp.getAbsolutePath());
+        if (override != null) SHA_CACHE.remove(override.getAbsolutePath());
         log(removed ? "cleared cached pack " + cached.getName() : "no cached pack to clear");
     }
 }

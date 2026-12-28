@@ -1,5 +1,6 @@
 #include "smart_battle_party.h"
 #include "battle_counter.h"
+#include "team_leader_train_policy.h"
 #include <cstdio>
 #include <cstdlib>
 using namespace pgr_smart_party;
@@ -55,5 +56,12 @@ int main(){
     check(score(better,{})<score(healthy,{}),"healing off: healthier candidate wins as before");
     check(score(better,{true,50})>score(healthy,{true,50}),"healing on: best counter above threshold wins");
     check(score(better,{true,75})<score(healthy,{true,75}),"below threshold: current HP still matters");
+    // Team Leader medal-count targets stay on the Ace Trainer milestones (10/100/1000/2000)
+    // and the pre-battle party selection sizes stay independent of that loop.
+    check(pgr_team_leader::kPresetBronze == 10 && pgr_team_leader::kPresetSilver == 100 &&
+          pgr_team_leader::kPresetGold == 1000 && pgr_team_leader::kPresetPlatinum == 2000,
+          "team leader medal targets unchanged");
+    check(pgr_team_leader::progress_percent(2000, 2000) == 100 && team_size(2, true) == 3,
+          "medal progress and Rocket party sizing");
     std::puts("PASS smart_battle_party: grunt selection and healing-aware pre-battle ranking");
 }

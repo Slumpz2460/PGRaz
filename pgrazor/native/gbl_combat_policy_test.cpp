@@ -80,6 +80,11 @@ int main() {
     d = decide_charge(c);
     check(!d.trigger && std::strcmp(d.reason, "cooldown") == 0, "cooldown skips charge");
     c.cooldown = false;
+    c.charge_check_wait = true;
+    d = decide_charge(c);
+    check(!d.trigger && std::strcmp(d.reason, "cooldown") == 0,
+          "charge_check 1500 ms re-check wait skips charge with cooldown reason");
+    c.charge_check_wait = false;
     c.input_blocked = true;
     d = decide_charge(c);
     check(!d.trigger && std::strcmp(d.reason, "button not found") == 0, "locked input reports button not found");

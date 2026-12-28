@@ -149,8 +149,18 @@ final class DiscordWebhook {
                 backgroundPackUrl(), backgroundPackSha256(), PackCache.HTTP);
     }
 
-    static String spriteStatus() { return spriteResolver().status(); }
-    static String backgroundStatus() { return backgroundResolver().status(); }
+    static String spriteStatus() { return spriteStatus(false); }
+    static String spriteStatus(boolean forceReverify) {
+        CatchSpriteResolver resolver = spriteResolver();
+        if (forceReverify) resolver.forgetVerification();
+        return resolver.status();
+    }
+    static String backgroundStatus() { return backgroundStatus(false); }
+    static String backgroundStatus(boolean forceReverify) {
+        CatchBackgroundResolver resolver = backgroundResolver();
+        if (forceReverify) resolver.forgetVerification();
+        return resolver.status();
+    }
     static void syncSprites() throws IOException { spriteResolver().sync(); }
     static void clearSpriteCache() { spriteResolver().clearCache(); }
     static void syncBackgrounds() throws IOException { backgroundResolver().sync(); }
@@ -221,9 +231,23 @@ final class DiscordWebhook {
             String message;
             try {
                 if (!DiscordWebhookPayload.validWebhookUrl(url)) throw new IOException("Enter a valid Discord webhook URL first");
-                int status = postJson(url, DiscordWebhookPayload.testPayloadJson());
+                byte[] png = null;
+                try {
+                    Bitmap card = CatchWebhookCardRenderer.renderTestCard();
+                    if (card != null) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        card.compress(Bitmap.CompressFormat.PNG, 100, out);
+                        png = out.toByteArray();
+                        card.recycle();
+                    }
+                } catch (Throwable unavailable) {
+                    png = null;
+                }
+                if (png == null || png.length == 0) png = DiscordWebhookPayload.testCardFallbackPng();
+                int status = postMultipart(url, DiscordWebhookPayload.testPayloadJson(),
+                        DiscordWebhookPayload.TEST_CARD_FILENAME, png);
                 ok = status >= 200 && status < 300;
-                message = ok ? "Test sent (HTTP " + status + ")" : "Discord returned HTTP " + status;
+                message = ok ? "Test card sent (HTTP " + status + ")" : "Discord returned HTTP " + status;
             } catch (Exception error) {
                 message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             }

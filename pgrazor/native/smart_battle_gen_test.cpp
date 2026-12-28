@@ -668,6 +668,98 @@ static void test_cold_predictor() {
     cold_side.attack_iv = 15;
     CHECK(enrich_pvp_rank(cold_side, 0, 1).kept == (rank.rank <= 1 ? 1 : 0));
 
+    // Static PvP priors + move_buffs.json wired into the cold predictor.
+    {
+        using namespace pgr_gbl_predict;
+        PriorLookup lookup;
+        CHECK(std::strcmp(lookup.resolve_key(25, 13, 0), "dex:25[13/0]") == 0);
+        CHECK(std::strcmp(lookup.resolve_key(25, 0, 0), "dex:25") == 0);  // base fallback before typing
+        lookup.note_typing(13, 0);
+        CHECK(std::strcmp(lookup.resolve_key(25, 0, 0), "dex:25[13/0]") == 0);  // 0/0 inherits
+        CHECK(std::strcmp(lookup.resolve_key(6, 10, 3), "dex:6[10/3]") == 0);
+        lookup.reset();
+        CHECK(std::strcmp(lookup.resolve_key(25, 0, 0), "dex:25") == 0);  // base fallback
+        CHECK(std::strcmp(lookup.resolve_key(99999, 0, 0), "*") == 0);  // generic fallback
+        const double thunderbolt = lookup.probability(25, 13, 0, "THUNDERBOLT");
+        CHECK(thunderbolt > 0.19 && thunderbolt < 0.20);
+        PriorMoveProb moves[kPriorMaxMoves];
+        const int count = lookup.distribution(25, 13, 0, moves, kPriorMaxMoves);
+        CHECK(count == 5);
+        double sum = 0.0;
+        for (int i = 0; i < count; ++i) {
+            CHECK(moves[i].probability >= kPriorFloor - 1e-12);
+            sum += moves[i].probability;
+        }
+        CHECK(std::fabs(sum - 1.0) < 1e-9);
+        // Generic fallback is also floored and normalized.
+        const int generic_count = lookup.distribution(99999, 0, 0, moves, kPriorMaxMoves);
+        CHECK(generic_count > 100);
+        double generic_sum = 0.0;
+        for (int i = 0; i < generic_count; ++i) {
+            CHECK(moves[i].probability >= kPriorFloor - 1e-12);
+            generic_sum += moves[i].probability;
+        }
+        CHECK(std::fabs(generic_sum - 1.0) < 1e-9);
+        CHECK(move_buff("ACID_SPRAY") != nullptr && move_buff("ACID_SPRAY")->target == 1 &&
+              move_buff("ACID_SPRAY")->def_delta == -2);
+        CHECK(move_buff_bits("ACID_SPRAY") == kMoveBuffDefDown);
+        CHECK(move_buff_bits("POWER_UP_PUNCH") == kMoveBuffAtkUp);
+        CHECK(move_buff_bits("TACKLE") == 0);
+        CHECK(move_meta("AQUA_TAIL") != nullptr && move_meta("AQUA_TAIL")->energy_cost == 35.0);
+        CHECK(prior_tie_break_bonus("AQUA_TAIL") != 0.0);
+        CHECK(prior_tie_break_bonus("AQUA_TAIL", true) == 0.0);
+
+        // Cold helper weights (", x10000 -> 1..10000) and static buff masks.
+        CHECK(static_buff_mask_cold("ACID_SPRAY") == kMoveBuffDefDown);
+        CHECK(static_buff_mask_cold("POWER_UP_PUNCH") == kMoveBuffAtkUp);
+        CHECK(static_buff_mask_cold("NO_SUCH_MOVE") == 0);
+        const int32_t weight = prior_weight_for_move_cold(25, 13, 0, "THUNDERBOLT");
+        CHECK(weight >= 1942 && weight <= 1945);
+        PriorLookup session;
+        session.note_typing(13, 0);
+        CHECK(prior_weight_for_move_cold(25, 0, 0, "THUNDERBOLT", &session) == weight);
+        CHECK(prior_weight_for_move_cold(25, 13, 0, "ACID_SPRAY") == 0);
+        CHECK(prior_weight_for_move_cold(99999, 0, 0, "STRUGGLE") > 0);
+
+        FoeMovePredictor fp{};
+        reset_foe_move_predictor(fp);
+        CHECK(set_foe_move_candidate(fp, 0, 101, 55, 90, 1, 0));
+        CHECK(set_foe_move_candidate(fp, 1, 102, 45, 20, 1, 0));
+        const char *names[] = {"THUNDERBOLT", "ACID_SPRAY"};
+        CHECK(seed_foe_prior_cold(fp, 25, 13, 0, names) == 1);
+        CHECK(fp.prior_weights[0] >= 1942 && fp.prior_weights[0] <= 1945);
+        CHECK(fp.candidate_buff_mask[0] == 0 && fp.candidate_buff_mask[1] == kMoveBuffDefDown);
+
+        // apply_move_settings_to_predictor_cold accepts the cold name/dex/typing hookup:
+        // prior weight is seeded and a proto with no buffs falls back to move_buffs.json.
+        uint8_t proto[0x40] = {};
+        const int32_t move_id = 103, power = 20, turns = 1, energy_delta = -45;
+        void *no_buffs = nullptr;
+        std::memcpy(proto + off::CombatMoveSettingsProto::kUniqueId, &move_id, sizeof(move_id));
+        std::memcpy(proto + off::CombatMoveSettingsProto::kPower, &power, sizeof(power));
+        std::memcpy(proto + off::CombatMoveSettingsProto::kDurationTurns, &turns, sizeof(turns));
+        std::memcpy(proto + off::CombatMoveSettingsProto::kEnergyDelta, &energy_delta, sizeof(energy_delta));
+        std::memcpy(proto + off::CombatMoveSettingsProto::kBuffs, &no_buffs, sizeof(no_buffs));
+        reset_foe_move_predictor(fp);
+        CHECK(apply_move_settings_to_predictor_cold(fp, 0, proto, false, "ACID_SPRAY", 25, 13, 0));
+        CHECK(fp.candidate_count == 1 && fp.candidate_move_ids[0] == 103);
+        CHECK(fp.candidate_costs[0] == 45 && fp.candidate_power[0] == 20);
+        CHECK(fp.candidate_buff_mask[0] == kMoveBuffDefDown);
+        // Restore settings path keeps the static buff mask when the same move refreshes.
+        set_foe_move_candidate(fp, 0, 103, 45, 20, 1, 0);
+        CHECK(fp.candidate_buff_mask[0] == kMoveBuffDefDown);
+        // Known prior name seeds prior_weights through the same settings entry point.
+        uint8_t proto2[0x40] = {};
+        const int32_t move_id2 = 104, power2 = 80, cost2 = -50;
+        std::memcpy(proto2 + off::CombatMoveSettingsProto::kUniqueId, &move_id2, sizeof(move_id2));
+        std::memcpy(proto2 + off::CombatMoveSettingsProto::kPower, &power2, sizeof(power2));
+        std::memcpy(proto2 + off::CombatMoveSettingsProto::kDurationTurns, &turns, sizeof(turns));
+        std::memcpy(proto2 + off::CombatMoveSettingsProto::kEnergyDelta, &cost2, sizeof(cost2));
+        std::memcpy(proto2 + off::CombatMoveSettingsProto::kBuffs, &no_buffs, sizeof(no_buffs));
+        CHECK(apply_move_settings_to_predictor_cold(fp, 1, proto2, false, "THUNDERBOLT", 25, 13, 0));
+        CHECK(fp.prior_weights[1] >= 1942 && fp.prior_weights[1] <= 1945);
+    }
+
     // Full cold evaluation reads the seqlock and enriches outside any hook.
     set_post_match_continue(true);
     set_reward_status(kRewardsEligible);
@@ -876,6 +968,18 @@ void test_move_buff_mask() {
     CHECK(pgr_sbg::off::Confirmed04412::kCombatMoveBuffsProtoTypeDefIndex == 16220);
     CHECK(pgr_sbg::off::Confirmed04412::kHoloPokemonMoveTypeDefIndex == 17137);
     CHECK(pgr_sbg::off::Confirmed04412::kCombatLeagueProtoTypeDefIndex == 18718);
+    // Refreshing the same candidate keeps its cold-seeded buff mask/chance; a new move resets.
+    FoeMovePredictor fp{};
+    reset_foe_move_predictor(fp);
+    CHECK(set_foe_move_candidate(fp, 0, 77, 50, 90, 2, 0));
+    fp.candidate_buff_mask[0] = kMoveBuffAtkUp;
+    fp.buff_activation_chance[0] = 100;
+    CHECK(set_foe_move_candidate(fp, 0, 77, 55, 100, 2, 0));
+    CHECK(fp.candidate_buff_mask[0] == kMoveBuffAtkUp && fp.buff_activation_chance[0] == 100);
+    CHECK(set_foe_move_candidate(fp, 0, 78, 50, 90, 2, 0));
+    CHECK(fp.candidate_move_ids[0] == 77 && fp.candidate_buff_mask[0] == kMoveBuffAtkUp);
+    CHECK(fp.candidate_move_ids[1] == 78 && fp.candidate_buff_mask[1] == 0 &&
+          fp.buff_activation_chance[1] == 0);
 }
 
 int main() {

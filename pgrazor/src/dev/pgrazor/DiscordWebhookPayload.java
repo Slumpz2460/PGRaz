@@ -78,7 +78,15 @@ final class DiscordWebhookPayload {
         return out.toString();
     }
 
+    static final String TEST_CARD_FILENAME = "test_card.png";
+    static final String TEST_CARD_ATTACHMENT = "attachment://test_card.png";
+
     static String testPayloadJson() {
+        return testPayloadJson(true);
+    }
+
+    /** Test message payload: the test card embed (attachment://test_card.png) plus a short caption. */
+    static String testPayloadJson(boolean withCard) {
         try {
             JSONObject payload = new JSONObject();
             payload.put("username", USERNAME);
@@ -86,10 +94,33 @@ final class DiscordWebhookPayload {
             JSONObject mentions = new JSONObject();
             mentions.put("parse", new org.json.JSONArray());
             payload.put("allowed_mentions", mentions);
+            if (withCard) {
+                JSONObject image = new JSONObject();
+                image.put("url", TEST_CARD_ATTACHMENT);
+                JSONObject embed = new JSONObject();
+                embed.put("title", "PGRazor webhook test");
+                embed.put("image", image);
+                org.json.JSONArray embeds = new org.json.JSONArray();
+                embeds.put(embed);
+                payload.put("embeds", embeds);
+            }
             return payload.toString();
         } catch (org.json.JSONException malformed) {
-            return "{\"content\":\"PGRazor webhook test\"}";
+            return withCard
+                    ? "{\"username\":\"PGRazor\",\"embeds\":[{\"image\":{\"url\":\"attachment://test_card.png\"}}]}"
+                    : "{\"username\":\"PGRazor\",\"content\":\"PGRazor webhook test\"}";
         }
+    }
+
+    /** Minimal 16x16 solid PNG used when no rendered test card is available. */
+    static byte[] testCardFallbackPng() {
+        return new byte[]{
+                -119, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+                0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0, 31, -13, -1, 97,
+                0, 0, 0, 25, 73, 68, 65, 84, 120, -38, 99, 80, -88, 122, -16, -97,
+                18, -52, 48, 106, -64, -88, 1, -93, 6, 12, 23, 3, 0, -107, -52,
+                121, 31, -88, 60, -25, 54, 0, 0, 0, 0, 73, 69, 78, 68, -82, 66,
+                96, -126};
     }
 
     static String catchPayloadJson(JSONObject event, String content, boolean withCard) {

@@ -194,6 +194,17 @@ public final class CatchWebhookTest {
         JSONObject test = new JSONObject(DiscordWebhookPayload.testPayloadJson());
         eq(test.optString("content"), "PGRazor webhook test", "test content");
         check(test.has("allowed_mentions"), "test mentions guard");
+        eq(test.getJSONArray("embeds").getJSONObject(0).getJSONObject("image").optString("url"),
+                "attachment://test_card.png", "test card embed");
+        byte[] fallbackPng = DiscordWebhookPayload.testCardFallbackPng();
+        check(fallbackPng.length > 8 && (fallbackPng[0] & 0xff) == 0x89 && fallbackPng[1] == 'P'
+                && fallbackPng[2] == 'N' && fallbackPng[3] == 'G', "fallback PNG signature");
+        byte[] testBody = DiscordWebhookPayload.multipart("BOUNDARY", DiscordWebhookPayload.testPayloadJson(),
+                DiscordWebhookPayload.TEST_CARD_FILENAME, fallbackPng);
+        String testHead = new String(testBody, StandardCharsets.ISO_8859_1);
+        check(testHead.contains("name=\"files[0]\"; filename=\"test_card.png\""), "test card file part");
+        check(testHead.contains("attachment://test_card.png"), "test payload references test_card.png");
+        check(testHead.contains("name=\"payload_json\""), "test payload_json part");
 
         JSONObject raw = rawCatch();
         raw.put("shiny", true);
@@ -391,6 +402,31 @@ public final class CatchWebhookTest {
         eq(mismatchedCache.status(), "Missing", "mismatched cache status");
         matchingCache.clearCache();
         check(!new File(cacheDir, "pgraz_sprites_pack.zip").exists(), "clear cache removes the pack");
+
+        // clearCache evicts both the cached and local override memoized SHA-256 entries.
+        File cachedPack = new File(cacheDir, "pgraz_sprites_pack.zip");
+        write(override, fixture);
+        CatchSpriteResolver reverify = new CatchSpriteResolver(cacheDir, override,
+                "https://example.invalid/pack.zip", goodSha, offline);
+        eq(reverify.status(true), "Local Override", "override verified with force re-check");
+        check(PackCache.isVerificationCached(override), "override SHA entry memoized");
+        write(cachedPack, fixture);
+        eq(reverify.status(true), "Cached", "cache verified with force re-check");
+        check(PackCache.isVerificationCached(cachedPack), "cached SHA entry memoized");
+        reverify.clearCache();
+        check(!PackCache.isVerificationCached(override), "clearCache evicts override SHA entry");
+        check(!PackCache.isVerificationCached(cachedPack), "clearCache evicts cached SHA entry");
+
+        // A valid override that appears after Missing is recovered by the force-reverify path.
+        write(override, fixture);
+        eq(reverify.status(true), "Local Override", "override restored before removal check");
+        check(PackCache.isVerificationCached(override), "restored override SHA entry memoized");
+        override.delete();
+        eq(reverify.status(true), "Missing", "override removed");
+        check(!PackCache.isVerificationCached(override), "removed override has no cached entry");
+        write(override, fixture);
+        eq(reverify.status(true), "Local Override", "force reverify recovers a new local override");
+        override.delete();
         deleteTree(temp);
     }
 
