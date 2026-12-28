@@ -110,6 +110,12 @@ final class SettingsPanel {
     private boolean joystickRadiusDragging;
     private BerryPriorityPicker berryPicker;
     private TextView quickSummaryLabel, vgpStatus, cutsceneStatus, healStatus, smartBattleStatus;
+    // Discord webhook page: masked URL, event filters and optional sprite/background pack settings.
+    private Switch webhookEnabledSwitch;
+    private CheckBox webhookFilterShundo, webhookFilterHundo, webhookFilterShiny,
+        webhookFilterCostume, webhookFilterBg, webhookFilterAll, webhookFilterCard;
+    private EditText webhookUrlField, webhookSpriteUrlField, webhookSpriteShaField, webhookBgUrlField, webhookBgShaField;
+    private TextView webhookSpriteStatus, webhookBgStatus, webhookTestStatus;
     private Switch healSwitch, healReviveSwitch, smartBattleSwitch, gymRepeatSwitch, raidPremiumSwitch;
     private Button healWhen, healThreshold, healItems;
     private final CheckBox[] vgpChoices=new CheckBox[4];
@@ -492,6 +498,7 @@ final class SettingsPanel {
         homeTarget=homeGroup("App");
         buildDisplayPage();
         buildLanguagePage();
+        buildWebhooksPage();
         buildAccountsPage();   // last: its Diagnostics group collects status lines created by the pages above
         homeTarget=null;
         markNew();
@@ -1254,6 +1261,155 @@ final class SettingsPanel {
         Control.setQuickMenuOrder(order);host.refresh();
     }
 
+    /** A plain checkbox row using the shared SettingsUi text style (no white fills). */
+    private CheckBox checkRow(LinearLayout owner, String label) {
+        CheckBox box = new CheckBox(activity);
+        box.setText(label);
+        box.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, Theme.TYPE_BODY);
+        box.setTextColor(ink());
+        box.setPadding(dp(10), dp(6), dp(10), dp(8));
+        box.setContentDescription(label);
+        box.setMinHeight(dp(48));
+        owner.addView(box);
+        return box;
+    }
+
+    /** A themed text field for the webhook page; masked fields hide the webhook token. */
+    private EditText webhookField(String hint, String value, boolean masked) {
+        EditText field = new EditText(activity);
+        field.setTag(SettingsUi.TAG_PLAIN_FIELD, Boolean.TRUE);
+        field.setBackground(SettingsUi.fieldBackground(activity));
+        field.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, Theme.TYPE_META);
+        field.setTextColor(ink());
+        field.setHintTextColor(Theme.faint());
+        field.setHint(hint);
+        field.setText(value == null ? "" : value);
+        field.setSingleLine(true);
+        field.setPadding(dp(12), dp(10), dp(12), dp(10));
+        field.setContentDescription(hint);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | (masked
+                ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_VARIATION_URI));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.leftMargin = dp(6); params.rightMargin = dp(6); params.topMargin = dp(4); params.bottomMargin = dp(4);
+        field.setLayoutParams(params);
+        return field;
+    }
+
+    private void buildWebhooksPage() {
+        LinearLayout page = page(MenuIcon.SETTINGS, "Discord Webhooks");
+
+        LinearLayout main = group(page, "Webhook");
+        webhookEnabledSwitch = switchRow(main, "Send catches to Discord");
+        webhookEnabledSwitch.setChecked(DiscordWebhook.enabled());
+        webhookEnabledSwitch.setOnCheckedChangeListener((v, checked) -> {
+            if (checked != DiscordWebhook.enabled()) DiscordWebhook.setEnabled(checked);
+        });
+        caption(main, "Posts each matching catch to one Discord webhook. The webhook URL stays on this device and is never put in backups or logs.");
+        webhookUrlField = webhookField("https://discord.com/api/webhooks/…", DiscordWebhook.webhookUrl(), true);
+        main.addView(webhookUrlField);
+        launch(main, "Save webhook URL", () -> {
+            DiscordWebhook.setWebhookUrl(webhookUrlField.getText().toString());
+            webhookTestStatus.setText(DiscordWebhookPayload.validWebhookUrl(DiscordWebhook.webhookUrl())
+                    ? "Webhook URL saved locally" : "Webhook URL is not a Discord webhook URL");
+        });
+        webhookTestButton = button("Send Test Webhook");
+        main.addView(webhookTestButton);
+        webhookTestButton.setOnClickListener(v -> {
+            DiscordWebhook.setWebhookUrl(webhookUrlField.getText().toString());
+            webhookTestStatus.setText("Sending test…");
+            DiscordWebhook.sendTest(DiscordWebhook.EXECUTOR, (ok, message) -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                activity.runOnUiThread(() -> webhookTestStatus.setText((ok ? "PASS · " : "FAIL · ") + message));
+            });
+        });
+        webhookTestStatus = caption(main, "");
+
+        LinearLayout filters = group(page, "Event filters");
+        webhookFilterShundo = checkRow(filters, CatchEventNormalizer.BADGE_SHUNDO);
+        webhookFilterHundo = checkRow(filters, CatchEventNormalizer.BADGE_HUNDO);
+        webhookFilterShiny = checkRow(filters, CatchEventNormalizer.BADGE_SHINY);
+        webhookFilterCostume = checkRow(filters, CatchEventNormalizer.BADGE_COSTUME);
+        webhookFilterBg = checkRow(filters, CatchEventNormalizer.BADGE_BG);
+        webhookFilterAll = checkRow(filters, CatchEventNormalizer.FILTER_ALL);
+        webhookFilterCard = checkRow(filters, CatchEventNormalizer.FILTER_CARD_PNG);
+        bindFilter(webhookFilterShundo, CatchEventNormalizer.BADGE_SHUNDO);
+        bindFilter(webhookFilterHundo, CatchEventNormalizer.BADGE_HUNDO);
+        bindFilter(webhookFilterShiny, CatchEventNormalizer.BADGE_SHINY);
+        bindFilter(webhookFilterCostume, CatchEventNormalizer.BADGE_COSTUME);
+        bindFilter(webhookFilterBg, CatchEventNormalizer.BADGE_BG);
+        bindFilter(webhookFilterAll, CatchEventNormalizer.FILTER_ALL);
+        bindFilter(webhookFilterCard, CatchEventNormalizer.FILTER_CARD_PNG);
+        caption(filters, "All Catches posts every catch. Otherwise a catch posts when it has at least one checked badge. Card PNG attaches a rendered card; without it only text is sent.");
+
+        LinearLayout sprites = group(page, "Sprite pack");
+        caption(sprites, "Sprites come from filesDir/sprites, then /sdcard/Download/pgraz_sprites_pack.zip, then the release URL (SHA-256 verified, atomic replace).");
+        webhookSpriteUrlField = webhookField("Sprite pack URL", DiscordWebhook.spritePackUrl(), false);
+        sprites.addView(webhookSpriteUrlField);
+        webhookSpriteShaField = webhookField("SHA-256 (verified when set)", DiscordWebhook.spritePackSha256(), false);
+        sprites.addView(webhookSpriteShaField);
+        webhookSpriteStatus = caption(sprites, "Status: " + DiscordWebhook.spriteStatus());
+        webhookSpriteSync = button("Download/Sync sprites");
+        sprites.addView(webhookSpriteSync);
+        webhookSpriteSync.setOnClickListener(v -> {
+            DiscordWebhook.setSpritePackUrl(webhookSpriteUrlField.getText().toString());
+            DiscordWebhook.setSpritePackSha256(webhookSpriteShaField.getText().toString());
+            webhookSpriteStatus.setText("Status: Syncing…");
+            new Thread(() -> {
+                boolean ok = true; String detail = "";
+                try { DiscordWebhook.syncSprites(); } catch (Exception error) { ok = false; detail = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); }
+                final boolean synced = ok; final String reason = detail;
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                activity.runOnUiThread(() -> webhookSpriteStatus.setText("Status: " + DiscordWebhook.spriteStatus() + (synced ? "" : " · " + reason)));
+            }, "pgrazor-sprite-sync").start();
+        });
+        webhookSpriteClear = button("Clear sprite cache");
+        sprites.addView(webhookSpriteClear);
+        webhookSpriteClear.setOnClickListener(v -> {
+            DiscordWebhook.clearSpriteCache();
+            webhookSpriteStatus.setText("Status: " + DiscordWebhook.spriteStatus());
+        });
+
+        LinearLayout backgrounds = group(page, "Background pack (optional)");
+        caption(backgrounds, "Optional pack of location and special backgrounds. With no pack cached the card uses a Theme gradient.");
+        webhookBgUrlField = webhookField("Background pack URL", DiscordWebhook.backgroundPackUrl(), false);
+        backgrounds.addView(webhookBgUrlField);
+        webhookBgShaField = webhookField("SHA-256 (optional, blank until a pack exists)", DiscordWebhook.backgroundPackSha256(), false);
+        backgrounds.addView(webhookBgShaField);
+        webhookBgStatus = caption(backgrounds, "Status: " + DiscordWebhook.backgroundStatus());
+        webhookBgSync = button("Sync backgrounds");
+        backgrounds.addView(webhookBgSync);
+        webhookBgSync.setOnClickListener(v -> {
+            DiscordWebhook.setBackgroundPackUrl(webhookBgUrlField.getText().toString());
+            DiscordWebhook.setBackgroundPackSha256(webhookBgShaField.getText().toString());
+            webhookBgStatus.setText("Status: Syncing…");
+            new Thread(() -> {
+                boolean ok = true; String detail = "";
+                try { DiscordWebhook.syncBackgrounds(); } catch (Exception error) { ok = false; detail = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); }
+                final boolean synced = ok; final String reason = detail;
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                activity.runOnUiThread(() -> webhookBgStatus.setText("Status: " + DiscordWebhook.backgroundStatus() + (synced ? "" : " · " + reason)));
+            }, "pgrazor-background-sync").start();
+        });
+        webhookBgClear = button("Clear background cache");
+        backgrounds.addView(webhookBgClear);
+        webhookBgClear.setOnClickListener(v -> {
+            DiscordWebhook.clearBackgroundCache();
+            webhookBgStatus.setText("Status: " + DiscordWebhook.backgroundStatus());
+        });
+    }
+
+    private Button webhookTestButton, webhookSpriteSync, webhookSpriteClear, webhookBgSync, webhookBgClear;
+
+    private void bindFilter(CheckBox box, String name) {
+        box.setChecked(DiscordWebhook.filter(name));
+        box.setOnCheckedChangeListener((button, checked) -> DiscordWebhook.setFilter(name, checked));
+    }
+
+    private void refreshWebhooks() {
+        if (webhookSpriteStatus != null) set(webhookSpriteStatus, "Status: " + DiscordWebhook.spriteStatus());
+        if (webhookBgStatus != null) set(webhookBgStatus, "Status: " + DiscordWebhook.backgroundStatus());
+    }
+
     private void buildAccountsPage() {
         LinearLayout page = page(MenuIcon.ACCOUNTS, "Accounts & Backup");
         LinearLayout data = group(page, "Account & data");
@@ -1657,6 +1813,7 @@ final class SettingsPanel {
         status(cutsceneStatus,Control.cutsceneSkipStatus());
         refreshHealing();
         refreshSmartBattle();
+        refreshWebhooks();
         if(quickMenuScale!=null)set(quickMenuScale,"R menu size: "+Control.quickMenuScalePercent()+"%");
         if(quickMenuOpacity!=null)set(quickMenuOpacity,"R menu opacity: "+Control.quickMenuOpacityPercent()+"%");
         refreshDependencies();
