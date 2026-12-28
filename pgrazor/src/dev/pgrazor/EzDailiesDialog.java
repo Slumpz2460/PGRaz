@@ -49,7 +49,7 @@ public final class EzDailiesDialog {
         CheckBox[] boxes = new CheckBox[steps.length];
         TextView[] lines = new TextView[steps.length];
         int saved = EzDailies.steps();
-        CheckBox cycle = new CheckBox(ui), bird = new CheckBox(ui); Button tag = new Button(ui);
+        CheckBox cycle = new CheckBox(ui), bird = new CheckBox(ui), chain = new CheckBox(ui); Button tag = new Button(ui);
         Button pass = new Button(ui);
         for (EzDailies.Step step : EzDailies.ORDER) {
             CheckBox box = new CheckBox(ui); box.setText(step.label); box.setChecked((saved & (1 << step.ordinal())) != 0);
@@ -66,6 +66,14 @@ public final class EzDailiesDialog {
                 tag.setAllCaps(false); tag.setText("Buddy tag: #" + EzDailies.buddyTag());
                 tag.setOnClickListener(v -> editTag(activity, tag));
                 body.addView(tag, new LinearLayout.LayoutParams(indent));
+            }
+            if (step == EzDailies.Step.LEADER) {
+                // Separate opt-in: after all dailies finish cleanly, continue with Team Leader medal grinding.
+                LinearLayout.LayoutParams indent = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                indent.leftMargin = Theme.dp(ui, 32);
+                chain.setText("Chain Team Leader medal grind after dailies"); chain.setChecked(EzDailies.chainMedalGrind());
+                chain.setOnCheckedChangeListener((b, on) -> EzDailies.setChainMedalGrind(on));
+                body.addView(chain, indent);
             }
             if (step == EzDailies.Step.RAID) {
                 LinearLayout.LayoutParams indent = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -106,6 +114,7 @@ public final class EzDailiesDialog {
                 lines[step.ordinal()].setText(result.isEmpty() ? ABOUT[step.ordinal()] : result);
             }
             SettingsUi.enabled(cycle, !busy); SettingsUi.enabled(tag, !busy && EzDailies.buddyCycle());
+            SettingsUi.enabled(chain, !busy);
             SettingsUi.enabled(bird, !busy);
             SettingsUi.enabled(pass, !busy && boxes[EzDailies.Step.RAID.ordinal()].isChecked());
             start.setEnabled(!busy); stop.setEnabled(busy);

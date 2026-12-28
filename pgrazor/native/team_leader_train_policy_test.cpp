@@ -78,7 +78,9 @@ int main() {
         std::strcmp(local_error_reason(kLocalEmptyOpponentId), "empty_opponent_id") == 0 &&
         std::strcmp(local_error_reason(kLocalEmptyRoster), "empty_roster") == 0 &&
         std::strcmp(local_error_reason(kLocalNullMethodInfo), "null_method_info") == 0 &&
-        std::strcmp(local_error_reason(kLocalPromiseNull), "promise_null") == 0,
+        std::strcmp(local_error_reason(kLocalPromiseNull), "promise_null") == 0 &&
+        is_guard_reason("ui_entry_timeout") && is_guard_reason(" null_method_info ") &&
+        !is_guard_reason("some_other_error") && !is_guard_reason(nullptr),
         "explicit guard reasons");
   check(is_raw_template_id("9") && is_raw_template_id("10") && is_raw_template_id("11") &&
         !is_raw_template_id("CharacterBlanche") && !is_raw_template_id(nullptr),

@@ -1279,7 +1279,7 @@ void tl_fight(void *gui,uint64_t now){
  void *tap=nullptr;fn<void(*)(void*,void*,void*)>(boot.runtime.field_get_value)(g.get(),tap_f,&tap);if(!tap)return;
  Root t(tap);void *args[]={t.get()};invoke(fast_m,g.get(),args);st.fast_ms=now;++st.taps;
 }
-bool g_tl_battle_active=false;
+std::atomic<bool> g_tl_battle_active{false};
 }  // namespace
 
 int pgr_team_leader_auto_battle(uint64_t now_ms,const PgrSharedMetadataOutput *metadata){
@@ -1314,10 +1314,15 @@ int pgr_team_leader_close_result(uint64_t now_ms,const PgrSharedMetadataOutput *
  }catch(...){g_tl_battle_active=false;return 0;}
 }
 
-bool pgr_team_leader_battle_active(){return g_tl_battle_active;}
+bool pgr_team_leader_battle_active(){return g_tl_battle_active.load(std::memory_order_acquire);}
 
 void pgr_team_leader_ui_entry_reset(){
  g_tl_ui=TeamLeaderUiEntry{};
+}
+
+void pgr_team_leader_battle_reset(){
+ g_tl_battle_active.store(false,std::memory_order_release);
+ g_tl_auto=TeamLeaderAuto{};
 }
 
 const char *pgr_team_leader_ui_entry_error(){
@@ -1349,7 +1354,7 @@ int pgr_team_leader_ui_entry(uint64_t now_ms,const PgrSharedMetadataOutput *meta
   Root gui=probe_screen("Niantic.Holoholo.Combat.UI","CombatVNextGuiController");
   if(gui){st.active=false;g_tl_battle_active=true;return 1;}
   if(now-st.started_ms>150000){
-   st.last_error="ui_entry_timeout";st.active=false;return -2;
+   st.last_error="ui_entry_timeout";st.active=false;g_tl_battle_active=false;return -2;
   }
   if(st.last_action_ms&&now-st.last_action_ms<350)return 0;
   if(press_conversation()){st.last_action_ms=now;return 0;}
@@ -1446,7 +1451,7 @@ int pgr_team_leader_ui_entry(uint64_t now_ms,const PgrSharedMetadataOutput *meta
  }
 }
 
-bool pgr_dailies_training_battle(){return training_battle.load(std::memory_order_acquire)||g_tl_battle_active;}
+bool pgr_dailies_training_battle(){return training_battle.load(std::memory_order_acquire)||g_tl_battle_active.load(std::memory_order_acquire);}
 void pgr_dailies_stop(){
  if(owner&&owner!=uint64_t(gettid()))return;
  session.canceled=true;if(!busy&&session.active)finish("stopped","Stopped");

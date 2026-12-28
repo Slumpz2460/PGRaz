@@ -27,6 +27,29 @@ class TeamLeaderTrainTests(unittest.TestCase):
             result = subprocess.run([str(binary)], check=True, capture_output=True, text=True, timeout=30)
             self.assertIn("PASS team_leader_train_policy", result.stdout)
 
+    def test_ez_dailies_chain_and_terminal_cleanup(self):
+        src = ROOT / "src/dev/pgrazor"
+        dailies = (src / "EzDailies.java").read_text(encoding="utf-8")
+        dialog = (src / "EzDailiesDialog.java").read_text(encoding="utf-8")
+        scanner = (src / "ShinyScanner.java").read_text(encoding="utf-8")
+        native = ROOT / "native"
+        dailies_cpp = (native / "dailies.cpp").read_text(encoding="utf-8")
+        train = (native / "team_leader_train.cpp").read_text(encoding="utf-8")
+        for token in ("chainMedalGrind", "ezChainMedalGrind", "shouldChain = chainMedalGrind && bad.length() == 0",
+                      "!TeamLeaderTrain.running() && !TeamLeaderTrain.paused()",
+                      "TeamLeaderTrain.enabled() && TeamLeaderTrain.completed() < TeamLeaderTrain.target()",
+                      'Control.event("ez-dailies-chain"'):
+            self.assertIn(token, dailies)
+        # Start happens after the synchronized block; the start call must not sit inside LOCK.
+        start = dailies.index("started = TeamLeaderTrain.start();")
+        self.assertGreater(start, dailies.index("// Start the medal-grind handoff outside LOCK"))
+        self.assertIn("EzDailies.chainMedalGrind()", dialog)
+        self.assertIn("EzDailies.setChainMedalGrind(on)", dialog)
+        self.assertIn('TeamLeaderTrain.running()', scanner)
+        self.assertIn("pgr_team_leader_battle_reset", dailies_cpp)
+        self.assertIn("clear_training_activity()", train)
+        self.assertIn("pgr_team_leader_battle_reset", train)
+
     def test_ui_entry_fallback_and_rename(self):
         native = ROOT / "native"
         dailies_h = (native / "dailies.h").read_text(encoding="utf-8")

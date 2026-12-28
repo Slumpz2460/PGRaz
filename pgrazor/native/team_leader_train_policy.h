@@ -53,6 +53,29 @@ constexpr const char *local_error_reason(int code) noexcept {
 
 inline bool is_capture_pending(int code) noexcept { return code == kLocalNullMethodInfo; }
 
+constexpr const char *kReasonUiEntryTimeout = "ui_entry_timeout";
+
+inline bool is_guard_reason(const char *reason) noexcept {
+  if (!reason) return false;
+  const char *r = reason;
+  while (*r == ' ' || *r == '\t' || *r == '\n' || *r == '\r') ++r;
+  char clean[48]{};
+  size_t n = 0;
+  while (r[n] && n + 1 < sizeof(clean)) {
+    clean[n] = r[n];
+    ++n;
+  }
+  while (n > 0 && (clean[n - 1] == ' ' || clean[n - 1] == '\t' || clean[n - 1] == '\n' || clean[n - 1] == '\r'))
+    --n;
+  clean[n] = '\0';
+  return std::strcmp(clean, "no_service_instance") == 0 ||
+         std::strcmp(clean, "empty_opponent_id") == 0 ||
+         std::strcmp(clean, "empty_roster") == 0 ||
+         std::strcmp(clean, "null_method_info") == 0 ||
+         std::strcmp(clean, "promise_null") == 0 ||
+         std::strcmp(clean, kReasonUiEntryTimeout) == 0;
+}
+
 inline const char *local_error_recovery(int code) noexcept {
   switch (code) {
     case 1: return "check_runtime_bootstrap_and_foreground";

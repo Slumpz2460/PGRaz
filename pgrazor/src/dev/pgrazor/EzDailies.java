@@ -74,6 +74,7 @@ public final class EzDailies {
     private static boolean again;  // this run repeats steps already done today  // the Route step found a Route and is walking it
     private static String message = "Not running";
     private static boolean buddyCycle;
+    private static boolean chainMedalGrind;
     private static String buddyTag = DEFAULT_BUDDY_TAG;
     private static final String[] results = new String[Step.values().length];
 
@@ -82,6 +83,9 @@ public final class EzDailies {
     public static boolean buddyCycle() { synchronized (LOCK) { return buddyCycle; } }
     public static String buddyTag() { synchronized (LOCK) { return buddyTag; } }
     public static void setBuddyCycle(boolean on) { synchronized (LOCK) { buddyCycle = on; } Control.saveSettings(); }
+    /** Opt-in handoff: after all chosen dailies finish cleanly, start Team Leader medal grinding. */
+    public static boolean chainMedalGrind() { synchronized (LOCK) { return chainMedalGrind; } }
+    public static void setChainMedalGrind(boolean on) { synchronized (LOCK) { chainMedalGrind = on; } Control.saveSettings(); }
     /** Throws IllegalArgumentException with a message for the user when the tag is not usable. */
     public static void setBuddyTag(String tag) {
         String clean = GymAutomationPreferences.normalizedTag(tag);
@@ -124,6 +128,7 @@ public final class EzDailies {
             progress.read(p.getProperty("ezDailiesDoneBy", ""), ALL);
             passMeters = readPassMeters(p);
             buddyCycle = Boolean.parseBoolean(p.getProperty("ezBuddyCycle", "false"));
+            chainMedalGrind = Boolean.parseBoolean(p.getProperty("ezChainMedalGrind", "false"));
             try { buddyTag = GymAutomationPreferences.normalizedTag(p.getProperty("ezBuddyTag", DEFAULT_BUDDY_TAG)); }
             catch (IllegalArgumentException invalid) { buddyTag = DEFAULT_BUDDY_TAG; }
         }
@@ -134,6 +139,7 @@ public final class EzDailies {
             p.setProperty("ezDailiesDoneBy", progress.serialize());
             p.setProperty("ezPassMeters", Integer.toString(passMeters));
             p.setProperty("ezBuddyCycle", String.valueOf(buddyCycle));
+            p.setProperty("ezChainMedalGrind", String.valueOf(chainMedalGrind));
             p.setProperty("ezBuddyTag", buddyTag);
         }
     }
@@ -151,7 +157,8 @@ public final class EzDailies {
         if ((mask & ALL) == 0) throw new IllegalArgumentException("Choose at least one daily.");
         if (!Control.automationReady()) throw new IllegalStateException("Wait for the game and location to be ready.");
         if (MultiAccount.blocks(MultiAccount.Kind.DAILIES) || AutoRaid.running() || AutoRocket.running() || AutoMax.running() || AutoGym.running() || StampRally.running() || OneShotAutomation.enabled()
-            || GiftBatchSettings.running()||Friends.running()||Trade.running() || BatchEvolutionSettings.enabled() || ShundoSniper.active() || GymAutomationSettings.running())
+            || GiftBatchSettings.running()||Friends.running()||Trade.running() || BatchEvolutionSettings.enabled() || ShundoSniper.active() || GymAutomationSettings.running()
+            || TeamLeaderTrain.running())
             throw new IllegalStateException("Stop the current automation first.");
         synchronized (LOCK) {
             if (running) return;
@@ -271,7 +278,7 @@ public final class EzDailies {
 
     /** Called by the main movement loop: hands out the next step and watches the Java-side ones. */
     public static void tick(boolean manual) {
-        Step step; boolean begin;
+        Step step = null; boolean begin = false; boolean chain = false;
         synchronized (LOCK) {
             if (!running) return;
             if (current < 0) {
@@ -284,19 +291,25 @@ public final class EzDailies {
                         if (r != null && (r.startsWith("Stopped") || r.startsWith("Error") || r.toLowerCase(Locale.US).startsWith("batch stopped")))
                             bad.append(bad.length() == 0 ? "" : ", ").append(s.label);
                     }
+                    boolean shouldChain = chainMedalGrind && bad.length() == 0
+                            && !TeamLeaderTrain.running() && !TeamLeaderTrain.paused()
+                            && TeamLeaderTrain.enabled() && TeamLeaderTrain.completed() < TeamLeaderTrain.target();
                     running = false; statusDay = today(); message = bad.length() == 0 ? "Done" : "Done; didn't finish: " + bad;
-                    Control.saveSettings(); Control.event("ez-dailies-session", message); return;
+                    Control.saveSettings(); Control.event("ez-dailies-session", message);
+                    chain = shouldChain;
+                } else {
+                    queue &= ~(1 << next); current = next; started = false; since = SystemClock.elapsedRealtime();
+                    Step s = Step.values()[next];
+                    message = s.label + ": starting";
+                    String day = today();
+                    // A buddy cycle spends the game's daily buddy swaps, so a second run waits for tomorrow too.
+                    if (!again && (s == Step.GIFTS || s == Step.ROUTE || s == Step.LEADER || (s == Step.BUDDY && buddyCycle)) && progress.isDone(AccountProfiles.currentId(), day, s.bit())) { record(s, "Done earlier today", day); current = -1; return; }
+                    if ((s == Step.ROUTE || s == Step.INCENSE) && !Control.desiredEnabled()) { record(s, "Skipped: needs Location spoofing", day); current = -1; return; }
+                    incenseUntil = 0; incenseWalkStarted = false;
+                    if (s == Step.RAID) passWalk.begin(Control.engine);
                 }
-                queue &= ~(1 << next); current = next; started = false; since = SystemClock.elapsedRealtime();
-                Step s = Step.values()[next];
-                message = s.label + ": starting";
-                String day = today();
-                // A buddy cycle spends the game's daily buddy swaps, so a second run waits for tomorrow too.
-                if (!again && (s == Step.GIFTS || s == Step.ROUTE || s == Step.LEADER || (s == Step.BUDDY && buddyCycle)) && progress.isDone(AccountProfiles.currentId(), day, s.bit())) { record(s, "Done earlier today", day); current = -1; return; }
-                if ((s == Step.ROUTE || s == Step.INCENSE) && !Control.desiredEnabled()) { record(s, "Skipped: needs Location spoofing", day); current = -1; return; }
-                incenseUntil = 0; incenseWalkStarted = false;
-                if (s == Step.RAID) passWalk.begin(Control.engine);
             }
+            if (!running) return;
             step = Step.values()[current]; begin = !started;
             if (step == Step.INCENSE && incenseUntil > 0) begin = !incenseWalkStarted;
             else if (step.nativeStep != 0 && !(step == Step.RAID && passWalk.pending())) {
@@ -305,6 +318,21 @@ public final class EzDailies {
                 return;
             }
         }
+        // Start the medal-grind handoff outside LOCK: TeamLeaderTrain has its own locks.
+        if (chain) {
+            boolean started = false;
+            String refused = "";
+            try {
+                started = TeamLeaderTrain.start();
+                if (!started) refused = TeamLeaderTrain.message();
+            } catch (RuntimeException error) {
+                refused = error.getClass().getSimpleName() + ": " + error.getMessage();
+            }
+            if (!started) Control.event("ez-dailies-chain", "Refused: " + (refused == null || refused.isEmpty() ? "start refused" : refused));
+            else Control.event("ez-dailies-chain", "Started Team Leader medal grind " + TeamLeaderTrain.completed() + "/" + TeamLeaderTrain.target());
+            return;
+        }
+        if (!running) return;
         // Java-side steps run outside LOCK: they call into other automations' locks.
         if (step == Step.GIFTS) tickGifts(begin);
         else if (step == Step.RAID) tickPassWalk(manual);

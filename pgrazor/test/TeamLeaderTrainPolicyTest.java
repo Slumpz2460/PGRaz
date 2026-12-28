@@ -114,8 +114,9 @@ public final class TeamLeaderTrainPolicyTest {
         // Hard-ineligible Start errors stop immediately without retry.
         s.noteRoundStarted();
         action = s.onRound(6000, 5, -1, 0, 0);
-        check(action == TeamLeaderTrainPolicy.ACTION_HARD_STOP && !s.running && !s.paused,
-                "ErrorVnextDisabled stops immediately");
+        check(action == TeamLeaderTrainPolicy.ACTION_HARD_STOP && !s.running && !s.paused
+                && !s.inFlight && s.nextRoundAtMs == 0 && !s.unsupported,
+                "ErrorVnextDisabled stops immediately and clears in-flight state");
         check(s.statusLine(6000).contains("ErrorVnextDisabled(5)"), "hard stop status has Result name+code");
 
         // Restart; transient errors back off 1s/2s and auto-pause after 3 consecutive failures.
@@ -127,7 +128,8 @@ public final class TeamLeaderTrainPolicyTest {
                 && s.nextRoundAtMs == 10200 && s.backoffMs == 2000, "transient Complete 2 backoff 2s");
         s.noteRoundStarted();
         check(s.onRound(10300, 1, 3, 0, 0) == TeamLeaderTrainPolicy.ACTION_PAUSED && s.paused && !s.running
-                && s.failures == 3, "pause after 3 consecutive failures");
+                && !s.inFlight && s.nextRoundAtMs == 0 && s.failures == 3,
+                "pause after 3 consecutive failures clears in-flight state");
         check(s.statusLine(10300).contains("Paused"), "paused status");
         check(TeamLeaderTrainPolicy.backoffMs(1) == 1000 && TeamLeaderTrainPolicy.backoffMs(2) == 2000
                 && TeamLeaderTrainPolicy.backoffMs(5) == 16000 && TeamLeaderTrainPolicy.backoffMs(20) == 30000,
@@ -140,8 +142,9 @@ public final class TeamLeaderTrainPolicyTest {
         s.noteRoundStarted();
         check(s.onRound(20100, 1, 1, 0, 0) == TeamLeaderTrainPolicy.ACTION_CONTINUE, "first success");
         s.noteRoundStarted();
-        check(s.onRound(20200, 1, 1, 0, 0) == TeamLeaderTrainPolicy.ACTION_DONE && !s.running && s.completed == 2,
-                "done at target");
+        check(s.onRound(20200, 1, 1, 0, 0) == TeamLeaderTrainPolicy.ACTION_DONE && !s.running
+                && !s.paused && !s.inFlight && s.nextRoundAtMs == 0 && s.completed == 2,
+                "done at target clears terminal state");
         check(s.progressPercent() == 100, "progress reaches 100 percent at target");
         String line = s.npcTrainLogLine();
         check(line.startsWith("op=NpcTrain NpcTemplateId=10 completed=2 target=2"),
@@ -172,13 +175,14 @@ public final class TeamLeaderTrainPolicyTest {
 
         // Explicit capture pre-check reasons pause at once and show in status + op=NpcTrain log.
         String[] guardReasons = {"no_service_instance", "empty_opponent_id", "empty_roster",
-                "promise_null"};
+                "promise_null", "ui_entry_timeout"};
         for (String reason : guardReasons) {
             s.start(31000, false);
             s.noteRoundStarted();
             int guardAction = s.onRound(31100, -1, -1, 10, reason, 0);
-            check(guardAction == TeamLeaderTrainPolicy.ACTION_PAUSED && s.paused && !s.running,
-                    "guard reason pauses at once: " + reason);
+            check(guardAction == TeamLeaderTrainPolicy.ACTION_PAUSED && s.paused && !s.running
+                    && !s.inFlight && s.nextRoundAtMs == 0,
+                    "guard reason pauses at once and clears terminal state: " + reason);
             check(s.statusLine(31100).contains(reason), "status shows guard reason: " + reason);
             check(s.npcTrainLogLine().contains("local_error_reason=" + reason),
                     "op=NpcTrain shows guard reason: " + reason);

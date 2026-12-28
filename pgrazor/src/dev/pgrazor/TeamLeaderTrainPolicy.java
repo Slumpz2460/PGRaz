@@ -187,6 +187,7 @@ final class TeamLeaderTrainPolicy {
     static final String REASON_EMPTY_ROSTER = "empty_roster";
     static final String REASON_NULL_METHOD_INFO = "null_method_info";
     static final String REASON_PROMISE_NULL = "promise_null";
+    static final String REASON_UI_ENTRY_TIMEOUT = "ui_entry_timeout";
 
     /** True for capture pre-check reasons: pause at once instead of retrying the same missing state. */
     static boolean isGuardReason(String reason) {
@@ -196,7 +197,8 @@ final class TeamLeaderTrainPolicy {
                 || REASON_EMPTY_OPPONENT_ID.equals(clean)
                 || REASON_EMPTY_ROSTER.equals(clean)
                 || REASON_NULL_METHOD_INFO.equals(clean)
-                || REASON_PROMISE_NULL.equals(clean);
+                || REASON_PROMISE_NULL.equals(clean)
+                || REASON_UI_ENTRY_TIMEOUT.equals(clean);
     }
 
     /** One training session state; every durable change goes through this class. */
@@ -356,6 +358,7 @@ final class TeamLeaderTrainPolicy {
                 if (completed >= target) {
                     running = false;
                     paused = false;
+                    inFlight = false;
                     nextRoundAtMs = 0;
                     message = "Done: " + completed + "/" + target;
                     return ACTION_DONE;
@@ -379,6 +382,7 @@ final class TeamLeaderTrainPolicy {
                 if (REASON_NULL_METHOD_INFO.equals(lastErrorReason)) {
                     running = false;
                     paused = true;
+                    inFlight = false;
                     unsupported = false;
                     failures = 0;
                     backoffMs = 0;
@@ -389,6 +393,7 @@ final class TeamLeaderTrainPolicy {
                 }
                 running = false;
                 paused = true;
+                inFlight = false;
                 unsupported = false;
                 nextRoundAtMs = 0;
                 message = "Blocked: " + lastErrorReason + " (local error " + localError + ")";
@@ -397,6 +402,7 @@ final class TeamLeaderTrainPolicy {
             if (failures >= pauseThreshold) {
                 running = false;
                 paused = true;
+                inFlight = false;
                 nextRoundAtMs = 0;
                 message = "Paused after " + failures + " consecutive errors: " + resultSummary();
                 return ACTION_PAUSED;

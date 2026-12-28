@@ -23,4 +23,5 @@ int pgr_team_leader_close_result(uint64_t now_ms, const PgrSharedMetadataOutput 
 int pgr_team_leader_ui_entry(uint64_t now_ms, const PgrSharedMetadataOutput *metadata,
                              const char *npc_template_id);
 void pgr_team_leader_ui_entry_reset();
+void pgr_team_leader_battle_reset();
 const char *pgr_team_leader_ui_entry_error();

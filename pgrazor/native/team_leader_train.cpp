@@ -33,6 +33,7 @@ int pgr_team_leader_close_result(uint64_t now_ms, const PgrSharedMetadataOutput 
 int pgr_team_leader_ui_entry(uint64_t now_ms, const PgrSharedMetadataOutput *metadata,
                              const char *npc_template_id) __attribute__((weak));
 void pgr_team_leader_ui_entry_reset() __attribute__((weak));
+void pgr_team_leader_battle_reset() __attribute__((weak));
 const char *pgr_team_leader_ui_entry_error() __attribute__((weak));
 
 namespace {
@@ -827,6 +828,13 @@ struct OwnerState {
 
 OwnerState g_state;
 
+// Clear UI-entry and shared auto-battle state after any terminal round (done, timeout, pause).
+// Runs on the owner thread only; weak symbols keep host tests linkable without dailies.cpp.
+void clear_training_activity() noexcept {
+  if (pgr_team_leader_ui_entry_reset) pgr_team_leader_ui_entry_reset();
+  if (pgr_team_leader_battle_reset) pgr_team_leader_battle_reset();
+}
+
 const char *dispatch_label(const OwnerState &s) noexcept {
   if (s.legacy_open_used) return s.fallback_complete ? "legacy_open+legacy_complete" : "legacy_open+vnext_complete";
   if (s.fallback_complete) return "vnext_open+legacy_complete";
@@ -886,6 +894,7 @@ void publish_result(OwnerState &s, int start_result, int complete_result, int lo
     std::lock_guard<std::mutex> lock(g_mailbox_mu);
     g_latest = result;
   }
+  clear_training_activity();
   g_busy.store(false);
   if (local_error != kLocalOk && __android_log_print) {
     __android_log_print(4, kTag,
@@ -945,7 +954,7 @@ void teardown_round(OwnerState &s) noexcept {
   s.ui_fallback = false;
   s.ui_error_code = 0;
   s.ui_reason[0] = '\0';
-  if (pgr_team_leader_ui_entry_reset) pgr_team_leader_ui_entry_reset();
+  clear_training_activity();
   s.active = false;
   s.stage = 0;
 }
@@ -987,6 +996,7 @@ void abort_round(OwnerState &s) noexcept {
   s.p_complete = s.p_error = s.p_value = nullptr;
   s.active = false;
   s.stage = 0;
+  clear_training_activity();
   std::lock_guard<std::mutex> lock(g_mailbox_mu);
   g_request.pending = false;
   g_latest.active = 0;
@@ -1778,6 +1788,7 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
     // stop_round clears g_busy immediately (so GBL is never blocked by a stopped round)
     // and the owner tick still tears down any active round state here.
     if (g_state.active || g_busy.load()) abort_round(g_state);
+    else clear_training_activity();
     return;
   }
   if (!g_busy.load()) return;
@@ -1809,7 +1820,7 @@ void pgr_team_leader_tick(uint64_t owner_tid, const PgrSharedMetadataOutput *met
     s.ui_fallback = false;
     s.ui_error_code = 0;
     s.ui_reason[0] = '\0';
-    if (pgr_team_leader_ui_entry_reset) pgr_team_leader_ui_entry_reset();
+    clear_training_activity();
     s.active = true;
     s.stage = 1;
     s.md = metadata;

@@ -201,7 +201,8 @@ public final class CatchWebhookTest {
                 && fallbackPng[2] == 'N' && fallbackPng[3] == 'G', "fallback PNG signature");
         byte[] testBody = DiscordWebhookPayload.multipart("BOUNDARY", DiscordWebhookPayload.testPayloadJson(),
                 DiscordWebhookPayload.TEST_CARD_FILENAME, fallbackPng);
-        String testHead = new String(testBody, StandardCharsets.ISO_8859_1);
+        // Android org.json escapes forward slashes (\/) inside JSON strings; normalize before checking.
+        String testHead = new String(testBody, StandardCharsets.ISO_8859_1).replace("\\/", "/");
         check(testHead.contains("name=\"files[0]\"; filename=\"test_card.png\""), "test card file part");
         check(testHead.contains("attachment://test_card.png"), "test payload references test_card.png");
         check(testHead.contains("name=\"payload_json\""), "test payload_json part");
