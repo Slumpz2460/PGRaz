@@ -1,0 +1,1072 @@
+{
+  "ACID_SPRAY": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -2
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -2.0
+  },
+  "ACID_SPRAY_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -2
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -2.0
+  },
+  "AEROBLAST": {
+    "buff_apply_chance": 0.125,
+    "buff_target": "self",
+    "buffs": [
+      2,
+      0
+    ],
+    "expected_atk_delta": 0.25,
+    "expected_def_delta": 0.0
+  },
+  "AIR_CUTTER": {
+    "buff_apply_chance": 0.125,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 0.125,
+    "expected_def_delta": 0.0
+  },
+  "ANCIENT_POWER": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      1
+    ],
+    "expected_atk_delta": 0.1,
+    "expected_def_delta": 0.1
+  },
+  "AQUA_STEP": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "ARMOR_CANNON": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -2
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -2.0
+  },
+  "AURA_WHEEL_DARK": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "AURA_WHEEL_ELECTRIC": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "BEAK_BLAST": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "BITTER_BLADE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "BLEAKWIND_STORM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "BRAVE_BIRD": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -3
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -3.0
+  },
+  "BRAVE_BIRD_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -3
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -3.0
+  },
+  "BREAKING_SWIPE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "BRICK_BREAK": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "BRICK_BREAK_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "BUBBLE_BEAM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "BUG_BUZZ": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.3
+  },
+  "BULLDOZE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "CHILLING_WATER": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "CHILLING_WATER_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "CLANGING_SCALES": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "CLOSE_COMBAT": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -2
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -2.0
+  },
+  "CRABHAMMER": {
+    "buff_apply_chance": 0.125,
+    "buff_target": "self",
+    "buffs": [
+      2,
+      0
+    ],
+    "expected_atk_delta": 0.25,
+    "expected_def_delta": 0.0
+  },
+  "CROSS_POISON": {
+    "buff_apply_chance": 0.125,
+    "buff_target": "self",
+    "buffs": [
+      2,
+      0
+    ],
+    "expected_atk_delta": 0.25,
+    "expected_def_delta": 0.0
+  },
+  "CRUNCH": {
+    "buff_apply_chance": 0.2,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.2
+  },
+  "DRACO_METEOR": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -2.0,
+    "expected_def_delta": 0.0
+  },
+  "DRAGON_ASCENT": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "DRAINING_KISS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "DRAIN_PUNCH": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "DRUM_BEATING": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "EARTH_POWER": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.1
+  },
+  "ENERGY_BALL": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.1
+  },
+  "FEATHER_DANCE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -2.0,
+    "expected_def_delta": 0.0
+  },
+  "FELL_STINGER": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "FELL_STINGER_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "FLAME_CHARGE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "FLOWER_TRICK": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "FREEZE_SHOCK": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.3,
+    "expected_def_delta": 0.0
+  },
+  "GLACIATE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "GLAIVE_RUSH": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "GULP_MISSILE_ARROKUDA": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "GULP_MISSILE_PIKACHU": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -2.0,
+    "expected_def_delta": 0.0
+  },
+  "HIGH_JUMP_KICK": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -4
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.4
+  },
+  "ICE_BURN": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.3
+  },
+  "ICY_WIND": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "LEAF_STORM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -2.0,
+    "expected_def_delta": 0.0
+  },
+  "LEAF_TORNADO": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "LIQUIDATION": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.3
+  },
+  "LIQUIDATION_PLUS": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.3
+  },
+  "LUNGE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "LUSTER_PURGE": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.5
+  },
+  "METEOR_BEAM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "MIND_BLOWN": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -4
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -4.0
+  },
+  "MIRROR_SHOT": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.3,
+    "expected_def_delta": 0.0
+  },
+  "MIST_BALL": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.5,
+    "expected_def_delta": 0.0
+  },
+  "MOONBLAST": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.1,
+    "expected_def_delta": 0.0
+  },
+  "MOONBLAST_PLUS": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.1,
+    "expected_def_delta": 0.0
+  },
+  "MUDDY_WATER": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.3,
+    "expected_def_delta": 0.0
+  },
+  "MYSTICAL_FIRE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "MYSTICAL_FIRE_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "NATURES_MADNESS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "NIGHT_SLASH": {
+    "buff_apply_chance": 0.125,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 0.125,
+    "expected_def_delta": 0.0
+  },
+  "OBLIVION_WING": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "OBSTRUCT": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "both",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "OCTAZOOKA": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "OMINOUS_WIND": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      1
+    ],
+    "expected_atk_delta": 0.1,
+    "expected_def_delta": 0.1
+  },
+  "OMINOUS_WIND_PLUS": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      1
+    ],
+    "expected_atk_delta": 0.1,
+    "expected_def_delta": 0.1
+  },
+  "OVERHEAT": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -2.0,
+    "expected_def_delta": 0.0
+  },
+  "PARABOLIC_CHARGE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "POISON_FANG": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "POWER_UP_PUNCH": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "PSYCHIC": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.1
+  },
+  "PSYCHIC_FANGS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "PSYCHO_BOOST": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      -2,
+      0
+    ],
+    "expected_atk_delta": -2.0,
+    "expected_def_delta": 0.0
+  },
+  "RAGE_FIST": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "RAZOR_SHELL": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.5
+  },
+  "ROCK_TOMB": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "SACRED_FIRE": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.5,
+    "expected_def_delta": 0.0
+  },
+  "SANDSEAR_STORM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "SAND_TOMB": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "SCALD": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.3,
+    "expected_def_delta": 0.0
+  },
+  "SCORCHING_SANDS": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.1,
+    "expected_def_delta": 0.0
+  },
+  "SEED_FLARE": {
+    "buff_apply_chance": 0.4,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -2
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.8
+  },
+  "SHADOW_BONE": {
+    "buff_apply_chance": 0.2,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.2
+  },
+  "SIGNAL_BEAM": {
+    "buff_apply_chance": 0.2,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      -1
+    ],
+    "expected_atk_delta": -0.2,
+    "expected_def_delta": -0.2
+  },
+  "SILVER_WIND": {
+    "buff_apply_chance": 0.1,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      1
+    ],
+    "expected_atk_delta": 0.1,
+    "expected_def_delta": 0.1
+  },
+  "SKULL_BASH": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": 1.0
+  },
+  "SNIPE_SHOT": {
+    "buff_apply_chance": 0.125,
+    "buff_target": "self",
+    "buffs": [
+      2,
+      0
+    ],
+    "expected_atk_delta": 0.25,
+    "expected_def_delta": 0.0
+  },
+  "SPIRIT_SHACKLE": {
+    "buff_apply_chance": 0.33,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.33
+  },
+  "SPRINGTIDE_STORM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "SUPER_POWER": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      -1,
+      -1
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": -1.0
+  },
+  "THUNDER_CAGE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "TORCH_SONG": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "TRAILBLAZE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "TRIPLE_AXEL": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      1,
+      0
+    ],
+    "expected_atk_delta": 1.0,
+    "expected_def_delta": 0.0
+  },
+  "TRI_ATTACK": {
+    "buff_apply_chance": 0.5,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      -1
+    ],
+    "expected_atk_delta": -0.5,
+    "expected_def_delta": -0.5
+  },
+  "UPPER_HAND": {
+    "buff_apply_chance": 0.3,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -0.3
+  },
+  "VOLT_TACKLE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "VOLT_TACKLE_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "V_CREATE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -3
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -3.0
+  },
+  "WILDBOLT_STORM": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  },
+  "WILD_CHARGE": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "self",
+    "buffs": [
+      0,
+      -2
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -2.0
+  },
+  "WRAP": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      0,
+      -1
+    ],
+    "expected_atk_delta": 0.0,
+    "expected_def_delta": -1.0
+  },
+  "ZAP_CANNON": {
+    "buff_apply_chance": 0.33,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -0.33,
+    "expected_def_delta": 0.0
+  },
+  "ZAP_CANNON_PLUS": {
+    "buff_apply_chance": 1.0,
+    "buff_target": "opponent",
+    "buffs": [
+      -1,
+      0
+    ],
+    "expected_atk_delta": -1.0,
+    "expected_def_delta": 0.0
+  }
+}
